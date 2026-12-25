@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Implementing USB Device Control Policy | risks.dev</title>
+<meta name="description" content="Implements USB device control policies to restrict unauthorized removable media access on endpoints, preventing data exfiltration and malware...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/implementing-usb-device-control-policy">
+<meta property="og:title" content="Implementing USB Device Control Policy | risks.dev">
+<meta property="og:description" content="Implements USB device control policies to restrict unauthorized removable media access on endpoints, preventing data exfiltration and malware...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/implementing-usb-device-control-policy">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/endpoint-security">Endpoint security</a></nav>
+<h1>Implementing USB Device Control Policy</h1>
+<p class="lead">Implements USB device control policies to restrict unauthorized removable media access on endpoints, preventing data exfiltration and malware introduction via USB devices. Use when deploying device control via Group Policy, Intune, or EDR platforms to enforce USB restrictions. Activates for requests involving USB control, removable media policy, device control, or data loss prevention via USB.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-pitfalls">Common Pitfalls</a></li></ul></details>
+<h2 id="s-when-to-use">When to Use</h2>
+<p>Use this skill when:</p>
+<ul>
+<li>Restricting USB storage devices to prevent data exfiltration or malware introduction</li>
+<li>Implementing device control policies via GPO, Intune, or EDR device control modules</li>
+<li>Creating USB whitelists for authorized devices while blocking all others</li>
+<li>Meeting compliance requirements for removable media control (PCI DSS, HIPAA)</li>
+</ul>
+<p><strong>Do not use</strong> for network-based DLP or cloud storage restrictions.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Active Directory GPO or Microsoft Intune for policy deployment</li>
+<li>Device Instance IDs of authorized USB devices</li>
+<li>EDR with device control module (CrowdStrike, Microsoft Defender for Endpoint)</li>
+<li>Understanding of USB device classes (mass storage, HID, printer, etc.)</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-inventory-current-usb-usage">Step 1: Inventory Current USB Usage</h3>
+<pre tabindex="0"><code># Enumerate currently connected USB devices
+Get-PnpDevice -Class USB | Select-Object InstanceId, FriendlyName, Status
+
+# Query USB storage history from registry
+Get-ItemProperty &quot;HKLM:\SYSTEM\CurrentControlSet\Enum\USBSTOR\*\*&quot; |
+  Select-Object FriendlyName, ContainerID, HardwareID
+
+# Collect USB usage across fleet (via EDR or scripts)
+# CrowdStrike: Investigate → USB Device Activity
+# MDE: DeviceEvents | where ActionType == &quot;UsbDriveMounted&quot;</code></pre>
+<h3 id="s-step-2-configure-gpo-device-control">Step 2: Configure GPO Device Control</h3>
+<pre tabindex="0"><code>Computer Configuration → Administrative Templates → System → Removable Storage Access
+
+- All Removable Storage classes: Deny all access → Enabled
+  (Block read AND write for all removable storage)
+
+OR for granular control:
+- CD and DVD: Deny read access → Enabled
+- Removable Disks: Deny write access → Enabled (read-only USB)
+- Tape Drives: Deny all access → Enabled
+- WPD Devices: Deny all access → Enabled
+
+To allow specific approved USB devices:
+Computer Configuration → Administrative Templates → System → Device Installation
+  → Device Installation Restrictions
+
+- Prevent installation of devices not described by other policy settings → Enabled
+- Allow installation of devices that match any of these device IDs → Enabled
+  Add approved Device IDs: USB\VID_0781&amp;PID_5583 (example: SanDisk Cruzer)</code></pre>
+<h3 id="s-step-3-deploy-via-microsoft-defender-for-endpoint">Step 3: Deploy via Microsoft Defender for Endpoint</h3>
+<pre tabindex="0"><code>&lt;!-- MDE Device Control policy (XML format) --&gt;
+&lt;PolicyGroups&gt;
+  &lt;Group Id=&quot;{d9a81dc0-1234-5678-9abc-def012345678}&quot;
+    Type=&quot;Device&quot; Name=&quot;Approved USB Devices&quot;&gt;
+    &lt;MatchClause&gt;
+      &lt;MatchType&gt;VID_PID&lt;/MatchType&gt;
+      &lt;MatchData&gt;0781_5583&lt;/MatchData&gt; &lt;!-- SanDisk --&gt;
+    &lt;/MatchClause&gt;
+  &lt;/Group&gt;
+&lt;/PolicyGroups&gt;
+
+&lt;PolicyRules&gt;
+  &lt;Rule Id=&quot;{rule-guid}&quot; Name=&quot;Block unapproved USB storage&quot;&gt;
+    &lt;IncludedIdList&gt;
+      &lt;PrimaryId&gt;RemovableMediaDevices&lt;/PrimaryId&gt;
+    &lt;/IncludedIdList&gt;
+    &lt;ExcludedIdList&gt;
+      &lt;GroupId&gt;{d9a81dc0-1234-5678-9abc-def012345678}&lt;/GroupId&gt;
+    &lt;/ExcludedIdList&gt;
+    &lt;Entry&gt;
+      &lt;Type&gt;Deny&lt;/Type&gt;
+      &lt;AccessMask&gt;63&lt;/AccessMask&gt; &lt;!-- All access --&gt;
+      &lt;Options&gt;4&lt;/Options&gt; &lt;!-- Show notification --&gt;
+    &lt;/Entry&gt;
+  &lt;/Rule&gt;
+&lt;/PolicyRules&gt;</code></pre>
+<h3 id="s-step-4-audit-and-monitor">Step 4: Audit and Monitor</h3>
+<pre tabindex="0"><code># Monitor USB events in SIEM:
+# Windows Event ID 6416 - New external device recognized
+# Windows Event ID 4663 - File access on removable media
+# MDE: DeviceEvents where ActionType contains &quot;Usb&quot;
+
+# Generate USB activity reports monthly
+# Track: blocked attempts, approved device usage, exception requests</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>VID/PID</strong></td>
+<td>Vendor ID and Product ID that uniquely identify USB device models</td>
+</tr>
+<tr>
+<td><strong>Device Instance ID</strong></td>
+<td>Unique identifier for a specific physical USB device</td>
+</tr>
+<tr>
+<td><strong>Device Control</strong></td>
+<td>EDR/endpoint feature restricting device access based on type, vendor, or serial number</td>
+</tr>
+<tr>
+<td><strong>USB Class</strong></td>
+<td>USB device category (mass storage 08h, HID 03h, printer 07h)</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>Microsoft Defender Device Control</strong>: MDE module for USB restriction policies</li>
+<li><strong>CrowdStrike Falcon Device Control</strong>: EDR-based USB policy enforcement</li>
+<li><strong>Group Policy (Removable Storage Access)</strong>: Built-in Windows USB restriction via GPO</li>
+<li><strong>Endpoint Protector</strong>: Third-party device control and DLP solution</li>
+</ul>
+<h2 id="s-common-pitfalls">Common Pitfalls</h2>
+<ul>
+<li><strong>Blocking all USB without exception</strong>: Keyboards and mice are USB HID devices. Block only mass storage class, not all USB.</li>
+<li><strong>Not communicating policy to users</strong>: USB blocks without user notification generate helpdesk tickets. Display a notification explaining the policy.</li>
+<li><strong>Ignoring USB-C and Thunderbolt</strong>: Modern devices use USB-C for docking, charging, and storage. Policies must distinguish between USB storage and USB peripherals.</li>
+<li><strong>No approved device process</strong>: Users with legitimate USB needs (presentations, field data collection) require an exception process with approved, encrypted devices.</li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/endpoint-security">Endpoint security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>implementing-usb-device-control-policy</code></li>
+<li>MITRE ATT&amp;CK: T1055, T1547, T1059, T1036, T1048</li>
+<li>NIST CSF: PR.PS-01, PR.PS-02, DE.CM-01, PR.IR-01</li>
+<li>Tools: <a href="/wiki/security-tools#t-microsoft-defender-device-control">Microsoft Defender Device Control</a>, <a href="/wiki/security-tools#t-crowdstrike-falcon-device-control">CrowdStrike Falcon Device Control</a>, <a href="/wiki/security-tools#t-group-policy-removable-storage-access">Group Policy (Removable Storage Access)</a>, <a href="/wiki/security-tools#t-endpoint-protector">Endpoint Protector</a></li>
+<li><a href="/skills/implementing-usb-device-control-policy/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/implementing-endpoint-dlp-controls">Implementing Endpoint DLP Controls</a></li><li><a href="/wiki/guides/analyzing-usb-device-connection-history">Analyzing USB Device Connection History</a></li><li><a href="/wiki/guides/analyzing-windows-shellbag-artifacts">Analyzing Windows Shellbag Artifacts</a></li><li><a href="/wiki/guides/detecting-insider-data-exfiltration-via-dlp">Detecting Insider Data Exfiltration via DLP</a></li><li><a href="/wiki/guides/configuring-host-based-intrusion-detection">Configuring Host-Based Intrusion Detection</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

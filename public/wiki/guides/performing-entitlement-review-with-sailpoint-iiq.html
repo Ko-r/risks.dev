@@ -1,0 +1,474 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Performing Entitlement Review with SailPoint IdentityIQ | risks.dev</title>
+<meta name="description" content="Runs entitlement review and access certification campaigns in SailPoint IdentityIQ, covering manager certifications, targeted entitlement reviews,...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/performing-entitlement-review-with-sailpoint-iiq">
+<meta property="og:title" content="Performing Entitlement Review with SailPoint IdentityIQ | risks.dev">
+<meta property="og:description" content="Runs entitlement review and access certification campaigns in SailPoint IdentityIQ, covering manager certifications, targeted entitlement reviews,...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/performing-entitlement-review-with-sailpoint-iiq">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/identity-access-management">Identity access management</a></nav>
+<h1>Performing Entitlement Review with SailPoint IdentityIQ</h1>
+<p class="lead">Runs entitlement review and access certification campaigns in SailPoint IdentityIQ, covering manager certifications, targeted entitlement reviews, role-based access validation, segregation-of-duties violation remediation, and automated revocation workflows. Use when performing periodic user access recertification, auditing SailPoint IIQ access governance, or investigating SOD violations.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>Quarterly or annual access certification campaigns are required for compliance (SOX, HIPAA, PCI-DSS)</li>
+<li>Organization needs automated manager-based access reviews for all direct reports</li>
+<li>Targeted entitlement reviews are needed for sensitive applications or high-privilege roles</li>
+<li>Separation of Duties (SOD) violations must be identified and remediated</li>
+<li>Orphaned accounts and excessive entitlements need to be discovered and cleaned up</li>
+<li>Audit findings require evidence of periodic access review and remediation tracking</li>
+</ul>
+<p><strong>Do not use</strong> for real-time access control decisions; IdentityIQ certifications are periodic review processes designed for governance and compliance validation.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>SailPoint IdentityIQ 8.2+ deployed with database backend (Oracle, MySQL, or SQL Server)</li>
+<li>Application connectors configured for all in-scope systems (Active Directory, LDAP, databases, SaaS applications)</li>
+<li>Identity cubes aggregated with current entitlement data from all connected sources</li>
+<li>Email server configured for certification notifications</li>
+<li>Manager hierarchy defined in the identity model</li>
+<li>Business roles and entitlement glossary populated for reviewer context</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-define-certification-campaign-strategy">Step 1: Define Certification Campaign Strategy</h3>
+<p>Plan the certification scope and reviewer assignments:</p>
+<pre tabindex="0"><code>// SailPoint IdentityIQ BeanShell - Campaign Configuration
+import sailpoint.object.*;
+import sailpoint.api.*;
+import java.util.*;
+
+// Define campaign schedule for quarterly manager certifications
+CertificationSchedule schedule = new CertificationSchedule();
+schedule.setName(&quot;Q1-2026-Manager-Access-Review&quot;);
+schedule.setDescription(&quot;Quarterly manager certification for all active employees&quot;);
+schedule.setType(Certification.Type.Manager);
+
+// Configure campaign scope
+CertificationDefinition certDef = new CertificationDefinition();
+certDef.setName(&quot;Q1 Manager Certification&quot;);
+certDef.setOwner(context.getObjectByName(Identity.class, &quot;cert-admin&quot;));
+
+// Set certification options
+certDef.setCertifierSelectionType(CertificationDefinition.CertifierSelectionType.Manager);
+certDef.setIncludeEntitlements(true);
+certDef.setIncludeRoles(true);
+certDef.setIncludeAccounts(true);
+certDef.setIncludeAdditionalEntitlements(true);
+
+// Exclude service accounts from manager reviews
+Filter exclusionFilter = Filter.ne(&quot;type&quot;, &quot;service&quot;);
+certDef.setExclusionFilter(exclusionFilter);
+
+// Configure notification settings
+certDef.setNotificationEnabled(true);
+certDef.setReminderFrequency(7); // days
+certDef.setEscalationEnabled(true);
+certDef.setEscalationDays(14);
+certDef.setEscalationRecipient(&quot;security-governance-team&quot;);
+
+// Set active period
+certDef.setActivePeriodDays(30);
+certDef.setAutoCloseEnabled(true);
+certDef.setDefaultRevoke(true); // Revoke if not reviewed
+
+context.saveObject(certDef);
+context.commitTransaction();</code></pre>
+<h3 id="s-step-2-configure-targeted-entitlement-certification">Step 2: Configure Targeted Entitlement Certification</h3>
+<p>Set up focused reviews for high-risk applications and privileged entitlements:</p>
+<pre tabindex="0"><code>// Targeted certification for privileged access review
+import sailpoint.object.*;
+import sailpoint.api.*;
+
+CertificationDefinition targetedCert = new CertificationDefinition();
+targetedCert.setName(&quot;Privileged Access Targeted Review&quot;);
+targetedCert.setType(Certification.Type.ApplicationOwner);
+
+// Scope to specific high-risk applications
+List applicationNames = new ArrayList();
+applicationNames.add(&quot;Active Directory&quot;);
+applicationNames.add(&quot;AWS IAM&quot;);
+applicationNames.add(&quot;Oracle EBS&quot;);
+applicationNames.add(&quot;SAP GRC&quot;);
+applicationNames.add(&quot;CyberArk Vault&quot;);
+targetedCert.setApplicationNames(applicationNames);
+
+// Filter for privileged entitlements only
+String entitlementFilter = &quot;entitlement.classification == \&quot;Privileged\&quot; &quot; +
+    &quot;|| entitlement.riskScore &gt; 800 &quot; +
+    &quot;|| entitlement.name.contains(\&quot;Admin\&quot;) &quot; +
+    &quot;|| entitlement.name.contains(\&quot;Root\&quot;) &quot; +
+    &quot;|| entitlement.name.contains(\&quot;DBA\&quot;)&quot;;
+targetedCert.setEntitlementFilter(entitlementFilter);
+
+// Assign application owners as certifiers
+targetedCert.setCertifierSelectionType(
+    CertificationDefinition.CertifierSelectionType.ApplicationOwner
+);
+
+// Configure approval workflow
+targetedCert.setApprovalRequired(true);
+targetedCert.setSignOffRequired(true);
+targetedCert.setReasonRequired(true);
+
+// Enable SOD policy check during certification
+targetedCert.setCheckSodPolicies(true);
+targetedCert.setSodPolicyAction(CertificationDefinition.SodPolicyAction.Flag);
+
+context.saveObject(targetedCert);
+context.commitTransaction();</code></pre>
+<h3 id="s-step-3-implement-sod-policy-checks-within-certifications">Step 3: Implement SOD Policy Checks Within Certifications</h3>
+<p>Define Separation of Duties policies that flag violations during reviews:</p>
+<pre tabindex="0"><code>// Create SOD policy for financial system access conflicts
+import sailpoint.object.*;
+import sailpoint.object.Policy;
+
+Policy sodPolicy = new Policy();
+sodPolicy.setName(&quot;Financial SOD - AP/AR Conflict&quot;);
+sodPolicy.setType(Policy.TYPE_SOD);
+sodPolicy.setDescription(&quot;Prevents users from having both Accounts Payable &quot; +
+    &quot;and Accounts Receivable access simultaneously&quot;);
+sodPolicy.setViolationOwner(
+    context.getObjectByName(Identity.class, &quot;compliance-team&quot;)
+);
+
+// Define conflicting entitlements
+SODConstraint constraint = new SODConstraint();
+constraint.setName(&quot;AP-AR Separation&quot;);
+
+// Left side: Accounts Payable entitlements
+PolicyConstraint leftSide = new PolicyConstraint();
+leftSide.setApplication(&quot;SAP ERP&quot;);
+leftSide.addEntitlement(&quot;SAP_AP_PROCESSOR&quot;);
+leftSide.addEntitlement(&quot;SAP_AP_APPROVER&quot;);
+leftSide.addEntitlement(&quot;SAP_AP_ADMIN&quot;);
+constraint.setLeftConstraint(leftSide);
+
+// Right side: Accounts Receivable entitlements
+PolicyConstraint rightSide = new PolicyConstraint();
+rightSide.setApplication(&quot;SAP ERP&quot;);
+rightSide.addEntitlement(&quot;SAP_AR_PROCESSOR&quot;);
+rightSide.addEntitlement(&quot;SAP_AR_APPROVER&quot;);
+rightSide.addEntitlement(&quot;SAP_AR_ADMIN&quot;);
+constraint.setRightConstraint(rightSide);
+
+// Set violation severity and remediation
+constraint.setViolationSeverity(&quot;High&quot;);
+constraint.setCompensatingControl(&quot;Dual approval required for transactions &gt; $10,000&quot;);
+
+sodPolicy.addConstraint(constraint);
+context.saveObject(sodPolicy);
+context.commitTransaction();</code></pre>
+<h3 id="s-step-4-configure-revocation-and-remediation-workflows">Step 4: Configure Revocation and Remediation Workflows</h3>
+<p>Automate access removal when certifiers revoke entitlements:</p>
+<pre tabindex="0"><code>// Configure automatic provisioning for revoked entitlements
+import sailpoint.object.*;
+import sailpoint.api.*;
+
+// Create remediation workflow
+Workflow remediationWorkflow = new Workflow();
+remediationWorkflow.setName(&quot;Certification Revocation Workflow&quot;);
+remediationWorkflow.setType(Workflow.Type.CertificationRemediation);
+
+// Step 1: Create provisioning plan for revocation
+Step createPlan = new Step();
+createPlan.setName(&quot;Create Revocation Plan&quot;);
+createPlan.setScript(
+    &quot;import sailpoint.object.ProvisioningPlan;\n&quot; +
+    &quot;import sailpoint.object.ProvisioningPlan.AccountRequest;\n&quot; +
+    &quot;import sailpoint.object.ProvisioningPlan.AttributeRequest;\n\n&quot; +
+    &quot;ProvisioningPlan plan = new ProvisioningPlan();\n&quot; +
+    &quot;plan.setIdentity(identity);\n&quot; +
+    &quot;AccountRequest acctReq = new AccountRequest();\n&quot; +
+    &quot;acctReq.setApplication(applicationName);\n&quot; +
+    &quot;acctReq.setOperation(AccountRequest.Operation.Modify);\n&quot; +
+    &quot;AttributeRequest attrReq = new AttributeRequest();\n&quot; +
+    &quot;attrReq.setName(entitlementAttribute);\n&quot; +
+    &quot;attrReq.setValue(entitlementValue);\n&quot; +
+    &quot;attrReq.setOperation(ProvisioningPlan.Operation.Remove);\n&quot; +
+    &quot;acctReq.add(attrReq);\n&quot; +
+    &quot;plan.add(acctReq);\n&quot; +
+    &quot;return plan;&quot;
+);
+
+// Step 2: Execute provisioning with retry logic
+Step executeProvisioning = new Step();
+executeProvisioning.setName(&quot;Execute Revocation&quot;);
+executeProvisioning.setScript(
+    &quot;import sailpoint.api.Provisioner;\n&quot; +
+    &quot;Provisioner provisioner = new Provisioner(context);\n&quot; +
+    &quot;provisioner.setNoTriggers(false);\n&quot; +
+    &quot;ProvisioningResult result = provisioner.execute(plan);\n&quot; +
+    &quot;if (result.isCommitted()) {\n&quot; +
+    &quot;    auditEvent(\&quot;Entitlement revoked successfully\&quot;, identity, plan);\n&quot; +
+    &quot;} else {\n&quot; +
+    &quot;    openWorkItem(\&quot;Manual revocation required\&quot;, identity, plan);\n&quot; +
+    &quot;}&quot;
+);
+
+// Step 3: Send notification to user and manager
+Step notification = new Step();
+notification.setName(&quot;Send Revocation Notification&quot;);
+notification.setScript(
+    &quot;import sailpoint.tools.EmailTemplate;\n&quot; +
+    &quot;EmailTemplate template = context.getObjectByName(\n&quot; +
+    &quot;    EmailTemplate.class, \&quot;Access Revocation Notification\&quot;);\n&quot; +
+    &quot;Map args = new HashMap();\n&quot; +
+    &quot;args.put(\&quot;identityName\&quot;, identity.getDisplayName());\n&quot; +
+    &quot;args.put(\&quot;applicationName\&quot;, applicationName);\n&quot; +
+    &quot;args.put(\&quot;entitlementName\&quot;, entitlementValue);\n&quot; +
+    &quot;args.put(\&quot;certifierName\&quot;, certifier.getDisplayName());\n&quot; +
+    &quot;args.put(\&quot;revocationReason\&quot;, decisionReason);\n&quot; +
+    &quot;context.sendEmailNotification(template, args);&quot;
+);
+
+context.saveObject(remediationWorkflow);
+context.commitTransaction();</code></pre>
+<h3 id="s-step-5-monitor-campaign-progress-and-compliance-metrics">Step 5: Monitor Campaign Progress and Compliance Metrics</h3>
+<p>Track certification completion and generate compliance evidence:</p>
+<pre tabindex="0"><code>// Campaign monitoring and reporting script
+import sailpoint.object.*;
+import sailpoint.api.*;
+import java.util.*;
+
+// Get all active certification campaigns
+QueryOptions qo = new QueryOptions();
+qo.addFilter(Filter.eq(&quot;phase&quot;, Certification.Phase.Active));
+Iterator certIterator = context.search(Certification.class, qo);
+
+while (certIterator.hasNext()) {
+    Certification cert = certIterator.next();
+
+    System.out.println(&quot;Campaign: &quot; + cert.getName());
+    System.out.println(&quot;  Type: &quot; + cert.getType());
+    System.out.println(&quot;  Phase: &quot; + cert.getPhase());
+    System.out.println(&quot;  Due Date: &quot; + cert.getExpiration());
+
+    // Get completion statistics
+    CertificationStats stats = cert.getStatistics();
+    int totalItems = stats.getTotalEntities();
+    int completedItems = stats.getCompletedEntities();
+    int pendingItems = totalItems - completedItems;
+    double completionPct = (completedItems * 100.0) / totalItems;
+
+    System.out.println(&quot;  Total Items: &quot; + totalItems);
+    System.out.println(&quot;  Completed: &quot; + completedItems + &quot; (&quot; +
+        String.format(&quot;%.1f&quot;, completionPct) + &quot;%)&quot;);
+    System.out.println(&quot;  Pending: &quot; + pendingItems);
+
+    // Decision breakdown
+    int approved = stats.getApprovedCount();
+    int revoked = stats.getRevokedCount();
+    int mitigated = stats.getMitigatedCount();
+    int delegated = stats.getDelegatedCount();
+
+    System.out.println(&quot;  Decisions:&quot;);
+    System.out.println(&quot;    Approved: &quot; + approved);
+    System.out.println(&quot;    Revoked: &quot; + revoked);
+    System.out.println(&quot;    Mitigated: &quot; + mitigated);
+    System.out.println(&quot;    Delegated: &quot; + delegated);
+
+    // Identify overdue certifiers
+    List certifiers = cert.getCertifiers();
+    for (Object certObj : certifiers) {
+        CertificationEntity entity = (CertificationEntity) certObj;
+        if (!entity.isCompleted() &amp;&amp; cert.isOverdue()) {
+            System.out.println(&quot;  [OVERDUE] Certifier: &quot; +
+                entity.getCertifier().getDisplayName());
+        }
+    }
+    System.out.println();
+}</code></pre>
+<h3 id="s-step-6-generate-audit-evidence-and-reports">Step 6: Generate Audit Evidence and Reports</h3>
+<p>Export certification results for auditor review:</p>
+<pre tabindex="0"><code>// Generate audit report for completed certifications
+import sailpoint.object.*;
+import sailpoint.api.*;
+import sailpoint.tools.Util;
+
+// Query completed certifications for the audit period
+QueryOptions qo = new QueryOptions();
+qo.addFilter(Filter.eq(&quot;phase&quot;, Certification.Phase.End));
+qo.addFilter(Filter.ge(&quot;signed&quot;, Util.stringToDate(&quot;2026-01-01&quot;)));
+qo.addFilter(Filter.le(&quot;signed&quot;, Util.stringToDate(&quot;2026-03-31&quot;)));
+
+List results = context.getObjects(Certification.class, qo);
+
+StringBuilder auditReport = new StringBuilder();
+auditReport.append(&quot;ACCESS CERTIFICATION AUDIT REPORT\n&quot;);
+auditReport.append(&quot;Period: Q1 2026\n&quot;);
+auditReport.append(&quot;Generated: &quot; + new Date() + &quot;\n&quot;);
+auditReport.append(&quot;=&quot;.repeat(50) + &quot;\n\n&quot;);
+
+int totalCampaigns = 0;
+int totalDecisions = 0;
+int totalRevocations = 0;
+
+for (Certification cert : results) {
+    totalCampaigns++;
+    CertificationStats stats = cert.getStatistics();
+
+    auditReport.append(&quot;Campaign: &quot; + cert.getName() + &quot;\n&quot;);
+    auditReport.append(&quot;  Certifier: &quot; + cert.getCertifiers().size() + &quot; reviewers\n&quot;);
+    auditReport.append(&quot;  Items Reviewed: &quot; + stats.getTotalEntities() + &quot;\n&quot;);
+    auditReport.append(&quot;  Approved: &quot; + stats.getApprovedCount() + &quot;\n&quot;);
+    auditReport.append(&quot;  Revoked: &quot; + stats.getRevokedCount() + &quot;\n&quot;);
+    auditReport.append(&quot;  Completed: &quot; + cert.getSigned() + &quot;\n&quot;);
+    auditReport.append(&quot;  Sign-off: &quot; + (cert.isSignedOff() ? &quot;YES&quot; : &quot;NO&quot;) + &quot;\n\n&quot;);
+
+    totalDecisions += stats.getTotalEntities();
+    totalRevocations += stats.getRevokedCount();
+}
+
+auditReport.append(&quot;SUMMARY\n&quot;);
+auditReport.append(&quot;Total Campaigns: &quot; + totalCampaigns + &quot;\n&quot;);
+auditReport.append(&quot;Total Decisions: &quot; + totalDecisions + &quot;\n&quot;);
+auditReport.append(&quot;Total Revocations: &quot; + totalRevocations + &quot;\n&quot;);
+auditReport.append(&quot;Revocation Rate: &quot; +
+    String.format(&quot;%.1f%%&quot;, (totalRevocations * 100.0) / totalDecisions));
+
+System.out.println(auditReport.toString());</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>Certification Campaign</strong></td>
+<td>An organized review process where designated certifiers validate whether users should retain their current access entitlements across one or more applications</td>
+</tr>
+<tr>
+<td><strong>Access Review</strong></td>
+<td>Individual review unit within a campaign where a certifier examines and makes approve/revoke decisions on specific user entitlements</td>
+</tr>
+<tr>
+<td><strong>Entitlement</strong></td>
+<td>A specific permission, group membership, role, or access right granted to an identity on a target application</td>
+</tr>
+<tr>
+<td><strong>Certifier</strong></td>
+<td>The reviewer responsible for making access decisions, typically a manager, application owner, or data owner</td>
+</tr>
+<tr>
+<td><strong>Revocation</strong></td>
+<td>Decision to remove an entitlement from a user, triggering a provisioning request to the target application for access removal</td>
+</tr>
+<tr>
+<td><strong>SOD Violation</strong></td>
+<td>Separation of Duties conflict where a user holds entitlements from two or more conflicting access groups that create a segregation risk</td>
+</tr>
+<tr>
+<td><strong>Remediation</strong></td>
+<td>Automated or manual process of removing revoked access from target systems following certification decisions</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>SailPoint IdentityIQ</strong>: Enterprise identity governance platform providing access certifications, lifecycle management, and compliance reporting</li>
+<li><strong>IdentityIQ Compliance Manager</strong>: Module for running certification campaigns, tracking reviewer progress, and generating compliance evidence</li>
+<li><strong>SailPoint REST API</strong>: Programmatic interface for automating certification campaigns, querying status, and extracting audit data</li>
+<li><strong>IdentityIQ Report Builder</strong>: Built-in reporting engine for generating access review statistics, SOD violation summaries, and trend analysis</li>
+</ul>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<h3 id="s-scenario-sox-compliance-quarterly-access-review">Scenario: SOX Compliance Quarterly Access Review</h3>
+<p><strong>Context</strong>: A publicly traded company must demonstrate quarterly access reviews for all financial applications per SOX Section 404. The previous manual review process took 6 weeks and produced inconsistent results.</p>
+<p><strong>Approach</strong>:</p>
+<ol>
+<li>Define application scope: SAP ERP, Oracle Financials, banking platforms, and treasury systems</li>
+<li>Configure manager certifications with 30-day active period for general access review</li>
+<li>Create targeted entitlement certifications for privileged financial roles with application owner as certifier</li>
+<li>Enable SOD policy checks to flag AP/AR, GL posting/approval, and user admin/transaction conflicts</li>
+<li>Configure automatic reminders at 7, 14, and 21 days with escalation to compliance team at day 25</li>
+<li>Set default-revoke for items not reviewed by campaign end to enforce completion accountability</li>
+<li>Generate signed certification reports with decision audit trail for external auditors</li>
+<li>Track revocation completion to ensure all denied access is actually removed from target systems</li>
+</ol>
+<p><strong>Pitfalls</strong>:</p>
+<ul>
+<li>Not pre-populating entitlement descriptions causes certifiers to approve everything they do not understand</li>
+<li>Setting campaigns too short (under 21 days) results in rubber-stamping and low-quality reviews</li>
+<li>Not validating that revocations are actually provisioned to target systems (approve on paper, still active in system)</li>
+<li>Missing service accounts from review scope when they have access to financial systems</li>
+</ul>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>ACCESS CERTIFICATION CAMPAIGN REPORT
+=======================================
+Campaign:          Q1-2026 Manager Access Review
+Type:              Manager Certification
+Period:            2026-01-15 to 2026-02-14
+Status:            COMPLETED
+
+COVERAGE
+Identities Reviewed:    2,847
+Applications In Scope:  34
+Total Entitlements:     18,392
+
+DECISION SUMMARY
+Approved:              16,841 (91.6%)
+Revoked:                1,203 (6.5%)
+Mitigated:                 198 (1.1%)
+Delegated:                 150 (0.8%)
+
+REVOCATION STATUS
+Provisioned:            1,089 / 1,203 (90.5%)
+Pending:                   87
+Failed:                    27 (manual work items created)
+
+SOD VIOLATIONS
+Flagged:                   43
+Remediated:                31
+Compensating Controls:     12
+
+CERTIFIER COMPLIANCE
+On-Time Completion:     89.3%
+Required Escalation:    14 certifiers
+Average Review Time:    3.2 minutes per item
+
+SIGN-OFF
+Campaign Signed:        2026-02-14 by compliance-admin
+Audit Evidence:         Exported to /reports/Q1-2026-cert-evidence.pdf</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/identity-access-management">Identity access management</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>performing-entitlement-review-with-sailpoint-iiq</code></li>
+<li>MITRE ATT&amp;CK: T1078, T1110, T1556, T1098</li>
+<li>NIST CSF: PR.AA-01, PR.AA-02, PR.AA-05, PR.AA-06</li>
+<li>Tools: <a href="/wiki/security-tools#t-sailpoint-identityiq">SailPoint IdentityIQ</a>, <a href="/wiki/security-tools#t-identityiq-compliance-manager">IdentityIQ Compliance Manager</a>, <a href="/wiki/security-tools#t-sailpoint-rest-api">SailPoint REST API</a>, <a href="/wiki/security-tools#t-identityiq-report-builder">IdentityIQ Report Builder</a></li>
+<li><a href="/skills/performing-entitlement-review-with-sailpoint-iiq/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/implementing-identity-governance-with-sailpoint">Implementing Identity Governance with SailPoint</a></li><li><a href="/wiki/guides/performing-access-review-and-certification">Performing Access Review and Certification</a></li><li><a href="/wiki/guides/performing-privileged-account-access-review">Performing Privileged Account Access Review</a></li><li><a href="/wiki/guides/building-identity-governance-lifecycle-process">Building Identity Governance Lifecycle Process</a></li><li><a href="/wiki/guides/performing-access-recertification-with-saviynt">Performing Access Recertification with Saviynt</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

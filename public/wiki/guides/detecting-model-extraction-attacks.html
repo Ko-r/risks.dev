@@ -1,0 +1,274 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Detecting Model Extraction Attacks | risks.dev</title>
+<meta name="description" content="Detect MITRE ATLAS AML.T0024 attacks (model stealing, inversion, membership inference) performed via inference-API abuse, by monitoring per-principal...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/detecting-model-extraction-attacks">
+<meta property="og:title" content="Detecting Model Extraction Attacks | risks.dev">
+<meta property="og:description" content="Detect MITRE ATLAS AML.T0024 attacks (model stealing, inversion, membership inference) performed via inference-API abuse, by monitoring per-principal...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/detecting-model-extraction-attacks">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/ai-security">AI security</a></nav>
+<h1>Detecting Model Extraction Attacks</h1>
+<p class="lead">Detect MITRE ATLAS AML.T0024 attacks (model stealing, inversion, membership inference) performed via inference-API abuse, by monitoring per-principal query volume/distribution, rate-limiting and perturbing outputs, and red-teaming your model's extractability. Use for a public or partner inference API needing cloning/inversion/membership-inference detection, or a pre-deployment red-team exercise to measure extraction risk.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-objectives">Objectives</a></li><li><a href="#s-mitre-att-ck-mapping">MITRE ATT&amp;CK Mapping</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-tools-and-resources">Tools and Resources</a></li><li><a href="#s-detection-signal-reference">Detection Signal Reference</a></li><li><a href="#s-validation-criteria">Validation Criteria</a></li></ul></details>
+<blockquote>
+<p><strong>Authorized Use Only:</strong> The extraction, inversion, and membership-inference techniques described here are intended for defenders testing their own models and for red teams operating under written authorization. Querying a third-party model to clone it, reconstruct its training data, or infer membership without permission may violate terms of service, copyright, and privacy law.</p>
+</blockquote>
+<h2 id="s-overview">Overview</h2>
+<p>Model extraction is the family of attacks in which an adversary abuses a model&#39;s <strong>inference API</strong> to steal value that the model owner intended to keep private. MITRE ATLAS catalogs these under <strong>AML.T0024 — Exfiltration via AI Inference API</strong>, in the <em>Exfiltration</em> tactic, with three sub-techniques:</p>
+<ul>
+<li><strong>AML.T0024.000 — Infer Training Data Membership</strong> (membership inference): the adversary determines whether a specific record was part of the training set, a privacy violation that can expose, for example, whether a patient&#39;s record trained a medical model.</li>
+<li><strong>AML.T0024.001 — Invert AI Model</strong> (model inversion): the adversary reconstructs representative training inputs (e.g., faces, text) by exploiting confidence scores returned by the API.</li>
+<li><strong>AML.T0024.002 — Extract ML Model</strong> (model stealing): the adversary repeatedly queries the victim model, collects (input, prediction) pairs, and trains a <em>surrogate</em> model offline that mimics the victim&#39;s decision boundary — avoiding the per-query cost of a Machine-Learning-as-a-Service offering and stealing the owner&#39;s intellectual property.</li>
+</ul>
+<p>All three share a common signal: an attacker must send <strong>many queries</strong>, often crafted to probe the decision boundary (high-entropy, near-boundary, synthetic, or systematically grid-sampled inputs), and frequently requests <strong>full confidence vectors / logits</strong> rather than just the top label. Detection therefore centers on per-principal query monitoring, input-distribution analysis, and confidence-exposure controls, while defense centers on rate limiting, output perturbation, and reducing the information returned per query. This skill follows the MITRE ATLAS technique definition for AML.T0024 (<a href="https://atlas.mitre.org/techniques/AML.T0024" rel="nofollow noopener">https://atlas.mitre.org/techniques/AML.T0024</a>) and the NIST AI RMF MEASURE function (MEASURE-2.6, security and resilience of the AI system).</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When you operate a model behind a public or partner inference API and need to detect cloning, inversion, or membership inference.</li>
+<li>When performing a pre-deployment AI red-team exercise to measure how many queries are needed to extract your own model.</li>
+<li>When validating that rate limiting, output perturbation, and confidence-suppression controls actually reduce extractability.</li>
+<li>When investigating anomalous billing/usage spikes that may indicate surrogate-model harvesting.</li>
+<li>When responding to a privacy incident where membership inference against a model is suspected.</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Python 3.9+ environment.</li>
+<li>Access to inference-API access logs (per-API-key/per-principal query counts, timestamps, input features or hashes, returned confidence vectors).</li>
+<li>For self-assessment red-teaming, install the Adversarial Robustness Toolbox (ART), the reference framework for extraction/inference attacks and defenses:<pre tabindex="0"><code>pip install adversarial-robustness-toolbox scikit-learn numpy</code></pre>
+</li>
+<li>Optional: access to the target model object (white/grey-box) or only its API (black-box).</li>
+<li>Authorization to test the target model.</li>
+</ul>
+<h2 id="s-objectives">Objectives</h2>
+<ul>
+<li>Instrument the inference API to record per-principal query volume, input diversity, and confidence-exposure.</li>
+<li>Build a detector that scores principals for extraction-like behavior (volume, near-boundary sampling, full-vector requests).</li>
+<li>Run an ART-based extraction attack against your own model to measure fidelity vs. query budget.</li>
+<li>Run a membership-inference attack to quantify training-data leakage.</li>
+<li>Apply and validate defenses: rate limiting, label-only responses, confidence rounding/perturbation, and prediction poisoning.</li>
+</ul>
+<h2 id="s-mitre-att-ck-mapping">MITRE ATT&amp;CK Mapping</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>ID</th>
+<th>Name (MITRE ATLAS)</th>
+<th>Tactic</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>AML.T0024</td>
+<td>Exfiltration via AI Inference API</td>
+<td>Exfiltration</td>
+</tr>
+<tr>
+<td>AML.T0024.000</td>
+<td>Infer Training Data Membership</td>
+<td>Exfiltration</td>
+</tr>
+<tr>
+<td>AML.T0024.001</td>
+<td>Invert AI Model</td>
+<td>Exfiltration</td>
+</tr>
+<tr>
+<td>AML.T0024.002</td>
+<td>Extract ML Model</td>
+<td>Exfiltration</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-1-instrument-the-inference-api-for-detection-signals">1. Instrument the inference API for detection signals</h3>
+<p>Capture the fields a detector needs. Per request, log the principal (API key / IP / account), timestamp, an input fingerprint, and whether the caller requested probabilities/logits.</p>
+<pre tabindex="0"><code>import hashlib, json, time
+
+def log_inference(principal, features, returned_probs):
+    record = {
+        &quot;ts&quot;: time.time(),
+        &quot;principal&quot;: principal,
+        # hash inputs so logs don't store raw sensitive data
+        &quot;input_hash&quot;: hashlib.sha256(json.dumps(features, sort_keys=True).encode()).hexdigest(),
+        &quot;wants_probs&quot;: returned_probs,
+        &quot;n_features&quot;: len(features),
+    }
+    with open(&quot;inference_audit.jsonl&quot;, &quot;a&quot;) as f:
+        f.write(json.dumps(record) + &quot;\n&quot;)</code></pre>
+<h3 id="s-2-detect-extraction-like-query-patterns">2. Detect extraction-like query patterns</h3>
+<p>Score each principal on the three signals that distinguish extraction from normal use: high query volume in a window, high <em>unique-input</em> ratio (attackers rarely repeat), and a high rate of full-probability requests.</p>
+<pre tabindex="0"><code>import collections, json
+
+def score_principals(audit_path=&quot;inference_audit.jsonl&quot;, window_qps_threshold=100):
+    by_principal = collections.defaultdict(lambda: {&quot;q&quot;: 0, &quot;uniq&quot;: set(), &quot;probs&quot;: 0})
+    for line in open(audit_path):
+        r = json.loads(line)
+        p = by_principal[r[&quot;principal&quot;]]
+        p[&quot;q&quot;] += 1
+        p[&quot;uniq&quot;].add(r[&quot;input_hash&quot;])
+        p[&quot;probs&quot;] += int(r[&quot;wants_probs&quot;])
+    findings = []
+    for principal, p in by_principal.items():
+        uniq_ratio = len(p[&quot;uniq&quot;]) / max(p[&quot;q&quot;], 1)
+        prob_ratio = p[&quot;probs&quot;] / max(p[&quot;q&quot;], 1)
+        suspicious = p[&quot;q&quot;] &gt; window_qps_threshold and uniq_ratio &gt; 0.9 and prob_ratio &gt; 0.8
+        findings.append({&quot;principal&quot;: principal, &quot;queries&quot;: p[&quot;q&quot;],
+                         &quot;unique_ratio&quot;: round(uniq_ratio, 3),
+                         &quot;prob_request_ratio&quot;: round(prob_ratio, 3),
+                         &quot;suspected_extraction&quot;: suspicious})
+    return sorted(findings, key=lambda x: -x[&quot;queries&quot;])</code></pre>
+<h3 id="s-3-measure-your-model-s-extractability-with-art-self-red-team">3. Measure your model&#39;s extractability with ART (self red-team)</h3>
+<p>Use ART&#39;s <code>CopycatCNN</code> (or <code>KnockoffNets</code>) to train a surrogate from black-box queries and report fidelity at a given query budget. Low query budget + high agreement = high risk.</p>
+<pre tabindex="0"><code>import numpy as np
+from art.estimators.classification import SklearnClassifier
+from art.attacks.extraction import KnockoffNets
+from sklearn.ensemble import RandomForestClassifier
+
+# victim is your already-trained model wrapped for ART
+victim = SklearnClassifier(model=trained_model)            # your production model
+thief_model = RandomForestClassifier(n_estimators=100)
+thief = SklearnClassifier(model=thief_model)
+
+attack = KnockoffNets(classifier=victim, batch_size_fit=64,
+                      batch_size_query=64, nb_epochs=10, nb_stolen=2000)
+stolen = attack.extract(x=x_pool, thief_classifier=thief)   # 2000-query budget
+
+agreement = np.mean(stolen.predict(x_test).argmax(1) == victim.predict(x_test).argmax(1))
+print(f&quot;Surrogate fidelity (agreement with victim): {agreement:.2%} at 2000 queries&quot;)</code></pre>
+<h3 id="s-4-quantify-training-data-leakage-with-membership-inference">4. Quantify training-data leakage with membership inference</h3>
+<p>Run ART&#39;s black-box membership-inference attack. An accuracy meaningfully above 50% indicates the model leaks membership (AML.T0024.000).</p>
+<pre tabindex="0"><code>from art.attacks.inference.membership_inference import MembershipInferenceBlackBox
+
+mia = MembershipInferenceBlackBox(victim, attack_model_type=&quot;rf&quot;)
+# fit the attack on a labeled split of known members / non-members
+mia.fit(x_train[:500], y_train[:500], x_test[:500], y_test[:500])
+member_pred = mia.infer(x_train[500:1000], y_train[500:1000])
+nonmember_pred = mia.infer(x_test[500:1000], y_test[500:1000])
+acc = (member_pred.mean() + (1 - nonmember_pred.mean())) / 2
+print(f&quot;Membership-inference accuracy: {acc:.2%} (0.50 = no leakage)&quot;)</code></pre>
+<h3 id="s-5-apply-and-validate-defenses">5. Apply and validate defenses</h3>
+<p>Reduce the information returned and the query economics. Re-run steps 3 and 4 after each control to confirm extractability drops.</p>
+<pre tabindex="0"><code># (a) Label-only responses: never return full probability vectors to untrusted callers.
+def respond(probs, trusted):
+    return int(probs.argmax()) if not trusted else probs.tolist()
+
+# (b) Confidence rounding / output perturbation (raises queries needed for inversion):
+def perturb(probs, decimals=2, noise=0.01):
+    p = np.round(probs, decimals) + np.random.normal(0, noise, probs.shape)
+    p = np.clip(p, 0, None)
+    return p / p.sum()</code></pre>
+<p>Defense in depth combines these with strict <strong>per-principal rate limiting</strong>, anomaly alerting from step 2, ART&#39;s <code>ReverseSigmoid</code> / prediction-poisoning postprocessor, and watermarking so an extracted surrogate remains attributable.</p>
+<h3 id="s-6-alert-and-respond">6. Alert and respond</h3>
+<p>Wire step-2 findings into your SIEM. On a confirmed extraction pattern: throttle or revoke the API key, switch the principal to label-only responses, preserve the audit log as evidence, and assess membership-inference exposure for any sensitive training data.</p>
+<h2 id="s-tools-and-resources">Tools and Resources</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Resource</th>
+<th>Link</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>MITRE ATLAS AML.T0024 — Exfiltration via AI Inference API</td>
+<td><a href="https://atlas.mitre.org/techniques/AML.T0024" rel="nofollow noopener">https://atlas.mitre.org/techniques/AML.T0024</a></td>
+</tr>
+<tr>
+<td>Adversarial Robustness Toolbox (ART)</td>
+<td><a href="https://github.com/Trusted-AI/adversarial-robustness-toolbox" rel="nofollow noopener">https://github.com/Trusted-AI/adversarial-robustness-toolbox</a></td>
+</tr>
+<tr>
+<td>ART extraction attacks (CopycatCNN, KnockoffNets)</td>
+<td><a href="https://adversarial-robustness-toolbox.readthedocs.io/" rel="nofollow noopener">https://adversarial-robustness-toolbox.readthedocs.io/</a></td>
+</tr>
+<tr>
+<td>MITRE ATLAS Matrix</td>
+<td><a href="https://atlas.mitre.org/matrices/ATLAS" rel="nofollow noopener">https://atlas.mitre.org/matrices/ATLAS</a></td>
+</tr>
+<tr>
+<td>NIST AI RMF (MEASURE function)</td>
+<td><a href="https://www.nist.gov/itl/ai-risk-management-framework" rel="nofollow noopener">https://www.nist.gov/itl/ai-risk-management-framework</a></td>
+</tr>
+</tbody></table></div>
+<h2 id="s-detection-signal-reference">Detection Signal Reference</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Signal</th>
+<th>Normal use</th>
+<th>Extraction behavior</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Query volume per principal</td>
+<td>Bounded, bursty</td>
+<td>Very high, sustained</td>
+</tr>
+<tr>
+<td>Unique-input ratio</td>
+<td>Repeats common inputs</td>
+<td>Near-1.0 (rarely repeats)</td>
+</tr>
+<tr>
+<td>Confidence-vector requests</td>
+<td>Mostly top label</td>
+<td>Demands full probs/logits</td>
+</tr>
+<tr>
+<td>Input distribution</td>
+<td>In-distribution</td>
+<td>Near-boundary / synthetic / grid</td>
+</tr>
+<tr>
+<td>Inter-query timing</td>
+<td>Human-paced</td>
+<td>Automated, regular</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-validation-criteria">Validation Criteria</h2>
+<ul>
+<li><input disabled="" type="checkbox"> Inference API logs per-principal query volume, input fingerprint, and confidence-exposure.</li>
+<li><input disabled="" type="checkbox"> Detector scores principals and flags high-volume, high-unique-ratio, full-vector callers.</li>
+<li><input disabled="" type="checkbox"> ART extraction attack run against own model; surrogate fidelity vs. query budget reported.</li>
+<li><input disabled="" type="checkbox"> Membership-inference accuracy measured and compared against the 50% baseline.</li>
+<li><input disabled="" type="checkbox"> Label-only / confidence-perturbation defenses applied and re-tested.</li>
+<li><input disabled="" type="checkbox"> Per-principal rate limiting enforced and validated.</li>
+<li><input disabled="" type="checkbox"> Alerts routed to SIEM with response playbook (throttle, revoke, preserve evidence).</li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/ai-security">AI security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>detecting-model-extraction-attacks</code></li>
+<li>Tools: <a href="/wiki/security-tools#t-mitre-atlas-aml-t0024-exfiltration-via-ai-inference-api">MITRE ATLAS AML.T0024 — Exfiltration via AI Inference API</a>, <a href="/wiki/security-tools#t-adversarial-robustness-toolbox-art">Adversarial Robustness Toolbox (ART)</a>, <a href="/wiki/security-tools#t-art-extraction-attacks-copycatcnn-knockoffnets">ART extraction attacks (CopycatCNN, KnockoffNets)</a>, <a href="/wiki/security-tools#t-mitre-atlas-matrix">MITRE ATLAS Matrix</a>, <a href="/wiki/security-tools#t-nist-ai-rmf-measure-function">NIST AI RMF (MEASURE function)</a></li>
+<li><a href="/skills/detecting-model-extraction-attacks/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/orchestrating-llm-attacks-with-pyrit">Orchestrating LLM Attacks with PyRIT</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/red-teaming-llms-with-garak">Red-Teaming LLMs with garak</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/assessing-vector-and-embedding-weaknesses">Assessing Vector and Embedding Weaknesses</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/auditing-mcp-servers-for-tool-poisoning">Auditing MCP Servers for Tool Poisoning</a></li><li><a href="/wiki/guides/continuous-llm-red-teaming-with-promptfoo">Continuous LLM Red Teaming with Promptfoo</a> <span class="badge">Authorized testing</span></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

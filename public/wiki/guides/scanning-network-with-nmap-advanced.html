@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Scanning Network with Nmap Advanced Techniques | risks.dev</title>
+<meta name="description" content="Performs advanced network recon using Nmap's Scripting Engine (NSE), timing controls, firewall/IDS evasion, and structured output parsing to discover...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/scanning-network-with-nmap-advanced">
+<meta property="og:title" content="Scanning Network with Nmap Advanced Techniques | risks.dev">
+<meta property="og:description" content="Performs advanced network recon using Nmap's Scripting Engine (NSE), timing controls, firewall/IDS evasion, and structured output parsing to discover...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/scanning-network-with-nmap-advanced">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/network-security">Network security</a></nav>
+<h1>Scanning Network with Nmap Advanced Techniques</h1>
+<p class="lead">Performs advanced network recon using Nmap's Scripting Engine (NSE), timing controls, firewall/IDS evasion, and structured output parsing to discover hosts, enumerate service versions, detect vulnerabilities, and fingerprint OSes. Use during authorized penetration tests or enterprise asset-discovery assessments needing scan evasion, NSE vulnerability checks, or output fed into a vulnerability management pipeline.</p>
+<p class="notice"><strong>Authorized testing only.</strong> This guide covers attack or security testing techniques. Use it only on systems you own or have written permission to test.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>Performing comprehensive asset discovery across large enterprise networks during authorized assessments</li>
+<li>Enumerating service versions and configurations to identify outdated or vulnerable software</li>
+<li>Bypassing firewall rules and IDS during authorized penetration tests using scan evasion techniques</li>
+<li>Scripting automated vulnerability checks using the Nmap Scripting Engine (NSE)</li>
+<li>Generating structured scan output for integration into vulnerability management pipelines</li>
+</ul>
+<p><strong>Do not use</strong> against networks without explicit written authorization, on production systems during peak hours without approval, or to perform denial-of-service through aggressive scan timing.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Nmap 7.90+ installed (<code>nmap --version</code> to verify)</li>
+<li>Root/sudo privileges for SYN scans, OS detection, and raw packet techniques</li>
+<li>Written authorization specifying in-scope IP ranges and any excluded hosts</li>
+<li>Network access to target ranges (VPN, direct connection, or jump host)</li>
+<li>Familiarity with TCP/IP protocols and common port assignments</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-host-discovery-with-multiple-probes">Step 1: Host Discovery with Multiple Probes</h3>
+<p>Use layered discovery to find live hosts even when ICMP is blocked:</p>
+<pre tabindex="0"><code># ARP discovery for local subnet (most reliable on LAN)
+nmap -sn -PR 192.168.1.0/24 -oA discovery_arp
+
+# Combined ICMP + TCP + UDP probes for remote networks
+nmap -sn -PE -PP -PS21,22,25,80,443,445,3389,8080 -PU53,161,500 10.0.0.0/16 -oA discovery_combined
+
+# List scan to resolve DNS names without sending packets to targets
+nmap -sL 10.0.0.0/24 -oN dns_resolution.txt</code></pre>
+<p>Consolidate results into a live hosts file:</p>
+<pre tabindex="0"><code>grep &quot;Host:&quot; discovery_combined.gnmap | awk '{print $2}' | sort -t. -k1,1n -k2,2n -k3,3n -k4,4n &gt; live_hosts.txt</code></pre>
+<h3 id="s-step-2-port-scanning-with-timing-and-performance-tuning">Step 2: Port Scanning with Timing and Performance Tuning</h3>
+<pre tabindex="0"><code># Full TCP SYN scan with optimized timing
+nmap -sS -p- --min-rate 5000 --max-retries 2 -T4 -iL live_hosts.txt -oA full_tcp_scan
+
+# Top 1000 UDP ports with version detection
+nmap -sU --top-ports 1000 --version-intensity 0 -T4 -iL live_hosts.txt -oA udp_scan
+
+# Specific port ranges for targeted assessment
+nmap -sS -p 1-1024,3306,5432,6379,8080-8090,9200,27017 -iL live_hosts.txt -oA targeted_ports</code></pre>
+<h3 id="s-step-3-service-version-detection-and-os-fingerprinting">Step 3: Service Version Detection and OS Fingerprinting</h3>
+<pre tabindex="0"><code># Aggressive service detection with version intensity
+nmap -sV --version-intensity 5 -sC -O --osscan-guess -p &lt;open_ports&gt; -iL live_hosts.txt -oA service_enum
+
+# Specific service probing for ambiguous ports
+nmap -sV --version-all -p 8443 --script ssl-cert,http-title,http-server-header &lt;target&gt; -oN service_detail.txt</code></pre>
+<h3 id="s-step-4-nse-vulnerability-scanning">Step 4: NSE Vulnerability Scanning</h3>
+<pre tabindex="0"><code># Run vulnerability detection scripts
+nmap --script vuln -p &lt;open_ports&gt; -iL live_hosts.txt -oA vuln_scan
+
+# Target specific vulnerabilities
+nmap --script smb-vuln-ms17-010,smb-vuln-ms08-067 -p 445 -iL live_hosts.txt -oA smb_vulns
+nmap --script ssl-heartbleed,ssl-poodle,ssl-ccs-injection -p 443,8443 -iL live_hosts.txt -oA ssl_vulns
+
+# Brute force default credentials on discovered services
+nmap --script http-default-accounts,ftp-anon,ssh-auth-methods -p 21,22,80,8080 -iL live_hosts.txt -oA default_creds</code></pre>
+<h3 id="s-step-5-firewall-evasion-techniques">Step 5: Firewall Evasion Techniques</h3>
+<pre tabindex="0"><code># Fragment packets to evade simple packet inspection
+nmap -sS -f --mtu 24 -p 80,443 &lt;target&gt; -oN fragmented_scan.txt
+
+# Use decoy addresses to obscure scan origin
+nmap -sS -D RND:10 -p 80,443 &lt;target&gt; -oN decoy_scan.txt
+
+# Spoof source port as DNS (53) to bypass poorly configured firewalls
+nmap -sS --source-port 53 -p 1-1024 &lt;target&gt; -oN spoofed_port_scan.txt
+
+# Idle scan using a zombie host (completely stealthy)
+nmap -sI &lt;zombie_host&gt; -p 80,443,445 &lt;target&gt; -oN idle_scan.txt
+
+# Slow scan to evade IDS rate-based detection
+nmap -sS -T1 --max-rate 10 -p 1-1024 &lt;target&gt; -oA stealth_scan</code></pre>
+<h3 id="s-step-6-output-parsing-and-reporting">Step 6: Output Parsing and Reporting</h3>
+<pre tabindex="0"><code># Convert XML output to HTML report
+xsltproc full_tcp_scan.xml -o scan_report.html
+
+# Extract open ports per host from grepable output
+grep &quot;Ports:&quot; full_tcp_scan.gnmap | awk -F'Ports: ' '{print $1 $2}' &gt; open_ports_summary.txt
+
+# Parse XML with nmap-parse-output for structured data
+nmap-parse-output full_tcp_scan.xml hosts-to-port 445
+
+# Import into Metasploit database
+msfconsole -q -x &quot;db_import full_tcp_scan.xml; hosts; services; exit&quot;
+
+# Generate CSV for vulnerability management tools
+nmap-parse-output full_tcp_scan.xml csv &gt; scan_results.csv</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>SYN Scan (-sS)</strong></td>
+<td>Half-open TCP scan that sends SYN packets and analyzes responses without completing the three-way handshake, making it faster and stealthier than connect scans</td>
+</tr>
+<tr>
+<td><strong>NSE (Nmap Scripting Engine)</strong></td>
+<td>Lua-based scripting framework built into Nmap that enables vulnerability detection, brute forcing, service discovery, and custom automation</td>
+</tr>
+<tr>
+<td><strong>Timing Templates (-T0 to -T5)</strong></td>
+<td>Predefined scan speed profiles ranging from Paranoid (T0) to Insane (T5), controlling probe parallelism, timeout values, and inter-probe delays</td>
+</tr>
+<tr>
+<td><strong>Idle Scan (-sI)</strong></td>
+<td>Advanced scan technique that uses a zombie host&#39;s IP ID sequence to port scan a target without sending packets from the scanner&#39;s own IP address</td>
+</tr>
+<tr>
+<td><strong>Version Intensity</strong></td>
+<td>Controls how many probes Nmap sends to determine service versions, ranging from 0 (light) to 9 (all probes), trading speed for accuracy</td>
+</tr>
+<tr>
+<td><strong>Grepable Output (-oG)</strong></td>
+<td>Legacy Nmap output format designed for easy parsing with grep, awk, and sed for scripted analysis of scan results</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>Nmap 7.90+</strong>: Core scanning engine with NSE scripting, OS detection, version probing, and multiple output formats</li>
+<li><strong>nmap-parse-output</strong>: Community tool for parsing Nmap XML output into structured formats (CSV, JSON, host lists)</li>
+<li><strong>Ndiff</strong>: Nmap utility for comparing two scan results to identify changes in network state over time</li>
+<li><strong>Zenmap</strong>: Official Nmap GUI providing visual network topology mapping and scan profile management</li>
+<li><strong>Metasploit Framework</strong>: Imports Nmap XML output for direct correlation of scan results with exploit modules</li>
+</ul>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<h3 id="s-scenario-enterprise-network-asset-discovery-and-vulnerability-baseline">Scenario: Enterprise Network Asset Discovery and Vulnerability Baseline</h3>
+<p><strong>Context</strong>: A security team needs to establish a vulnerability baseline for a corporate network spanning 10.0.0.0/8 with approximately 5,000 active hosts. Scanning must complete within a weekend maintenance window with minimal network disruption.</p>
+<p><strong>Approach</strong>:</p>
+<ol>
+<li>Run layered host discovery using ARP (local subnets), TCP SYN (ports 22,80,443,445,3389), and ICMP echo probes across all /24 subnets</li>
+<li>Perform a full TCP SYN scan on discovered hosts using <code>--min-rate 5000</code> and <code>-T4</code> to complete within the window</li>
+<li>Run service version detection and default NSE scripts on all open ports</li>
+<li>Execute targeted NSE vulnerability scripts for critical services (SMB, SSL/TLS, HTTP)</li>
+<li>Parse XML output to generate per-subnet CSV reports and import into the vulnerability management platform</li>
+<li>Schedule Ndiff comparisons against future scans to track remediation progress</li>
+</ol>
+<p><strong>Pitfalls</strong>:</p>
+<ul>
+<li>Setting <code>--min-rate</code> too high on congested network segments causing packet loss and false negatives</li>
+<li>Running <code>-T5</code> (Insane) timing on production networks, potentially overwhelming older network devices</li>
+<li>Forgetting to scan UDP ports, missing critical services like SNMP (161), DNS (53), and TFTP (69)</li>
+<li>Not saving output in XML format (<code>-oX</code> or <code>-oA</code>), losing structured data for downstream tool integration</li>
+</ul>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>## Nmap Scan Summary
+
+**Scan Profile**: Full TCP + Top 200 UDP + Service Enumeration
+**Target Range**: 10.10.0.0/16
+**Hosts Discovered**: 347 live hosts
+**Scan Duration**: 2h 14m
+
+### Critical Findings
+
+| Host | Port | Service | Version | Vulnerability |
+|------|------|---------|---------|---------------|
+| 10.10.5.23 | 445/tcp | SMB | Windows Server 2012 R2 | MS17-010 (EternalBlue) |
+| 10.10.8.100 | 443/tcp | Apache httpd | 2.4.29 | CVE-2021-41773 (Path Traversal) |
+| 10.10.12.5 | 3306/tcp | MySQL | 5.6.24 | CVE-2016-6662 (RCE) |
+| 10.10.3.77 | 161/udp | SNMP | v2c | Public community string |
+
+### Recommendations
+1. Patch MS17-010 on 10.10.5.23 immediately -- Critical RCE vulnerability
+2. Upgrade Apache httpd to 2.4.58+ on 10.10.8.100
+3. Upgrade MySQL to 8.0.x on 10.10.12.5 and restrict bind address
+4. Change SNMP community strings from &quot;public&quot; on 10.10.3.77</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/network-security">Network security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>scanning-network-with-nmap-advanced</code></li>
+<li>MITRE ATT&amp;CK: T1046, T1040, T1557, T1071, T1595</li>
+<li>NIST CSF: PR.IR-01, DE.CM-01, ID.AM-03, PR.DS-02</li>
+<li>Tools: <a href="/wiki/security-tools#t-nmap-7-90">Nmap 7.90+</a>, <a href="/wiki/security-tools#t-nmap-parse-output">nmap-parse-output</a>, <a href="/wiki/security-tools#t-ndiff">Ndiff</a>, <a href="/wiki/security-tools#t-zenmap">Zenmap</a>, <a href="/wiki/security-tools#t-metasploit-framework">Metasploit Framework</a></li>
+<li><a href="/skills/scanning-network-with-nmap-advanced/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/detecting-network-scanning-with-ids-signatures">Detecting Network Scanning with IDS Signatures</a></li><li><a href="/wiki/guides/performing-external-network-penetration-test">Performing External Network Penetration Test</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/detecting-port-scanning-with-fail2ban">Detecting Port Scanning with Fail2ban</a></li><li><a href="/wiki/guides/conducting-network-penetration-test">Conducting Network Penetration Test</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/performing-dns-enumeration-and-zone-transfer">Performing DNS Enumeration and Zone Transfer</a> <span class="badge">Authorized testing</span></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

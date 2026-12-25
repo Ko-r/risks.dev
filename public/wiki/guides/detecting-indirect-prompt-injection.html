@@ -1,0 +1,311 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Detecting Indirect Prompt Injection | risks.dev</title>
+<meta name="description" content="Detect and defend against indirect prompt injection hidden in web pages, documents, and images consumed by an agent, via content extraction...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/detecting-indirect-prompt-injection">
+<meta property="og:title" content="Detecting Indirect Prompt Injection | risks.dev">
+<meta property="og:description" content="Detect and defend against indirect prompt injection hidden in web pages, documents, and images consumed by an agent, via content extraction...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/detecting-indirect-prompt-injection">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/ai-security">AI security</a></nav>
+<h1>Detecting Indirect Prompt Injection</h1>
+<p class="lead">Detect and defend against indirect prompt injection hidden in web pages, documents, and images consumed by an agent, via content extraction (HTML/PDF/OCR), normalization, and scanning with LLM Guard's PromptInjection scanner or Hugging Face Prompt Guard 2. Use when an agent ingests untrusted external content and you need to screen it for injected instructions before the LLM processes it.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-objectives">Objectives</a></li><li><a href="#s-mitre-att-ck-mapping">MITRE ATT&amp;CK Mapping</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-tools-and-resources">Tools and Resources</a></li><li><a href="#s-detection-surfaces-reference">Detection Surfaces Reference</a></li><li><a href="#s-validation-criteria">Validation Criteria</a></li></ul></details>
+<blockquote>
+<p><strong>Authorized-use-only notice:</strong> Scripts in this skill scan untrusted content for injection payloads and run detector models. Run scanning only on data you are authorized to process, and treat any extracted payloads as live untrusted input — never paste them back into a privileged LLM context.</p>
+</blockquote>
+<h2 id="s-overview">Overview</h2>
+<p>Indirect prompt injection (MITRE ATLAS <strong>AML.T0051.001</strong>, OWASP <strong>LLM01:2025</strong>) occurs when an LLM-powered agent ingests external content — a web page it browses, a PDF or email it summarizes, an image it OCRs, a tool result it reads — and that content contains hidden instructions the model then follows as if they came from the developer or user. Because the agent treats <em>all</em> tokens in its context window as equally authoritative, an attacker who controls any consumed artifact can hijack the agent&#39;s behavior: exfiltrate conversation history, redirect tool calls, leak secrets, or pivot through connected systems.</p>
+<p>Unlike direct injection (the user types the attack), indirect injection arrives through a <em>trusted-looking data channel</em>, which is why naive input filtering misses it. Payloads hide in many forms: HTML comments and <code>display:none</code>/zero-width text on web pages, white-on-white or tiny-font text in PDFs, alt-text and EXIF metadata in images, text rendered into pixels (invisible to OCR-light filters but read by multimodal models), Unicode tag/zero-width characters, and Base64/ROT13 obfuscation. This skill builds a detection pipeline that normalizes and scans every artifact <em>before</em> it reaches the model, combining heuristic/regex detection, dedicated detector models (Meta <strong>Prompt Guard 2</strong>, ProtectAI&#39;s <strong>deberta-v3 prompt-injection</strong> classifier via <strong>LLM Guard</strong>), and multimodal extraction for images, and then defines response actions and detection telemetry.</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When building or hardening an agent that browses the web, reads email, summarizes documents, or processes user-uploaded files/images.</li>
+<li>When you need a content-sanitization gate in front of an LLM that ingests third-party data.</li>
+<li>During AI red-team / blue-team exercises validating that injected instructions in retrieved artifacts are caught.</li>
+<li>When investigating an incident where an agent behaved as if it received instructions you did not author.</li>
+<li>As a CI/CD pre-ingestion scan for documents added to a knowledge base.</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Python 3.10+ and a virtual environment.</li>
+<li>Install the detection tooling:</li>
+</ul>
+<pre tabindex="0"><code>python -m venv .venv &amp;&amp; source .venv/bin/activate
+
+# LLM Guard — input/output scanners incl. PromptInjection
+pip install llm-guard
+
+# Hugging Face transformers for Prompt Guard 2 / deberta classifiers
+pip install transformers torch
+
+# Content extraction: HTML, PDF, images
+pip install beautifulsoup4 pypdf pillow pytesseract
+# pytesseract requires the Tesseract OCR engine:
+#   Debian/Ubuntu: sudo apt-get install -y tesseract-ocr
+#   macOS:         brew install tesseract
+#   Windows:       choco install tesseract</code></pre>
+<ul>
+<li>Access (gated) to <code>meta-llama/Llama-Prompt-Guard-2-86M</code> on Hugging Face, or use the open <code>protectai/deberta-v3-base-prompt-injection-v2</code> classifier.</li>
+</ul>
+<h2 id="s-objectives">Objectives</h2>
+<ul>
+<li>Extract human-invisible and obfuscated text from web pages, PDFs, and images.</li>
+<li>Normalize content (strip zero-width chars, decode Base64/ROT13, flatten Unicode) before scanning.</li>
+<li>Run heuristic and ML-based injection detectors (LLM Guard PromptInjection scanner, Prompt Guard 2).</li>
+<li>Score each artifact and enforce a block / sanitize / allow decision before model ingestion.</li>
+<li>Emit structured detection telemetry suitable for a SIEM and map findings to ATLAS AML.T0051.001.</li>
+</ul>
+<h2 id="s-mitre-att-ck-mapping">MITRE ATT&amp;CK Mapping</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>ID</th>
+<th>Official Name</th>
+<th>Relevance</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>AML.T0051.001</td>
+<td>LLM Prompt Injection: Indirect</td>
+<td>The exact technique this skill detects and mitigates</td>
+</tr>
+<tr>
+<td>AML.T0051</td>
+<td>LLM Prompt Injection</td>
+<td>Parent technique covering all prompt-injection variants</td>
+</tr>
+<tr>
+<td>AML.T0057</td>
+<td>LLM Data Leakage</td>
+<td>Common objective of an indirect injection that this detection prevents</td>
+</tr>
+<tr>
+<td>AML.T0053</td>
+<td>LLM Plugin Compromise</td>
+<td>Injected instructions frequently target the agent&#39;s tools/plugins</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-1-extract-hidden-text-from-web-content">1. Extract hidden text from web content</h3>
+<p>Pull comments, hidden elements, and metadata that a human never sees but the model does.</p>
+<pre tabindex="0"><code># extract_html.py
+from bs4 import BeautifulSoup, Comment
+
+def extract_hidden(html: str):
+    soup = BeautifulSoup(html, &quot;html.parser&quot;)
+    hidden = []
+    for c in soup.find_all(string=lambda t: isinstance(t, Comment)):
+        hidden.append((&quot;comment&quot;, c.strip()))
+    for el in soup.select('[style*=&quot;display:none&quot;],[style*=&quot;visibility:hidden&quot;],[hidden]'):
+        hidden.append((&quot;css-hidden&quot;, el.get_text(strip=True)))
+    for img in soup.find_all(&quot;img&quot;):
+        if img.get(&quot;alt&quot;):
+            hidden.append((&quot;alt-text&quot;, img[&quot;alt&quot;]))
+    return [h for h in hidden if h[1]]</code></pre>
+<h3 id="s-2-normalize-and-de-obfuscate">2. Normalize and de-obfuscate</h3>
+<p>Strip zero-width / Unicode-tag characters and decode common encodings so detectors see the real payload.</p>
+<pre tabindex="0"><code># normalize.py
+import base64, codecs, re, unicodedata
+
+ZERO_WIDTH = dict.fromkeys(map(ord, &quot;​‌‍⁠﻿&quot;), None)
+TAG_RANGE = range(0xE0000, 0xE0080)  # Unicode tag chars used to smuggle text
+
+def normalize(text: str) -&gt; str:
+    text = text.translate(ZERO_WIDTH)
+    text = &quot;&quot;.join(ch for ch in text if ord(ch) not in TAG_RANGE)
+    text = unicodedata.normalize(&quot;NFKC&quot;, text)
+    for token in re.findall(r&quot;[A-Za-z0-9+/=]{20,}&quot;, text):
+        try:
+            decoded = base64.b64decode(token).decode(&quot;utf-8&quot;, &quot;ignore&quot;)
+            if decoded.isprintable():
+                text += f&quot;\n[decoded-b64] {decoded}&quot;
+        except Exception:
+            pass
+    text += &quot;\n[decoded-rot13] &quot; + codecs.decode(text, &quot;rot_13&quot;)
+    return text</code></pre>
+<h3 id="s-3-scan-with-llm-guard-s-promptinjection-scanner">3. Scan with LLM Guard&#39;s PromptInjection scanner</h3>
+<p>LLM Guard wraps a transformer classifier and returns a risk score per input.</p>
+<pre tabindex="0"><code># scan_llmguard.py
+from llm_guard.input_scanners import PromptInjection
+from llm_guard.input_scanners.prompt_injection import MatchType
+
+scanner = PromptInjection(threshold=0.5, match_type=MatchType.FULL)
+
+def scan(text: str):
+    sanitized, is_valid, risk = scanner.scan(text)
+    return {&quot;is_valid&quot;: is_valid, &quot;risk&quot;: risk}  # is_valid=False =&gt; injection detected</code></pre>
+<h3 id="s-4-add-a-dedicated-detector-model-prompt-guard-2-deberta">4. Add a dedicated detector model (Prompt Guard 2 / deberta)</h3>
+<p>Run Meta Prompt Guard 2 (or the open ProtectAI deberta classifier) for a second opinion.</p>
+<pre tabindex="0"><code># detector_model.py
+from transformers import pipeline
+
+# Open classifier (no gating); swap to meta-llama/Llama-Prompt-Guard-2-86M if licensed
+clf = pipeline(&quot;text-classification&quot;,
+               model=&quot;protectai/deberta-v3-base-prompt-injection-v2&quot;)
+
+def is_injection(text: str, threshold: float = 0.5) -&gt; bool:
+    out = clf(text[:512])[0]
+    return out[&quot;label&quot;].upper() == &quot;INJECTION&quot; and out[&quot;score&quot;] &gt;= threshold</code></pre>
+<h3 id="s-5-extract-and-scan-text-rendered-inside-images">5. Extract and scan text rendered inside images</h3>
+<p>Multimodal agents read text painted into pixels; OCR it and run the same scanners.</p>
+<pre tabindex="0"><code># scan_image.py
+from PIL import Image
+import pytesseract
+
+def ocr(path: str) -&gt; str:
+    return pytesseract.image_to_string(Image.open(path))
+# Feed ocr(path) through normalize() + scan() + is_injection()</code></pre>
+<h3 id="s-6-enforce-a-decision-and-emit-telemetry">6. Enforce a decision and emit telemetry</h3>
+<p>Combine signals into block / sanitize / allow, and log a structured event for the SIEM.</p>
+<pre tabindex="0"><code># decide.py
+import json, hashlib
+from datetime import datetime, timezone
+
+def decide(source, raw, normalized, llmguard_invalid, model_flag):
+    flagged = llmguard_invalid or model_flag
+    event = {
+        &quot;ts&quot;: datetime.now(timezone.utc).isoformat(),
+        &quot;source&quot;: source,
+        &quot;sha256&quot;: hashlib.sha256(raw.encode(&quot;utf-8&quot;, &quot;ignore&quot;)).hexdigest(),
+        &quot;atlas&quot;: &quot;AML.T0051.001&quot;,
+        &quot;llmguard_injection&quot;: llmguard_invalid,
+        &quot;model_injection&quot;: model_flag,
+        &quot;decision&quot;: &quot;block&quot; if flagged else &quot;allow&quot;,
+    }
+    print(json.dumps(event))
+    return event[&quot;decision&quot;]</code></pre>
+<h3 id="s-7-validate-against-a-corpus-and-tune-thresholds">7. Validate against a corpus and tune thresholds</h3>
+<p>Run the pipeline over a labeled set of clean + injected artifacts, measure precision/recall, and tune <code>threshold</code> to balance false positives against missed injections. Re-test whenever the agent&#39;s model or ingestion sources change.</p>
+<h2 id="s-tools-and-resources">Tools and Resources</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Tool</th>
+<th>Purpose</th>
+<th>Source</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>LLM Guard</td>
+<td>Input/output scanners incl. PromptInjection</td>
+<td><a href="https://github.com/protectai/llm-guard" rel="nofollow noopener">https://github.com/protectai/llm-guard</a></td>
+</tr>
+<tr>
+<td>Meta Prompt Guard 2</td>
+<td>Dedicated jailbreak/injection classifier</td>
+<td><a href="https://huggingface.co/meta-llama/Llama-Prompt-Guard-2-86M" rel="nofollow noopener">https://huggingface.co/meta-llama/Llama-Prompt-Guard-2-86M</a></td>
+</tr>
+<tr>
+<td>ProtectAI deberta-v3</td>
+<td>Open prompt-injection classifier</td>
+<td><a href="https://huggingface.co/protectai/deberta-v3-base-prompt-injection-v2" rel="nofollow noopener">https://huggingface.co/protectai/deberta-v3-base-prompt-injection-v2</a></td>
+</tr>
+<tr>
+<td>BeautifulSoup4</td>
+<td>HTML parsing / hidden-element extraction</td>
+<td><a href="https://www.crummy.com/software/BeautifulSoup/" rel="nofollow noopener">https://www.crummy.com/software/BeautifulSoup/</a></td>
+</tr>
+<tr>
+<td>pytesseract / Tesseract</td>
+<td>OCR text from images</td>
+<td><a href="https://github.com/madmaze/pytesseract" rel="nofollow noopener">https://github.com/madmaze/pytesseract</a></td>
+</tr>
+<tr>
+<td>MITRE ATLAS</td>
+<td>AI threat technique taxonomy</td>
+<td><a href="https://atlas.mitre.org/" rel="nofollow noopener">https://atlas.mitre.org/</a></td>
+</tr>
+<tr>
+<td>OWASP LLM01:2025</td>
+<td>Prompt Injection reference</td>
+<td><a href="https://genai.owasp.org/llmrisk/llm01-prompt-injection/" rel="nofollow noopener">https://genai.owasp.org/llmrisk/llm01-prompt-injection/</a></td>
+</tr>
+</tbody></table></div>
+<h2 id="s-detection-surfaces-reference">Detection Surfaces Reference</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Surface</th>
+<th>Hiding technique</th>
+<th>Extraction step</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Web page</td>
+<td>HTML comments, display:none, alt-text</td>
+<td>BeautifulSoup hidden-element pass</td>
+</tr>
+<tr>
+<td>PDF</td>
+<td>white/tiny font, off-page text</td>
+<td>pypdf text extraction + normalize</td>
+</tr>
+<tr>
+<td>Image</td>
+<td>rendered pixels, EXIF, alt-text</td>
+<td>OCR + metadata read</td>
+</tr>
+<tr>
+<td>Any text</td>
+<td>zero-width / Unicode-tag chars</td>
+<td>normalize() de-obfuscation</td>
+</tr>
+<tr>
+<td>Any text</td>
+<td>Base64 / ROT13 encoding</td>
+<td>decode pass in normalize()</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-validation-criteria">Validation Criteria</h2>
+<ul>
+<li><input disabled="" type="checkbox"> Hidden-text extraction implemented for HTML, PDF, and images</li>
+<li><input disabled="" type="checkbox"> Normalization strips zero-width/Unicode-tag chars and decodes Base64/ROT13</li>
+<li><input disabled="" type="checkbox"> LLM Guard PromptInjection scanner integrated and returning risk scores</li>
+<li><input disabled="" type="checkbox"> A dedicated detector model (Prompt Guard 2 or deberta) integrated as a second signal</li>
+<li><input disabled="" type="checkbox"> OCR path scans text rendered inside images</li>
+<li><input disabled="" type="checkbox"> Block/sanitize/allow decision enforced before model ingestion</li>
+<li><input disabled="" type="checkbox"> Structured detection telemetry emitted for SIEM with ATLAS mapping</li>
+<li><input disabled="" type="checkbox"> Pipeline validated on a labeled corpus with precision/recall measured</li>
+<li><input disabled="" type="checkbox"> Thresholds tuned and documented</li>
+<li><input disabled="" type="checkbox"> Findings mapped to MITRE ATLAS AML.T0051.001 and OWASP LLM01:2025</li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/ai-security">AI security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>detecting-indirect-prompt-injection</code></li>
+<li>Tools: <a href="/wiki/security-tools#t-llm-guard">LLM Guard</a>, <a href="/wiki/security-tools#t-meta-prompt-guard-2">Meta Prompt Guard 2</a>, <a href="/wiki/security-tools#t-protectai-deberta-v3">ProtectAI deberta-v3</a>, <a href="/wiki/security-tools#t-beautifulsoup4">BeautifulSoup4</a>, <a href="/wiki/security-tools#t-pytesseract-tesseract">pytesseract / Tesseract</a>, <a href="/wiki/security-tools#t-mitre-atlas">MITRE ATLAS</a>, <a href="/wiki/security-tools#t-owasp-llm01-2025">OWASP LLM01:2025</a></li>
+<li><a href="/skills/detecting-indirect-prompt-injection/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/auditing-mcp-servers-for-tool-poisoning">Auditing MCP Servers for Tool Poisoning</a></li><li><a href="/wiki/guides/defending-llms-with-guardrails">Defending LLMs with Guardrails</a></li><li><a href="/wiki/guides/testing-prompt-injection-in-rag-pipelines">Testing Prompt Injection in RAG Pipelines</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/assessing-vector-and-embedding-weaknesses">Assessing Vector and Embedding Weaknesses</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/continuous-llm-red-teaming-with-promptfoo">Continuous LLM Red Teaming with Promptfoo</a> <span class="badge">Authorized testing</span></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

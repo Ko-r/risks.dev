@@ -1,0 +1,335 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Implementing Zero Trust for SaaS Applications | risks.dev</title>
+<meta name="description" content="Secures SaaS apps (Microsoft 365, Google Workspace, Salesforce, Slack) via CASB/SSPM deployment, conditional access policies, OAuth app governance, and...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/implementing-zero-trust-for-saas-applications">
+<meta property="og:title" content="Implementing Zero Trust for SaaS Applications | risks.dev">
+<meta property="og:description" content="Secures SaaS apps (Microsoft 365, Google Workspace, Salesforce, Slack) via CASB/SSPM deployment, conditional access policies, OAuth app governance, and...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/implementing-zero-trust-for-saas-applications">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/zero-trust-architecture">Zero trust architecture</a></nav>
+<h1>Implementing Zero Trust for SaaS Applications</h1>
+<p class="lead">Secures SaaS apps (Microsoft 365, Google Workspace, Salesforce, Slack) via CASB/SSPM deployment, conditional access policies, OAuth app governance, and session-level DLP controls enforcing identity verification and device compliance. Use when adding MFA/device-compliance conditional access, discovering shadow IT, governing OAuth consent grants, or applying session controls to sensitive SaaS data.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When securing access to SaaS applications (Microsoft 365, Google Workspace, Salesforce, Slack)</li>
+<li>When implementing conditional access policies requiring MFA and device compliance for SaaS</li>
+<li>When deploying CASB for shadow IT discovery and unsanctioned app blocking</li>
+<li>When enforcing session-level controls (DLP, download restrictions) for sensitive SaaS data</li>
+<li>When governing OAuth application permissions and detecting excessive consent grants</li>
+</ul>
+<p><strong>Do not use</strong> as a replacement for SaaS-native security controls (configure those first), for applications with no SAML/OIDC support, or when SaaS vendor does not support API integration for CASB/SSPM.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Identity provider with conditional access: Microsoft Entra ID P1/P2, Okta</li>
+<li>CASB solution: Microsoft Defender for Cloud Apps, Netskope, or Zscaler CASB</li>
+<li>SaaS applications configured with SSO via SAML 2.0 or OIDC</li>
+<li>MDM enrollment for device compliance signals (Intune, Jamf)</li>
+<li>DLP policies defined for sensitive data categories</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-federate-saas-authentication-through-identity-provider">Step 1: Federate SaaS Authentication Through Identity Provider</h3>
+<p>Centralize authentication for all SaaS applications through a single IdP.</p>
+<pre tabindex="0"><code># Configure SAML SSO for Salesforce via Entra ID
+Connect-MgGraph -Scopes &quot;Application.ReadWrite.All&quot;
+
+# Create enterprise application for Salesforce
+$app = New-MgServicePrincipal -AppId &quot;SALESFORCE_APP_ID&quot; -DisplayName &quot;Salesforce&quot;
+
+# Configure SAML SSO settings
+$samlSettings = @{
+    preferredSingleSignOnMode = &quot;saml&quot;
+    samlSingleSignOnSettings = @{
+        relayState = &quot;&quot;
+    }
+}
+Update-MgServicePrincipal -ServicePrincipalId $app.Id -BodyParameter $samlSettings
+
+# Assign user groups to the application
+New-MgServicePrincipalAppRoleAssignment -ServicePrincipalId $app.Id -BodyParameter @{
+    principalId = &quot;SALES_GROUP_ID&quot;
+    resourceId = $app.Id
+    appRoleId = &quot;DEFAULT_ROLE_ID&quot;
+}</code></pre>
+<h3 id="s-step-2-create-conditional-access-policies-for-saas-applications">Step 2: Create Conditional Access Policies for SaaS Applications</h3>
+<p>Enforce identity and device requirements before granting SaaS access.</p>
+<pre tabindex="0"><code># Block access from non-compliant devices to sensitive SaaS apps
+$policy = @{
+    displayName = &quot;ZT - Require Compliant Device for SaaS&quot;
+    state = &quot;enabled&quot;
+    conditions = @{
+        applications = @{
+            includeApplications = @(&quot;SALESFORCE_APP_ID&quot;, &quot;M365_APP_ID&quot;, &quot;SLACK_APP_ID&quot;)
+        }
+        users = @{
+            includeUsers = @(&quot;All&quot;)
+            excludeGroups = @(&quot;BREAK_GLASS_GROUP&quot;)
+        }
+        clientAppTypes = @(&quot;browser&quot;, &quot;mobileAppsAndDesktopClients&quot;)
+    }
+    grantControls = @{
+        operator = &quot;AND&quot;
+        builtInControls = @(&quot;mfa&quot;, &quot;compliantDevice&quot;)
+    }
+    sessionControls = @{
+        cloudAppSecurity = @{
+            isEnabled = $true
+            cloudAppSecurityType = &quot;mcasConfigured&quot;
+        }
+        signInFrequency = @{
+            value = 8
+            type = &quot;hours&quot;
+            isEnabled = $true
+        }
+    }
+}
+New-MgIdentityConditionalAccessPolicy -BodyParameter $policy
+
+# Block downloads on unmanaged devices
+$downloadPolicy = @{
+    displayName = &quot;ZT - Block Downloads on Unmanaged Devices&quot;
+    state = &quot;enabled&quot;
+    conditions = @{
+        applications = @{ includeApplications = @(&quot;SHAREPOINT_APP_ID&quot;) }
+        users = @{ includeUsers = @(&quot;All&quot;) }
+        devices = @{
+            deviceFilter = @{
+                mode = &quot;include&quot;
+                rule = &quot;device.isCompliant -ne True -or device.trustType -ne 'ServerAD'&quot;
+            }
+        }
+    }
+    sessionControls = @{
+        cloudAppSecurity = @{
+            isEnabled = $true
+            cloudAppSecurityType = &quot;mcasConfigured&quot;
+        }
+    }
+}
+New-MgIdentityConditionalAccessPolicy -BodyParameter $downloadPolicy</code></pre>
+<h3 id="s-step-3-deploy-casb-for-shadow-it-discovery-and-app-governance">Step 3: Deploy CASB for Shadow IT Discovery and App Governance</h3>
+<p>Configure Microsoft Defender for Cloud Apps to discover and control SaaS usage.</p>
+<pre tabindex="0"><code># Query discovered cloud apps via Defender for Cloud Apps API
+curl -X GET &quot;https://api.cloudappsecurity.com/api/v1/discovery/&quot; \
+  -H &quot;Authorization: Token ${MDCA_API_TOKEN}&quot; \
+  -H &quot;Content-Type: application/json&quot;
+
+# Get list of unsanctioned apps
+curl -X GET &quot;https://api.cloudappsecurity.com/api/v1/discovery/discovered_apps/&quot; \
+  -H &quot;Authorization: Token ${MDCA_API_TOKEN}&quot; \
+  -d '{
+    &quot;filters&quot;: {
+      &quot;appTag&quot;: {&quot;eq&quot;: &quot;unsanctioned&quot;},
+      &quot;traffic&quot;: {&quot;gte&quot;: 1000}
+    },
+    &quot;sortField&quot;: &quot;traffic&quot;,
+    &quot;sortDirection&quot;: &quot;desc&quot;
+  }'
+
+# Create session policy for DLP enforcement
+curl -X POST &quot;https://api.cloudappsecurity.com/api/v1/policies/&quot; \
+  -H &quot;Authorization: Token ${MDCA_API_TOKEN}&quot; \
+  -d '{
+    &quot;name&quot;: &quot;Block PII Upload to SaaS&quot;,
+    &quot;policyType&quot;: &quot;SESSION&quot;,
+    &quot;severity&quot;: &quot;HIGH&quot;,
+    &quot;enabled&quot;: true,
+    &quot;sessionPolicyType&quot;: &quot;CONTROL_UPLOAD&quot;,
+    &quot;filters&quot;: {
+      &quot;fileType&quot;: {&quot;eq&quot;: [&quot;DOCUMENT&quot;, &quot;SPREADSHEET&quot;]},
+      &quot;contentInspection&quot;: {
+        &quot;dataType&quot;: [&quot;CREDIT_CARD&quot;, &quot;SSN&quot;, &quot;PASSPORT&quot;]
+      }
+    },
+    &quot;actions&quot;: {
+      &quot;block&quot;: true,
+      &quot;notify&quot;: {
+        &quot;emailRecipients&quot;: [&quot;security-team@company.com&quot;]
+      }
+    }
+  }'</code></pre>
+<h3 id="s-step-4-configure-oauth-app-governance">Step 4: Configure OAuth App Governance</h3>
+<p>Review and restrict OAuth application permissions to prevent excessive consent.</p>
+<pre tabindex="0"><code># Query OAuth apps with high-privilege permissions
+$oauthApps = Invoke-MgGraphRequest -Method GET `
+  &quot;https://graph.microsoft.com/v1.0/servicePrincipals?\$filter=tags/any(t:t eq 'WindowsAzureActiveDirectoryIntegratedApp')&amp;\$select=displayName,appId,oauth2PermissionScopes&quot;
+
+# Review consent grants
+$grants = Get-MgOauth2PermissionGrant -All
+$highRisk = $grants | Where-Object {
+    $_.Scope -match &quot;Mail.ReadWrite|Files.ReadWrite.All|Directory.ReadWrite.All&quot;
+}
+
+Write-Host &quot;High-risk OAuth grants: $($highRisk.Count)&quot;
+$highRisk | ForEach-Object {
+    $sp = Get-MgServicePrincipal -ServicePrincipalId $_.ClientId
+    Write-Host &quot;  App: $($sp.DisplayName) | Scope: $($_.Scope) | Type: $($_.ConsentType)&quot;
+}
+
+# Configure app consent policy to require admin approval
+$consentPolicy = @{
+    displayName = &quot;Require Admin Approval for High-Risk Permissions&quot;
+    conditions = @{
+        clientApplications = @{ includeAllClientApplications = $true }
+        permissions = @{
+            permissionClassification = &quot;high&quot;
+            permissions = @(
+                @{ permissionValue = &quot;Mail.ReadWrite&quot;; permissionType = &quot;delegated&quot; }
+                @{ permissionValue = &quot;Files.ReadWrite.All&quot;; permissionType = &quot;delegated&quot; }
+            )
+        }
+    }
+}</code></pre>
+<h3 id="s-step-5-implement-saas-security-posture-management-sspm">Step 5: Implement SaaS Security Posture Management (SSPM)</h3>
+<p>Audit and remediate SaaS security configuration drift.</p>
+<pre tabindex="0"><code># Query SaaS security posture via CASB API
+curl -X GET &quot;https://api.cloudappsecurity.com/api/v1/security_config/&quot; \
+  -H &quot;Authorization: Token ${MDCA_API_TOKEN}&quot; \
+  -d '{&quot;app&quot;: &quot;Microsoft 365&quot;}'
+
+# Common SSPM checks:
+# - MFA enforcement for all admin accounts
+# - External sharing restrictions in SharePoint/OneDrive
+# - Email forwarding rules to external domains blocked
+# - Idle session timeout configured (&lt; 8 hours)
+# - Legacy authentication protocols disabled
+# - Admin consent workflow enabled
+# - Conditional access policies active
+# - Audit logging enabled for all services</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>CASB</td>
+<td>Cloud Access Security Broker - intermediary enforcing security policies between users and SaaS applications</td>
+</tr>
+<tr>
+<td>SSPM</td>
+<td>SaaS Security Posture Management - continuous monitoring of SaaS application security configurations</td>
+</tr>
+<tr>
+<td>OAuth Governance</td>
+<td>Review and control of third-party application permissions granted through OAuth consent flows</td>
+</tr>
+<tr>
+<td>Session Controls</td>
+<td>Real-time access restrictions (block downloads, DLP inspection, watermarking) applied during active SaaS sessions</td>
+</tr>
+<tr>
+<td>Shadow IT</td>
+<td>Unauthorized SaaS applications used by employees without IT approval or security review</td>
+</tr>
+<tr>
+<td>Conditional Access</td>
+<td>Policy engine evaluating identity, device, location, and risk signals before granting SaaS access</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>Microsoft Defender for Cloud Apps</strong>: CASB providing shadow IT discovery, session controls, DLP, and SSPM</li>
+<li><strong>Microsoft Entra ID Conditional Access</strong>: Policy engine for identity-based access control to SaaS applications</li>
+<li><strong>Netskope CASB</strong>: Cloud-native CASB with inline and API-based SaaS security controls</li>
+<li><strong>Okta Identity Governance</strong>: OAuth app governance and access certification for SaaS applications</li>
+<li><strong>SSPM Tools</strong>: AppOmni, Adaptive Shield, Valence Security for SaaS configuration monitoring</li>
+</ul>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<h3 id="s-scenario-securing-microsoft-365-and-salesforce-for-1-000-user-organization">Scenario: Securing Microsoft 365 and Salesforce for 1,000-User Organization</h3>
+<p><strong>Context</strong>: A professional services firm with 1,000 users uses Microsoft 365, Salesforce, Slack, and 20+ other SaaS apps. Several data breaches in the industry drive a zero trust initiative for all SaaS access.</p>
+<p><strong>Approach</strong>:</p>
+<ol>
+<li>Federate all SaaS authentication through Entra ID with SAML SSO</li>
+<li>Create conditional access policies requiring MFA + compliant device for all SaaS apps</li>
+<li>Deploy Defender for Cloud Apps for shadow IT discovery (identify 150+ unauthorized apps)</li>
+<li>Mark unauthorized apps as unsanctioned and block via SWG/proxy</li>
+<li>Configure session controls: block downloads on unmanaged devices, DLP for file uploads</li>
+<li>Review OAuth app permissions: revoke 45 high-risk consent grants, enable admin approval workflow</li>
+<li>Enable SSPM monitoring for Microsoft 365 and Salesforce configurations</li>
+<li>Set up weekly automated posture reports for security leadership</li>
+</ol>
+<p><strong>Pitfalls</strong>: Conditional access policies need break-glass exclusions. Some legacy SaaS apps may not support modern authentication. Session controls require proxy-based CASB which can impact performance. OAuth app revocation may break integrations; coordinate with app owners first.</p>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>Zero Trust SaaS Security Report
+==================================================
+Organization: ProServices Corp
+Report Date: 2026-02-23
+
+SAAS INVENTORY:
+  Sanctioned Apps: 25
+  Unsanctioned (blocked): 127
+  Shadow IT Users: 342 (discovered in last 30 days)
+
+CONDITIONAL ACCESS:
+  Policies active: 8
+  Sign-ins evaluated: 456,789
+  Blocked by policy: 2,345 (0.5%)
+  MFA enforced: 100% of sign-ins
+
+DEVICE COMPLIANCE:
+  Compliant device required: All 25 sanctioned apps
+  Sign-ins from compliant: 448,123 (98.1%)
+  Sign-ins blocked (non-compliant): 8,666
+
+CASB / DLP:
+  DLP violations detected: 89
+  Files blocked from upload: 34
+  Downloads blocked (unmanaged): 1,234
+
+OAUTH GOVERNANCE:
+  Total OAuth apps: 312
+  High-risk permissions: 12 (reviewed)
+  Revoked consents: 45
+  Pending admin approval: 8
+
+SSPM FINDINGS:
+  Critical misconfigurations: 3
+  High: 7
+  Medium: 15
+  Remediated this month: 18</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/zero-trust-architecture">Zero trust architecture</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>implementing-zero-trust-for-saas-applications</code></li>
+<li>MITRE ATT&amp;CK: T1078, T1190, T1059, T1078.004, T1530</li>
+<li>NIST CSF: PR.AA-01, PR.AA-05, PR.IR-01, GV.PO-01</li>
+<li>Tools: <a href="/wiki/security-tools#t-microsoft-defender-for-cloud-apps">Microsoft Defender for Cloud Apps</a>, <a href="/wiki/security-tools#t-microsoft-entra-id-conditional-access">Microsoft Entra ID Conditional Access</a>, <a href="/wiki/security-tools#t-netskope-casb">Netskope CASB</a>, <a href="/wiki/security-tools#t-okta-identity-governance">Okta Identity Governance</a>, <a href="/wiki/security-tools#t-sspm-tools">SSPM Tools</a></li>
+<li><a href="/skills/implementing-zero-trust-for-saas-applications/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/implementing-device-posture-assessment-in-zero-trust">Implementing Device Posture Assessment in Zero Trust</a></li><li><a href="/wiki/guides/implementing-conditional-access-policies-azure-ad">Implementing Conditional Access Policies in Azure AD</a></li><li><a href="/wiki/guides/auditing-azure-active-directory-configuration">Auditing Azure Active Directory Configuration</a></li><li><a href="/wiki/guides/detecting-oauth-token-theft">Detecting OAuth Token Theft</a></li><li><a href="/wiki/guides/configuring-aws-verified-access-for-ztna">Configuring AWS Verified Access for ZTNA</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

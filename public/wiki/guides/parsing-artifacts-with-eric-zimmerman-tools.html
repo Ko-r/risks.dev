@@ -1,0 +1,255 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Parsing Artifacts with Eric Zimmerman Tools | risks.dev</title>
+<meta name="description" content="Parse Windows forensic artifacts—$MFT/$J (MFTECmd), Prefetch (PECmd), registry hives (RECmd), shellbags, and Amcache—into normalized CSV/JSON with Eric...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/parsing-artifacts-with-eric-zimmerman-tools">
+<meta property="og:title" content="Parsing Artifacts with Eric Zimmerman Tools | risks.dev">
+<meta property="og:description" content="Parse Windows forensic artifacts—$MFT/$J (MFTECmd), Prefetch (PECmd), registry hives (RECmd), shellbags, and Amcache—into normalized CSV/JSON with Eric...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/parsing-artifacts-with-eric-zimmerman-tools">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/digital-forensics">Digital forensics</a></nav>
+<h1>Parsing Artifacts with Eric Zimmerman Tools</h1>
+<p class="lead">Parse Windows forensic artifacts—$MFT/$J (MFTECmd), Prefetch (PECmd), registry hives (RECmd), shellbags, and Amcache—into normalized CSV/JSON with Eric Zimmerman's EZ Tools, then load results into Timeline Explorer for analysis. Use during DFIR/incident-response investigations, after triage collection (e.g. with KAPE), to establish program execution, file/folder access, and persistence evidence from acquired forensic images.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-objectives">Objectives</a></li><li><a href="#s-mitre-att-ck-mapping">MITRE ATT&amp;CK Mapping</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-tools-and-resources">Tools and Resources</a></li><li><a href="#s-common-flags">Common Flags</a></li><li><a href="#s-validation-criteria">Validation Criteria</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 19, 2026: replaced a reference link that no longer works.</p>
+</blockquote>
+<blockquote>
+<p><strong>Authorized Use Only:</strong> These tools parse evidence acquired from systems. Only analyze data you are authorized to handle, maintain chain of custody, and work from forensic copies rather than originals.</p>
+</blockquote>
+<h2 id="s-overview">Overview</h2>
+<p>Eric Zimmerman&#39;s Tools (EZ Tools) are a free, open-source suite of high-fidelity Windows forensic parsers, each focused on a specific artifact class and each producing analyst-ready CSV/JSON output. They are the de facto standard for Windows artifact analysis and are what KAPE&#39;s <code>!EZParser</code> module invokes under the hood. Key tools include:</p>
+<ul>
+<li><strong>MFTECmd</strong> — parses <code>$MFT</code>, <code>$J</code> ($UsnJrnl), <code>$Boot</code>, <code>$SDS</code>, and <code>$LogFile</code> from NTFS volumes.</li>
+<li><strong>PECmd</strong> — parses Windows Prefetch (<code>.pf</code>) for evidence of program execution.</li>
+<li><strong>RECmd</strong> — registry hive parser/searcher driven by batch plugins (RECmd Batch files).</li>
+<li><strong>SBECmd</strong> — parses ShellBags (folder access history) from <code>UsrClass.dat</code>/<code>NTUSER.DAT</code>.</li>
+<li><strong>AmcacheParser</strong> — parses <code>Amcache.hve</code> for application execution and metadata.</li>
+<li><strong>AppCompatCacheParser</strong> — parses ShimCache (AppCompatCache) from <code>SYSTEM</code> hive.</li>
+<li><strong>LECmd</strong> — parses LNK shortcut files. <strong>JLECmd</strong> — parses Jump Lists. <strong>EvtxECmd</strong> — parses EVTX event logs to a normalized schema.</li>
+</ul>
+<p>Output is designed to load into <strong>Timeline Explorer</strong> (also by Eric Zimmerman), a fast CSV/Excel viewer purpose-built for filtering, tagging, and pivoting across forensic CSVs. The 2025+ releases run on .NET and also work natively on Linux.</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>After triage collection (e.g. with KAPE) when you need to parse raw artifacts into structured, searchable evidence.</li>
+<li>To establish program execution, file/folder access, and persistence during incident response.</li>
+<li>To build artifact-specific CSVs that feed timelines, Timesketch, or SIEM ingestion.</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Download EZ Tools via the official downloader (keeps tools current):<pre tabindex="0"><code># Download/update all .NET 6 tools into C:\Tools\EZ
+.\Get-ZimmermanTools.ps1 -Dest C:\Tools\EZ</code></pre>
+Source: <a href="https://ericzimmerman.github.io/" rel="nofollow noopener">https://ericzimmerman.github.io/</a> and <a href="https://github.com/EricZimmerman/Get-ZimmermanTools" rel="nofollow noopener">https://github.com/EricZimmerman/Get-ZimmermanTools</a></li>
+<li>.NET runtime (bundled with current releases).</li>
+<li>Forensic copies of the artifacts (mounted image, KAPE collection, or extracted hives).</li>
+</ul>
+<h2 id="s-objectives">Objectives</h2>
+<ul>
+<li>Parse the MFT, prefetch, shellbags, registry, and amcache from a collection.</li>
+<li>Produce normalized CSV/JSON per artifact.</li>
+<li>Load results into Timeline Explorer for analysis.</li>
+<li>Establish execution and access evidence supporting the investigation.</li>
+</ul>
+<h2 id="s-mitre-att-ck-mapping">MITRE ATT&amp;CK Mapping</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>ID</th>
+<th>Official Technique Name</th>
+<th>Relevance to this skill</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>T1112</td>
+<td>Modify Registry</td>
+<td>RECmd, AmcacheParser, and AppCompatCacheParser parse registry-resident artifacts; analysts use them to detect adversary registry modification (persistence, defense evasion) recorded in hives.</td>
+</tr>
+</tbody></table></div>
+<p>These are defensive parsers; the mapping reflects the artifact (registry) most relevant to the adversary behavior they help uncover.</p>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-1-download-update-the-tools">1. Download/update the tools</h3>
+<p>Keep parsers current so they handle the latest artifact formats.</p>
+<pre tabindex="0"><code>.\Get-ZimmermanTools.ps1 -Dest C:\Tools\EZ</code></pre>
+<h3 id="s-2-parse-the-mft-for-file-system-activity">2. Parse the MFT for file-system activity</h3>
+<p><code>-f</code> points at a single <code>$MFT</code>; <code>--csv</code> sets the output directory and <code>--csvf</code> the filename. Add <code>--csvf</code> for $J/UsnJrnl with <code>-f $J</code>.</p>
+<pre tabindex="0"><code>MFTECmd.exe -f &quot;E:\collection\C\$MFT&quot; --csv &quot;E:\out\mft&quot; --csvf MFT.csv
+
+REM Parse the USN Journal change log
+MFTECmd.exe -f &quot;E:\collection\C\$Extend\$J&quot; --csv &quot;E:\out\mft&quot; --csvf UsnJrnl.csv</code></pre>
+<h3 id="s-3-parse-prefetch-for-execution-evidence">3. Parse Prefetch for execution evidence</h3>
+<p><code>-d</code> recurses a directory of <code>.pf</code> files. Output CSV + JSON.</p>
+<pre tabindex="0"><code>PECmd.exe -d &quot;E:\collection\C\Windows\Prefetch&quot; --csv &quot;E:\out\prefetch&quot; --csvf Prefetch.csv --json &quot;E:\out\prefetch\json&quot;</code></pre>
+<h3 id="s-4-parse-shellbags-for-folder-access-history">4. Parse ShellBags for folder-access history</h3>
+<p><code>-d</code> points at the directory containing the user&#39;s <code>UsrClass.dat</code>/<code>NTUSER.DAT</code> (or <code>-f</code> a single hive).</p>
+<pre tabindex="0"><code>SBECmd.exe -d &quot;E:\collection\C\Users\jsmith&quot; --csv &quot;E:\out\shellbags&quot;</code></pre>
+<h3 id="s-5-parse-the-registry-with-recmd-batch-plugins">5. Parse the registry with RECmd batch plugins</h3>
+<p>RECmd is driven by batch files (<code>--bn</code>) that bundle plugins; the <code>Kroll_Batch</code> file is comprehensive. <code>-d</code> recurses a directory of hives.</p>
+<pre tabindex="0"><code>RECmd.exe -d &quot;E:\collection\C\Windows\System32\config&quot; --bn &quot;C:\Tools\EZ\RECmd\BatchExamples\Kroll_Batch.reb&quot; --csv &quot;E:\out\registry&quot; --csvf Registry.csv
+
+REM Search a single hive for a value/key
+RECmd.exe -f &quot;E:\collection\C\Users\jsmith\NTUSER.DAT&quot; --sk &quot;Run&quot; --csv &quot;E:\out\registry&quot;</code></pre>
+<h3 id="s-6-parse-amcache-and-shimcache">6. Parse Amcache and ShimCache</h3>
+<pre tabindex="0"><code>AmcacheParser.exe -f &quot;E:\collection\C\Windows\AppCompat\Programs\Amcache.hve&quot; --csv &quot;E:\out\amcache&quot; -i
+
+AppCompatCacheParser.exe -f &quot;E:\collection\C\Windows\System32\config\SYSTEM&quot; --csv &quot;E:\out\shimcache&quot;</code></pre>
+<h3 id="s-7-parse-lnk-jump-lists-and-evtx">7. Parse LNK, Jump Lists, and EVTX</h3>
+<pre tabindex="0"><code>LECmd.exe -d &quot;E:\collection\C\Users\jsmith\AppData\Roaming\Microsoft\Windows\Recent&quot; --csv &quot;E:\out\lnk&quot;
+
+JLECmd.exe -d &quot;E:\collection\C\Users\jsmith\AppData\Roaming\Microsoft\Windows\Recent\AutomaticDestinations&quot; --csv &quot;E:\out\jumplists&quot;
+
+EvtxECmd.exe -d &quot;E:\collection\C\Windows\System32\winevt\Logs&quot; --csv &quot;E:\out\evtx&quot; --csvf EventLogs.csv</code></pre>
+<h3 id="s-8-analyze-in-timeline-explorer">8. Analyze in Timeline Explorer</h3>
+<p>Open the resulting CSVs in Timeline Explorer (<code>TimelineExplorer.exe</code>). Use column filters, conditional formatting, and tagging to pivot on time, file path, and user. CSVs from all EZ Tools share consistent timestamp columns for cross-artifact correlation.</p>
+<h3 id="s-9-cross-correlate">9. Cross-correlate</h3>
+<p>Build a working theory by correlating PECmd (execution time) with MFTECmd (file creation), Amcache/ShimCache (program presence), and ShellBags/LNK (access), all anchored on UTC timestamps.</p>
+<h2 id="s-tools-and-resources">Tools and Resources</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Tool</th>
+<th>Artifact parsed</th>
+<th>Link</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>MFTECmd</td>
+<td>$MFT, $J, $Boot, $SDS, $LogFile</td>
+<td><a href="https://github.com/EricZimmerman/MFTECmd" rel="nofollow noopener">https://github.com/EricZimmerman/MFTECmd</a></td>
+</tr>
+<tr>
+<td>PECmd</td>
+<td>Prefetch</td>
+<td><a href="https://github.com/EricZimmerman/PECmd" rel="nofollow noopener">https://github.com/EricZimmerman/PECmd</a></td>
+</tr>
+<tr>
+<td>RECmd</td>
+<td>Registry hives</td>
+<td><a href="https://github.com/EricZimmerman/RECmd" rel="nofollow noopener">https://github.com/EricZimmerman/RECmd</a></td>
+</tr>
+<tr>
+<td>SBECmd</td>
+<td>ShellBags</td>
+<td><a href="https://ericzimmerman.github.io/" rel="nofollow noopener">https://ericzimmerman.github.io/</a></td>
+</tr>
+<tr>
+<td>AmcacheParser</td>
+<td>Amcache.hve</td>
+<td><a href="https://github.com/EricZimmerman/AmcacheParser" rel="nofollow noopener">https://github.com/EricZimmerman/AmcacheParser</a></td>
+</tr>
+<tr>
+<td>AppCompatCacheParser</td>
+<td>ShimCache</td>
+<td><a href="https://github.com/EricZimmerman/AppCompatCacheParser" rel="nofollow noopener">https://github.com/EricZimmerman/AppCompatCacheParser</a></td>
+</tr>
+<tr>
+<td>LECmd / JLECmd</td>
+<td>LNK / Jump Lists</td>
+<td><a href="https://ericzimmerman.github.io/" rel="nofollow noopener">https://ericzimmerman.github.io/</a></td>
+</tr>
+<tr>
+<td>EvtxECmd</td>
+<td>EVTX event logs</td>
+<td><a href="https://github.com/EricZimmerman/evtx" rel="nofollow noopener">https://github.com/EricZimmerman/evtx</a></td>
+</tr>
+<tr>
+<td>Timeline Explorer</td>
+<td>CSV analysis viewer</td>
+<td><a href="https://ericzimmerman.github.io/" rel="nofollow noopener">https://ericzimmerman.github.io/</a></td>
+</tr>
+<tr>
+<td>Get-ZimmermanTools</td>
+<td>Downloader/updater</td>
+<td><a href="https://github.com/EricZimmerman/Get-ZimmermanTools" rel="nofollow noopener">https://github.com/EricZimmerman/Get-ZimmermanTools</a></td>
+</tr>
+</tbody></table></div>
+<h2 id="s-common-flags">Common Flags</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Flag</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>-f &lt;file&gt;</code></td>
+<td>Parse a single file</td>
+</tr>
+<tr>
+<td><code>-d &lt;dir&gt;</code></td>
+<td>Recurse a directory</td>
+</tr>
+<tr>
+<td><code>--csv &lt;dir&gt;</code></td>
+<td>CSV output directory</td>
+</tr>
+<tr>
+<td><code>--csvf &lt;name&gt;</code></td>
+<td>CSV output filename</td>
+</tr>
+<tr>
+<td><code>--json &lt;dir&gt;</code></td>
+<td>JSON output directory</td>
+</tr>
+<tr>
+<td><code>--bn &lt;file&gt;</code></td>
+<td>RECmd batch (.reb) file</td>
+</tr>
+<tr>
+<td><code>-i</code></td>
+<td>AmcacheParser: include file entries (unassociated)</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-validation-criteria">Validation Criteria</h2>
+<ul>
+<li><input disabled="" type="checkbox"> EZ Tools downloaded/updated via Get-ZimmermanTools</li>
+<li><input disabled="" type="checkbox"> $MFT (and $J) parsed to CSV</li>
+<li><input disabled="" type="checkbox"> Prefetch parsed for execution evidence</li>
+<li><input disabled="" type="checkbox"> ShellBags parsed for folder-access history</li>
+<li><input disabled="" type="checkbox"> Registry parsed with Kroll_Batch (RECmd)</li>
+<li><input disabled="" type="checkbox"> Amcache and ShimCache parsed</li>
+<li><input disabled="" type="checkbox"> LNK/Jump Lists/EVTX parsed as needed</li>
+<li><input disabled="" type="checkbox"> Output loaded and reviewed in Timeline Explorer</li>
+<li><input disabled="" type="checkbox"> Cross-artifact correlation performed on UTC timestamps</li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/digital-forensics">Digital forensics</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>parsing-artifacts-with-eric-zimmerman-tools</code></li>
+<li>MITRE ATT&amp;CK: T1112</li>
+<li>NIST CSF: RS.AN-03</li>
+<li>Tools: <a href="/wiki/security-tools#t-mftecmd">MFTECmd</a>, <a href="/wiki/security-tools#t-pecmd">PECmd</a>, <a href="/wiki/security-tools#t-recmd">RECmd</a>, <a href="/wiki/security-tools#t-sbecmd">SBECmd</a>, <a href="/wiki/security-tools#t-amcacheparser">AmcacheParser</a>, <a href="/wiki/security-tools#t-appcompatcacheparser">AppCompatCacheParser</a>, <a href="/wiki/security-tools#t-lecmd-jlecmd">LECmd / JLECmd</a>, <a href="/wiki/security-tools#t-evtxecmd">EvtxECmd</a>, <a href="/wiki/security-tools#t-timeline-explorer">Timeline Explorer</a>, <a href="/wiki/security-tools#t-get-zimmermantools">Get-ZimmermanTools</a></li>
+<li><a href="/skills/parsing-artifacts-with-eric-zimmerman-tools/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/performing-windows-artifact-analysis-with-eric-zimmerman-tools">Performing Windows Artifact Analysis with Eric Zimmerman Tools</a></li><li><a href="/wiki/guides/analyzing-windows-shellbag-artifacts">Analyzing Windows Shellbag Artifacts</a></li><li><a href="/wiki/guides/analyzing-windows-prefetch-with-python">Analyzing Windows Prefetch with Python</a></li><li><a href="/wiki/guides/triaging-windows-with-kape">Triaging Windows with KAPE</a></li><li><a href="/wiki/guides/analyzing-mft-for-deleted-file-recovery">Analyzing MFT for Deleted File Recovery</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

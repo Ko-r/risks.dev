@@ -1,0 +1,297 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Analyzing DNS Logs for Exfiltration | risks.dev</title>
+<meta name="description" content="Analyzes DNS query logs to detect data exfiltration via DNS tunneling, DGA domain communication, and covert C2 channels using entropy analysis, query...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/analyzing-dns-logs-for-exfiltration">
+<meta property="og:title" content="Analyzing DNS Logs for Exfiltration | risks.dev">
+<meta property="og:description" content="Analyzes DNS query logs to detect data exfiltration via DNS tunneling, DGA domain communication, and covert C2 channels using entropy analysis, query...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/analyzing-dns-logs-for-exfiltration">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/soc-operations">SOC operations</a></nav>
+<h1>Analyzing DNS Logs for Exfiltration</h1>
+<p class="lead">Analyzes DNS query logs to detect data exfiltration via DNS tunneling, DGA domain communication, and covert C2 channels using entropy analysis, query volume anomalies, and subdomain length detection in SIEM platforms. Use when SOC teams need to identify DNS-based threats that bypass traditional network security controls.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<h2 id="s-when-to-use">When to Use</h2>
+<p>Use this skill when:</p>
+<ul>
+<li>SOC teams suspect data exfiltration through DNS tunneling to bypass firewall/proxy controls</li>
+<li>Threat intelligence indicates adversaries using DNS-based C2 channels (e.g., Cobalt Strike DNS beacon)</li>
+<li>UEBA detects anomalous DNS query volumes from specific hosts</li>
+<li>Malware analysis reveals DNS-over-HTTPS (DoH) or DNS tunneling capabilities</li>
+</ul>
+<p><strong>Do not use</strong> for standard DNS troubleshooting or availability monitoring — this skill focuses on security-relevant DNS abuse detection.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>DNS query logging enabled (Windows DNS Server, Bind, Infoblox, or Cisco Umbrella)</li>
+<li>DNS logs ingested into SIEM (Splunk with <code>Stream:DNS</code>, <code>dns</code> sourcetype, or Zeek DNS logs)</li>
+<li>Passive DNS data for historical domain resolution analysis</li>
+<li>Baseline of normal DNS behavior (query volume, domain distribution, TXT record frequency)</li>
+<li>Python with <code>math</code> and <code>collections</code> libraries for entropy calculation</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-detect-dns-tunneling-via-subdomain-length-analysis">Step 1: Detect DNS Tunneling via Subdomain Length Analysis</h3>
+<p>DNS tunneling encodes data in subdomain labels, creating unusually long queries:</p>
+<pre tabindex="0"><code>index=dns sourcetype=&quot;stream:dns&quot; query_type IN (&quot;A&quot;, &quot;AAAA&quot;, &quot;TXT&quot;, &quot;CNAME&quot;, &quot;MX&quot;)
+| eval domain_parts = split(query, &quot;.&quot;)
+| eval subdomain = mvindex(domain_parts, 0, mvcount(domain_parts)-3)
+| eval subdomain_str = mvjoin(subdomain, &quot;.&quot;)
+| eval subdomain_len = len(subdomain_str)
+| eval tld = mvindex(domain_parts, -1)
+| eval registered_domain = mvindex(domain_parts, -2).&quot;.&quot;.tld
+| where subdomain_len &gt; 50
+| stats count AS queries, dc(query) AS unique_queries,
+        avg(subdomain_len) AS avg_subdomain_len,
+        max(subdomain_len) AS max_subdomain_len,
+        values(src_ip) AS sources
+  by registered_domain
+| where queries &gt; 20
+| sort - avg_subdomain_len
+| table registered_domain, queries, unique_queries, avg_subdomain_len, max_subdomain_len, sources</code></pre>
+<h3 id="s-step-2-detect-high-entropy-domain-queries-dga-detection">Step 2: Detect High-Entropy Domain Queries (DGA Detection)</h3>
+<p>Domain Generation Algorithms produce random-looking domains:</p>
+<pre tabindex="0"><code>index=dns sourcetype=&quot;stream:dns&quot;
+| eval domain_parts = split(query, &quot;.&quot;)
+| eval sld = mvindex(domain_parts, -2)
+| eval sld_len = len(sld)
+| eval char_count = sld_len
+| eval vowels = len(replace(sld, &quot;[^aeiou]&quot;, &quot;&quot;))
+| eval consonants = len(replace(sld, &quot;[^bcdfghjklmnpqrstvwxyz]&quot;, &quot;&quot;))
+| eval digits = len(replace(sld, &quot;[^0-9]&quot;, &quot;&quot;))
+| eval vowel_ratio = if(char_count &gt; 0, vowels / char_count, 0)
+| eval digit_ratio = if(char_count &gt; 0, digits / char_count, 0)
+| where sld_len &gt; 12 AND (vowel_ratio &lt; 0.2 OR digit_ratio &gt; 0.3)
+| stats count AS queries, dc(query) AS unique_domains, values(src_ip) AS sources
+  by query
+| where unique_domains &gt; 10
+| sort - queries</code></pre>
+<p><strong>Python-based Shannon Entropy Calculation for DNS queries:</strong></p>
+<pre tabindex="0"><code>import math
+from collections import Counter
+
+def shannon_entropy(text):
+    &quot;&quot;&quot;Calculate Shannon entropy of a string&quot;&quot;&quot;
+    if not text:
+        return 0
+    counter = Counter(text.lower())
+    length = len(text)
+    entropy = -sum(
+        (count / length) * math.log2(count / length)
+        for count in counter.values()
+    )
+    return round(entropy, 4)
+
+# Test with examples
+normal_domain = &quot;google&quot;           # Low entropy
+dga_domain = &quot;x8kj2m9p4qw7n&quot;      # High entropy
+tunnel_subdomain = &quot;aGVsbG8gd29ybGQ.evil.com&quot;  # Base64 encoded data
+
+print(f&quot;Normal: {shannon_entropy(normal_domain)}&quot;)     # ~2.25
+print(f&quot;DGA:    {shannon_entropy(dga_domain)}&quot;)         # ~3.70
+print(f&quot;Tunnel: {shannon_entropy(tunnel_subdomain)}&quot;)   # ~3.50
+
+# Threshold: entropy &gt; 3.5 for subdomain = likely tunneling/DGA</code></pre>
+<p><strong>Splunk implementation of entropy scoring:</strong></p>
+<pre tabindex="0"><code>index=dns sourcetype=&quot;stream:dns&quot;
+| eval domain_parts = split(query, &quot;.&quot;)
+| eval check_string = mvindex(domain_parts, 0)
+| eval check_len = len(check_string)
+| where check_len &gt; 8
+| eval chars = split(check_string, &quot;&quot;)
+| stats count AS total_chars, dc(chars) AS unique_chars by query, src_ip, check_string, check_len
+| eval entropy_estimate = log(unique_chars, 2) * (unique_chars / check_len)
+| where entropy_estimate &gt; 3.5
+| stats count AS high_entropy_queries, dc(query) AS unique_queries by src_ip
+| where high_entropy_queries &gt; 50
+| sort - high_entropy_queries</code></pre>
+<h3 id="s-step-3-detect-anomalous-dns-query-volume">Step 3: Detect Anomalous DNS Query Volume</h3>
+<p>Identify hosts generating abnormal DNS traffic:</p>
+<pre tabindex="0"><code>index=dns sourcetype=&quot;stream:dns&quot; earliest=-24h
+| bin _time span=1h
+| stats count AS queries, dc(query) AS unique_domains by src_ip, _time
+| eventstats avg(queries) AS avg_queries, stdev(queries) AS stdev_queries by src_ip
+| eval z_score = (queries - avg_queries) / stdev_queries
+| where z_score &gt; 3 OR queries &gt; 5000
+| sort - z_score
+| table _time, src_ip, queries, unique_domains, avg_queries, z_score</code></pre>
+<p><strong>Detect TXT record abuse (common tunneling method):</strong></p>
+<pre tabindex="0"><code>index=dns sourcetype=&quot;stream:dns&quot; query_type=&quot;TXT&quot;
+| stats count AS txt_queries, dc(query) AS unique_txt_domains,
+        values(query) AS domains by src_ip
+| where txt_queries &gt; 100
+| eval suspicion = case(
+    txt_queries &gt; 1000, &quot;CRITICAL — Likely DNS tunneling&quot;,
+    txt_queries &gt; 500, &quot;HIGH — Possible DNS tunneling&quot;,
+    txt_queries &gt; 100, &quot;MEDIUM — Unusual TXT volume&quot;
+  )
+| sort - txt_queries
+| table src_ip, txt_queries, unique_txt_domains, suspicion</code></pre>
+<h3 id="s-step-4-detect-known-dns-tunneling-tools">Step 4: Detect Known DNS Tunneling Tools</h3>
+<p>Search for signatures of common DNS tunneling tools:</p>
+<pre tabindex="0"><code>index=dns sourcetype=&quot;stream:dns&quot;
+| eval query_lower = lower(query)
+| where (
+    match(query_lower, &quot;\.dnscat\.&quot;) OR
+    match(query_lower, &quot;\.dns2tcp\.&quot;) OR
+    match(query_lower, &quot;\.iodine\.&quot;) OR
+    match(query_lower, &quot;\.dnscapy\.&quot;) OR
+    match(query_lower, &quot;\.cobalt.*\.beacon&quot;) OR
+    query_type=&quot;NULL&quot; OR
+    (query_type=&quot;TXT&quot; AND len(query) &gt; 100)
+  )
+| stats count by src_ip, query, query_type
+| sort - count</code></pre>
+<p><strong>Detect DNS over HTTPS (DoH) bypassing local DNS:</strong></p>
+<pre tabindex="0"><code>index=proxy OR index=firewall
+dest IN (&quot;1.1.1.1&quot;, &quot;1.0.0.1&quot;, &quot;8.8.8.8&quot;, &quot;8.8.4.4&quot;,
+         &quot;9.9.9.9&quot;, &quot;149.112.112.112&quot;, &quot;208.67.222.222&quot;)
+dest_port=443
+| stats sum(bytes_out) AS total_bytes, count AS connections by src_ip, dest
+| where connections &gt; 100 OR total_bytes &gt; 10485760
+| eval alert = &quot;Possible DoH bypass — DNS queries sent over HTTPS to public resolver&quot;
+| sort - total_bytes</code></pre>
+<h3 id="s-step-5-correlate-dns-findings-with-endpoint-data">Step 5: Correlate DNS Findings with Endpoint Data</h3>
+<p>Cross-reference suspicious DNS with process data:</p>
+<pre tabindex="0"><code>index=dns src_ip=&quot;192.168.1.105&quot; query=&quot;*.evil-tunnel.com&quot; earliest=-24h
+| stats count AS dns_queries, earliest(_time) AS first_query, latest(_time) AS last_query
+  by src_ip, query
+| join src_ip [
+    search index=sysmon EventCode=3 DestinationPort=53 Computer=&quot;WORKSTATION-042&quot;
+    | stats count AS connections, values(Image) AS processes by SourceIp
+    | rename SourceIp AS src_ip
+  ]
+| table src_ip, query, dns_queries, first_query, last_query, processes</code></pre>
+<h3 id="s-step-6-calculate-data-exfiltration-volume-estimate">Step 6: Calculate Data Exfiltration Volume Estimate</h3>
+<p>Estimate data volume encoded in DNS queries:</p>
+<pre tabindex="0"><code>index=dns src_ip=&quot;192.168.1.105&quot; query=&quot;*.evil-tunnel.com&quot; earliest=-24h
+| eval domain_parts = split(query, &quot;.&quot;)
+| eval encoded_data = mvindex(domain_parts, 0)
+| eval encoded_bytes = len(encoded_data)
+| eval decoded_bytes = encoded_bytes * 0.75  -- Base64 decoding factor
+| stats sum(decoded_bytes) AS total_bytes_estimated, count AS total_queries,
+        earliest(_time) AS first_seen, latest(_time) AS last_seen
+| eval estimated_kb = round(total_bytes_estimated / 1024, 1)
+| eval estimated_mb = round(total_bytes_estimated / 1048576, 2)
+| eval duration_hours = round((last_seen - first_seen) / 3600, 1)
+| eval rate_kbps = round(estimated_kb / (duration_hours * 3600) * 8, 2)
+| table total_queries, estimated_mb, duration_hours, rate_kbps, first_seen, last_seen</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>DNS Tunneling</strong></td>
+<td>Technique encoding data within DNS queries/responses to exfiltrate data or establish C2 channels through DNS</td>
+</tr>
+<tr>
+<td><strong>DGA</strong></td>
+<td>Domain Generation Algorithm — malware technique generating pseudo-random domain names for C2 resilience</td>
+</tr>
+<tr>
+<td><strong>Shannon Entropy</strong></td>
+<td>Mathematical measure of randomness in a string — high entropy (&gt;3.5) in domain names indicates DGA or tunneling</td>
+</tr>
+<tr>
+<td><strong>TXT Record Abuse</strong></td>
+<td>Using DNS TXT records (designed for text data) as a high-bandwidth channel for data tunneling</td>
+</tr>
+<tr>
+<td><strong>DNS over HTTPS (DoH)</strong></td>
+<td>DNS queries encrypted over HTTPS (port 443), bypassing traditional DNS monitoring</td>
+</tr>
+<tr>
+<td><strong>Passive DNS</strong></td>
+<td>Historical record of DNS resolutions showing which IPs a domain resolved to over time</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>Splunk Stream</strong>: Network traffic capture add-on providing parsed DNS query data for SIEM analysis</li>
+<li><strong>Zeek (Bro)</strong>: Network security monitor generating detailed DNS transaction logs for analysis</li>
+<li><strong>Cisco Umbrella (OpenDNS)</strong>: Cloud DNS security platform blocking malicious domains and logging query data</li>
+<li><strong>Infoblox DNS Firewall</strong>: DNS-layer security providing RPZ-based blocking and detailed query logging</li>
+<li><strong>Farsight DNSDB</strong>: Passive DNS database for historical domain resolution lookups and infrastructure mapping</li>
+</ul>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<ul>
+<li><strong>Cobalt Strike DNS Beacon</strong>: Detect periodic TXT queries with encoded payloads to C2 domain</li>
+<li><strong>Data Exfiltration</strong>: Large volumes of unique subdomain queries encoding stolen data in Base64/hex</li>
+<li><strong>DGA Malware</strong>: Detect DNS queries to algorithmically generated domains (high entropy, no web content)</li>
+<li><strong>DNS-over-HTTPS Bypass</strong>: Employee using DoH to bypass corporate DNS filtering and monitoring</li>
+<li><strong>Slow Drip Exfiltration</strong>: Low-volume DNS tunneling staying below threshold alerts (requires baseline comparison)</li>
+</ul>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>DNS EXFILTRATION ANALYSIS — WORKSTATION-042
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+Period:       2024-03-14 to 2024-03-15
+Source:       192.168.1.105 (WORKSTATION-042, Finance Dept)
+
+Findings:
+  [CRITICAL] DNS tunneling detected to evil-tunnel[.]com
+    Query Volume:       12,847 queries in 18 hours
+    Avg Subdomain Len:  63 characters (normal: &lt;20)
+    Avg Entropy:        3.82 (threshold: 3.5)
+    Query Types:        TXT (89%), A (11%)
+    Estimated Data:     ~4.7 MB exfiltrated via DNS
+    Rate:               0.58 kbps (slow drip pattern)
+
+  [HIGH] DGA-like domains resolved
+    Unique DGA Domains: 247 domains resolved
+    Pattern:            15-char random alphanumeric.xyz TLD
+    Entropy Range:      3.6 - 4.1
+
+Process Attribution:
+  Process:   svchost_update.exe (masquerading — not legitimate svchost)
+  PID:       4892
+  Parent:    explorer.exe
+  Hash:      SHA256: a1b2c3d4... (VT: 34/72 malicious — Cobalt Strike beacon)
+
+Containment:
+  [DONE] Host isolated via EDR
+  [DONE] Domain evil-tunnel[.]com added to DNS sinkhole
+  [DONE] Incident IR-2024-0448 created</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/soc-operations">SOC operations</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>analyzing-dns-logs-for-exfiltration</code></li>
+<li>MITRE ATT&amp;CK: T1048.003, T1071.004, T1567</li>
+<li>NIST CSF: DE.CM-01, DE.AE-02, RS.MA-01, DE.AE-06</li>
+<li>Tools: <a href="/wiki/security-tools#t-splunk-stream">Splunk Stream</a>, <a href="/wiki/security-tools#t-zeek-bro">Zeek (Bro)</a>, <a href="/wiki/security-tools#t-cisco-umbrella-opendns">Cisco Umbrella (OpenDNS)</a>, <a href="/wiki/security-tools#t-infoblox-dns-firewall">Infoblox DNS Firewall</a>, <a href="/wiki/security-tools#t-farsight-dnsdb">Farsight DNSDB</a></li>
+<li><a href="/skills/analyzing-dns-logs-for-exfiltration/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/detecting-command-and-control-over-dns">Detecting Command and Control Over DNS</a></li><li><a href="/wiki/guides/analyzing-network-covert-channels-in-malware">Analyzing Network Covert Channels in Malware</a></li><li><a href="/wiki/guides/detecting-malicious-npm-packages">Detecting Malicious npm Packages</a></li><li><a href="/wiki/guides/analyzing-ransomware-network-indicators">Analyzing Ransomware Network Indicators</a></li><li><a href="/wiki/guides/hunting-for-data-staging-before-exfiltration">Hunting for Data Staging Before Exfiltration</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

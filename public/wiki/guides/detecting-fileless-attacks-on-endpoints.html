@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Detecting Fileless Attacks on Endpoints | risks.dev</title>
+<meta name="description" content="Detects fileless malware and in-memory attacks that execute entirely in RAM without writing persistent files to disk, evading traditional antivirus....">
+<link rel="canonical" href="https://risks.dev/wiki/guides/detecting-fileless-attacks-on-endpoints">
+<meta property="og:title" content="Detecting Fileless Attacks on Endpoints | risks.dev">
+<meta property="og:description" content="Detects fileless malware and in-memory attacks that execute entirely in RAM without writing persistent files to disk, evading traditional antivirus....">
+<meta property="og:url" content="https://risks.dev/wiki/guides/detecting-fileless-attacks-on-endpoints">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/endpoint-security">Endpoint security</a></nav>
+<h1>Detecting Fileless Attacks on Endpoints</h1>
+<p class="lead">Detects fileless malware and in-memory attacks that execute entirely in RAM without writing persistent files to disk, evading traditional antivirus. Use when building detections for PowerShell-based attacks, reflective DLL injection, WMI persistence, and registry-resident malware. Activates for requests involving fileless malware detection, in-memory attacks, PowerShell exploitation, or living-off-the-land techniques.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-pitfalls">Common Pitfalls</a></li></ul></details>
+<h2 id="s-when-to-use">When to Use</h2>
+<p>Use this skill when:</p>
+<ul>
+<li>Building detection rules for fileless malware that operates entirely in memory</li>
+<li>Hunting for PowerShell-based attacks, reflective DLL injection, and WMI abuse</li>
+<li>Configuring endpoint telemetry (Sysmon, AMSI, PowerShell logging) to capture fileless indicators</li>
+<li>Investigating incidents where traditional AV found no malicious files</li>
+</ul>
+<p><strong>Do not use</strong> for detecting file-based malware or for malware reverse engineering.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Sysmon with process creation and WMI event logging enabled</li>
+<li>PowerShell Script Block Logging and Module Logging enabled</li>
+<li>AMSI (Antimalware Scan Interface) enabled for script content inspection</li>
+<li>EDR with behavioral detection capabilities (MDE, CrowdStrike, SentinelOne)</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-enable-required-telemetry">Step 1: Enable Required Telemetry</h3>
+<pre tabindex="0"><code># Enable PowerShell Script Block Logging (GPO or registry)
+New-ItemProperty -Path &quot;HKLM:\SOFTWARE\Policies\Microsoft\Windows\PowerShell\ScriptBlockLogging&quot; `
+  -Name EnableScriptBlockLogging -Value 1 -PropertyType DWORD -Force
+
+# Enable PowerShell Module Logging
+New-ItemProperty -Path &quot;HKLM:\SOFTWARE\Policies\Microsoft\Windows\PowerShell\ModuleLogging&quot; `
+  -Name EnableModuleLogging -Value 1 -PropertyType DWORD -Force
+
+# Enable PowerShell Transcription
+New-ItemProperty -Path &quot;HKLM:\SOFTWARE\Policies\Microsoft\Windows\PowerShell\Transcription&quot; `
+  -Name EnableTranscripting -Value 1 -PropertyType DWORD -Force
+
+# Sysmon config for fileless detection (key events):
+# Event ID 1: Process creation (captures CommandLine)
+# Event ID 7: Image loaded (DLL loading)
+# Event ID 8: CreateRemoteThread (injection)
+# Event ID 10: Process access (LSASS access)
+# Event ID 19/20/21: WMI events</code></pre>
+<h3 id="s-step-2-detect-powershell-based-attacks">Step 2: Detect PowerShell-Based Attacks</h3>
+<pre tabindex="0"><code># Indicators of malicious PowerShell:
+
+# Encoded command execution
+EventID: 1
+CommandLine contains: &quot;powershell&quot; AND (&quot;-enc&quot; OR &quot;-e &quot; OR &quot;-encodedcommand&quot; OR &quot;FromBase64String&quot;)
+
+# Download cradle patterns
+CommandLine contains: &quot;IEX&quot; AND (&quot;Net.WebClient&quot; OR &quot;DownloadString&quot; OR &quot;Invoke-WebRequest&quot;)
+CommandLine contains: &quot;Invoke-Expression&quot; AND &quot;New-Object&quot;
+
+# AMSI bypass attempts (Event ID 4104 - Script Block)
+ScriptBlock contains: (&quot;Amsi&quot;+&quot;Utils&quot;) OR (&quot;amsi&quot;+&quot;InitFailed&quot;) OR &quot;SetValue.*amsi&quot;
+
+# Splunk query for suspicious PowerShell:
+index=windows source=&quot;WinEventLog:Microsoft-Windows-PowerShell/Operational&quot; EventCode=4104
+| where match(ScriptBlockText, &quot;(?i)(iex|invoke-expression|downloadstring|net\.webclient|frombase64|bypass|amsi.utils)&quot;)
+| table _time host ScriptBlockText</code></pre>
+<h3 id="s-step-3-detect-process-injection-techniques">Step 3: Detect Process Injection Techniques</h3>
+<pre tabindex="0"><code># Reflective DLL injection - loads DLL from memory without touching disk
+# Detection: Sysmon Event 7 (ImageLoaded) where image path is unusual
+EventID: 7
+ImageLoaded NOT starts with: &quot;C:\Windows\&quot; AND NOT starts with: &quot;C:\Program Files&quot;
+
+# Process hollowing - creates process in suspended state, replaces memory
+# Detection: Process creation followed by immediate memory write
+EventID: 1 + 10 correlation
+# Process created then accessed with PROCESS_VM_WRITE
+
+# APC injection - queues code to thread's async procedure call queue
+# Detection: Sysmon CreateRemoteThread from non-system process
+EventID: 8
+SourceImage NOT IN (known_legitimate_sources)
+
+# MDE KQL:
+DeviceEvents
+| where ActionType in (&quot;CreateRemoteThreadApiCall&quot;, &quot;NtAllocateVirtualMemoryApiCall&quot;)
+| where InitiatingProcessFileName !in (&quot;MsMpEng.exe&quot;, &quot;svchost.exe&quot;)
+| project Timestamp, DeviceName, ActionType, InitiatingProcessFileName,
+    InitiatingProcessCommandLine, FileName</code></pre>
+<h3 id="s-step-4-detect-wmi-based-persistence">Step 4: Detect WMI-Based Persistence</h3>
+<pre tabindex="0"><code># Sysmon Event IDs 19/20/21 for WMI events
+EventID: 19  # WmiEventFilter activity detected
+EventID: 20  # WmiEventConsumer activity detected
+EventID: 21  # WmiEventConsumerToFilter activity detected
+
+# Any WMI event subscription creation is suspicious unless expected
+# Common malicious WMI persistence:
+Consumer contains: &quot;CommandLineEventConsumer&quot; OR &quot;ActiveScriptEventConsumer&quot;
+
+# Query for WMI subscriptions via osquery or PowerShell:
+Get-WMIObject -Namespace root\Subscription -Class __EventFilter
+Get-WMIObject -Namespace root\Subscription -Class __EventConsumer
+Get-WMIObject -Namespace root\Subscription -Class __FilterToConsumerBinding</code></pre>
+<h3 id="s-step-5-detect-registry-based-execution">Step 5: Detect Registry-Based Execution</h3>
+<pre tabindex="0"><code># Malware stored in registry values and executed via PowerShell
+# Sysmon Event 13 - Registry value set with encoded content
+EventID: 13
+TargetObject contains: &quot;CurrentVersion\Run&quot;
+Details: unusually long value or Base64-encoded content
+
+# Detection query:
+index=sysmon EventCode=13
+| where match(Details, &quot;[A-Za-z0-9+/=]{100,}&quot;)
+| table _time host TargetObject Details Image</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>Fileless Malware</strong></td>
+<td>Malware that operates entirely in memory without writing executable files to disk</td>
+</tr>
+<tr>
+<td><strong>AMSI</strong></td>
+<td>Antimalware Scan Interface; Windows API allowing security products to inspect script content before execution</td>
+</tr>
+<tr>
+<td><strong>Reflective DLL Injection</strong></td>
+<td>Loading a DLL from memory rather than disk, avoiding file-based detection</td>
+</tr>
+<tr>
+<td><strong>Process Hollowing</strong></td>
+<td>Creating a legitimate process in suspended state and replacing its memory with malicious code</td>
+</tr>
+<tr>
+<td><strong>Script Block Logging</strong></td>
+<td>PowerShell logging feature that captures deobfuscated script content (Event ID 4104)</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>Sysmon</strong>: Kernel-level process, DLL, and WMI monitoring</li>
+<li><strong>AMSI</strong>: Windows script content inspection API</li>
+<li><strong>PowerShell Logging</strong>: Script Block, Module, and Transcription logging</li>
+<li><strong>Microsoft Defender for Endpoint</strong>: Behavioral detection for fileless techniques</li>
+<li><strong>Volatility 3</strong>: Memory forensics for post-incident fileless malware analysis</li>
+</ul>
+<h2 id="s-common-pitfalls">Common Pitfalls</h2>
+<ul>
+<li><strong>Relying on file-based AV</strong>: Traditional AV that scans files on disk will miss fileless attacks entirely. Behavioral detection and AMSI are required.</li>
+<li><strong>Disabled PowerShell logging</strong>: Without Script Block Logging, deobfuscated PowerShell commands are invisible to defenders.</li>
+<li><strong>AMSI bypass not detected</strong>: Sophisticated attackers bypass AMSI before executing payloads. Detect AMSI bypass attempts as a high-priority alert.</li>
+<li><strong>Not monitoring WMI events</strong>: WMI persistence is a favored technique of APT groups. Sysmon events 19-21 must be enabled.</li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/endpoint-security">Endpoint security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>detecting-fileless-attacks-on-endpoints</code></li>
+<li>MITRE ATT&amp;CK: T1055, T1547, T1059, T1036, T1053</li>
+<li>NIST CSF: PR.PS-01, PR.PS-02, DE.CM-01, PR.IR-01</li>
+<li>Tools: <a href="/wiki/security-tools#t-sysmon">Sysmon</a>, <a href="/wiki/security-tools#t-amsi">AMSI</a>, <a href="/wiki/security-tools#t-powershell-logging">PowerShell Logging</a>, <a href="/wiki/security-tools#t-microsoft-defender-for-endpoint">Microsoft Defender for Endpoint</a>, <a href="/wiki/security-tools#t-volatility-3">Volatility 3</a></li>
+<li><a href="/skills/detecting-fileless-attacks-on-endpoints/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/analyzing-powershell-script-block-logging">Analyzing PowerShell Script Block Logging</a></li><li><a href="/wiki/guides/deobfuscating-powershell-obfuscated-malware">Deobfuscating PowerShell Obfuscated Malware</a></li><li><a href="/wiki/guides/detecting-suspicious-powershell-execution">Detecting Suspicious Powershell Execution</a></li><li><a href="/wiki/guides/hunting-for-anomalous-powershell-execution">Hunting for Anomalous PowerShell Execution</a></li><li><a href="/wiki/guides/configuring-windows-event-logging-for-detection">Configuring Windows Event Logging for Detection</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

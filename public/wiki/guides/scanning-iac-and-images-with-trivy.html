@@ -1,0 +1,279 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Scanning IaC and Images with Trivy | risks.dev</title>
+<meta name="description" content="Scans container images, Infrastructure-as-Code (Terraform, CloudFormation, Kubernetes manifests, Dockerfile, Helm), filesystems, git repos, and SBOMs...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/scanning-iac-and-images-with-trivy">
+<meta property="og:title" content="Scanning IaC and Images with Trivy | risks.dev">
+<meta property="og:description" content="Scans container images, Infrastructure-as-Code (Terraform, CloudFormation, Kubernetes manifests, Dockerfile, Helm), filesystems, git repos, and SBOMs...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/scanning-iac-and-images-with-trivy">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/devsecops">DevSecOps</a></nav>
+<h1>Scanning IaC and Images with Trivy</h1>
+<p class="lead">Scans container images, Infrastructure-as-Code (Terraform, CloudFormation, Kubernetes manifests, Dockerfile, Helm), filesystems, git repos, and SBOMs with Trivy's vuln, misconfig, secret, and license scanners. Use when building a CI/CD security gate that scans images before push, IaC before apply, or SBOMs for supply-chain weaknesses, and fails the build on policy violations.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-objectives">Objectives</a></li><li><a href="#s-mitre-att-ck-mapping">MITRE ATT&amp;CK Mapping</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-tools-and-resources">Tools and Resources</a></li><li><a href="#s-validation-criteria">Validation Criteria</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 19, 2026: installs now use fixed versions and check downloads before running them.</p>
+</blockquote>
+<h2 id="s-overview">Overview</h2>
+<p>Trivy (by Aqua Security) is a comprehensive, open-source security scanner that finds vulnerabilities (CVEs), misconfigurations (IaC), secrets, software licenses, and software supply-chain weaknesses across a wide range of targets: container images, filesystems, Git repositories, virtual machine images, Kubernetes clusters, and SBOM documents. It is widely adopted as a &quot;shift-left&quot; gate in CI/CD pipelines because it is fast, runs as a single static binary, requires no agent, and supports machine-readable output formats (JSON, SARIF, CycloneDX, SPDX) for integration with code-scanning dashboards.</p>
+<p>Trivy bundles four primary scanners that can be toggled with <code>--scanners</code>:</p>
+<ul>
+<li><strong>vuln</strong> — OS package and language-dependency vulnerability detection (CVE matching against the Trivy vulnerability DB).</li>
+<li><strong>misconfig</strong> — Infrastructure-as-Code and configuration misconfiguration detection (Terraform, CloudFormation, Kubernetes manifests, Dockerfile, Helm) using built-in and custom Rego policies.</li>
+<li><strong>secret</strong> — Hard-coded secret/credential detection (API keys, tokens, private keys).</li>
+<li><strong>license</strong> — Software license identification and policy enforcement.</li>
+</ul>
+<p>This skill covers building a Trivy-based scanning workflow that gates a CI/CD pipeline: scanning images before push, scanning IaC before apply, generating and re-scanning SBOMs, and failing builds on policy violations. Detecting these weaknesses defends against the MITRE ATT&amp;CK technique <strong>T1525 (Implant Internal Image)</strong>, where adversaries plant malicious or vulnerable images in a registry to be deployed across the environment.</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When integrating vulnerability and misconfiguration scanning into a CI/CD pipeline as a quality/security gate before images are pushed or infrastructure is applied.</li>
+<li>When auditing container images in a registry for known CVEs prior to deployment.</li>
+<li>When validating Terraform, CloudFormation, Kubernetes, Dockerfile, or Helm IaC for security misconfigurations.</li>
+<li>When generating an SBOM (CycloneDX/SPDX) for supply-chain transparency and later re-scanning that SBOM for newly disclosed CVEs.</li>
+<li>When scanning a running Kubernetes cluster for vulnerable workloads and misconfigured RBAC/resources.</li>
+<li>When enforcing license compliance policy on dependencies.</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>A Linux/macOS/Windows host or CI runner with network access to download the Trivy vulnerability database.</li>
+<li>Docker (optional) if scanning local images by name or using the containerized Trivy.</li>
+<li>Install Trivy (Aqua Security official methods):</li>
+</ul>
+<pre tabindex="0"><code># Debian/Ubuntu (APT repository)
+sudo apt-get install -y wget gnupg
+wget -qO - https://aquasecurity.github.io/trivy-repo/deb/public.key | gpg --dearmor | sudo tee /usr/share/keyrings/trivy.gpg &gt; /dev/null
+echo &quot;deb [signed-by=/usr/share/keyrings/trivy.gpg] https://aquasecurity.github.io/trivy-repo/deb generic main&quot; | sudo tee /etc/apt/sources.list.d/trivy.list
+sudo apt-get update
+sudo apt-get install -y trivy
+
+# macOS (Homebrew)
+brew install trivy
+
+# Any Linux: download a fixed release, and only install it if the SHA-256 matches
+# To use a newer release, change the version and the SHA-256 together, using the maker's release page.
+curl -fsSLO https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-64bit.tar.gz
+echo &quot;c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6  trivy_0.77.0_Linux-64bit.tar.gz&quot; | sha256sum -c - &amp;&amp; \
+  sudo tar -xzf trivy_0.77.0_Linux-64bit.tar.gz -C /usr/local/bin trivy
+
+# Containerized usage (no install)
+docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:0.77.0 image python:3.10-alpine
+
+# Verify
+trivy --version</code></pre>
+<ul>
+<li>For air-gapped or rate-limited environments, pre-download the DB with <code>trivy image --download-db-only</code> and the Java/policy bundles as needed.</li>
+</ul>
+<h2 id="s-objectives">Objectives</h2>
+<ul>
+<li>Scan a container image for OS and language vulnerabilities and fail the build above a severity threshold.</li>
+<li>Scan IaC (Terraform/Kubernetes/Dockerfile) for misconfigurations.</li>
+<li>Detect hard-coded secrets in a repository or filesystem.</li>
+<li>Generate a CycloneDX or SPDX SBOM and re-scan it for vulnerabilities.</li>
+<li>Emit SARIF for GitHub code scanning and JSON for programmatic gating.</li>
+<li>Wire Trivy into a CI/CD pipeline with <code>--exit-code</code> to enforce policy.</li>
+</ul>
+<h2 id="s-mitre-att-ck-mapping">MITRE ATT&amp;CK Mapping</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Technique ID</th>
+<th>Name</th>
+<th>Tactic</th>
+<th>Relevance</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>T1525</td>
+<td>Implant Internal Image</td>
+<td>Persistence</td>
+<td>Trivy detects vulnerable or malicious images/layers and embedded secrets before they are implanted in a registry and propagated to running workloads.</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-1-scan-a-container-image-for-vulnerabilities">1. Scan a container image for vulnerabilities</h3>
+<p>Run a vulnerability-only scan of a registry image, restricting to high/critical findings and ignoring CVEs with no available fix:</p>
+<pre tabindex="0"><code>trivy image \
+  --scanners vuln \
+  --severity HIGH,CRITICAL \
+  --ignore-unfixed \
+  --format table \
+  python:3.10-alpine</code></pre>
+<p>Scan an image saved as a tarball (useful when the image is built but not yet pushed):</p>
+<pre tabindex="0"><code>docker save myorg/app:1.4.0 -o app.tar
+trivy image --input app.tar --severity CRITICAL --format json --output app-vulns.json</code></pre>
+<h3 id="s-2-enable-multiple-scanners-on-an-image">2. Enable multiple scanners on an image</h3>
+<p>Run vulnerability, misconfiguration, secret, and license scanners together:</p>
+<pre tabindex="0"><code>trivy image \
+  --scanners vuln,misconfig,secret,license \
+  --severity MEDIUM,HIGH,CRITICAL \
+  myorg/app:1.4.0</code></pre>
+<p>Scan the image&#39;s embedded config (Dockerfile-equivalent build history and history secrets):</p>
+<pre tabindex="0"><code>trivy image --image-config-scanners misconfig,secret myorg/app:1.4.0</code></pre>
+<h3 id="s-3-scan-infrastructure-as-code-misconfiguration">3. Scan Infrastructure-as-Code (misconfiguration)</h3>
+<p>Scan a directory of Terraform / Kubernetes / Dockerfile / Helm / CloudFormation for misconfigurations using the <code>config</code> target:</p>
+<pre tabindex="0"><code># Scan a Terraform / IaC directory
+trivy config \
+  --severity HIGH,CRITICAL \
+  --format table \
+  ./infra
+
+# Scan with custom Rego policies and a specific policy namespace
+trivy config \
+  --config-policy ./policies \
+  --policy-namespaces user \
+  ./infra</code></pre>
+<p>Alternatively use the <code>fs</code> (filesystem) target with the misconfig scanner explicitly:</p>
+<pre tabindex="0"><code>trivy fs --scanners misconfig,secret --severity HIGH,CRITICAL ./infra</code></pre>
+<h3 id="s-4-scan-a-repository-and-detect-secrets">4. Scan a repository and detect secrets</h3>
+<p>Scan a local working tree (or remote repo) for vulnerabilities in lockfiles and hard-coded secrets:</p>
+<pre tabindex="0"><code># Local filesystem (dependencies + secrets)
+trivy fs --scanners vuln,secret --severity HIGH,CRITICAL .
+
+# Remote Git repository
+trivy repository --scanners vuln,secret https://github.com/myorg/myrepo</code></pre>
+<h3 id="s-5-generate-and-re-scan-an-sbom">5. Generate and re-scan an SBOM</h3>
+<p>Produce a CycloneDX SBOM from an image, then scan the SBOM itself for vulnerabilities (so a stored SBOM can be re-evaluated as new CVEs are disclosed):</p>
+<pre tabindex="0"><code># Generate CycloneDX SBOM
+trivy image --format cyclonedx --output sbom.cdx.json myorg/app:1.4.0
+
+# Generate SPDX SBOM
+trivy image --format spdx-json --output sbom.spdx.json myorg/app:1.4.0
+
+# Re-scan the SBOM for vulnerabilities later
+trivy sbom --severity HIGH,CRITICAL sbom.cdx.json</code></pre>
+<h3 id="s-6-emit-sarif-for-code-scanning-dashboards">6. Emit SARIF for code-scanning dashboards</h3>
+<p>Produce SARIF for GitHub Advanced Security / code scanning ingestion:</p>
+<pre tabindex="0"><code>trivy image \
+  --format sarif \
+  --output trivy-results.sarif \
+  --severity HIGH,CRITICAL \
+  myorg/app:1.4.0</code></pre>
+<h3 id="s-7-gate-the-ci-cd-pipeline-with-exit-codes">7. Gate the CI/CD pipeline with exit codes</h3>
+<p>Use <code>--exit-code 1</code> so the pipeline step fails when findings at or above the chosen severity are present. Separate the &quot;report everything&quot; run (exit 0) from the &quot;enforce&quot; run (exit 1):</p>
+<pre tabindex="0"><code># 1) Informational report (never fails the build)
+trivy image --severity LOW,MEDIUM,HIGH,CRITICAL --exit-code 0 --format table myorg/app:1.4.0
+
+# 2) Enforcement gate (fails build on HIGH/CRITICAL with a fix available)
+trivy image \
+  --severity HIGH,CRITICAL \
+  --ignore-unfixed \
+  --exit-code 1 \
+  --format json --output gate.json \
+  myorg/app:1.4.0</code></pre>
+<p>Example GitHub Actions step using the official action:</p>
+<pre tabindex="0"><code>- name: Run Trivy image scan (gate)
+  # Fixed to release v0.36.0, because a tag or branch can be changed later
+  uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+  with:
+    image-ref: 'myorg/app:1.4.0'
+    format: 'sarif'
+    output: 'trivy-results.sarif'
+    severity: 'HIGH,CRITICAL'
+    ignore-unfixed: true
+    exit-code: '1'</code></pre>
+<h3 id="s-8-manage-false-positives-and-the-db">8. Manage false positives and the DB</h3>
+<p>Suppress accepted-risk findings with a <code>.trivyignore</code> file and keep the DB current:</p>
+<pre tabindex="0"><code># .trivyignore — one CVE/AVD/secret rule ID per line
+echo &quot;CVE-2023-12345&quot; &gt;&gt; .trivyignore
+echo &quot;AVD-AWS-0089&quot;   &gt;&gt; .trivyignore
+
+# Refresh DBs explicitly (useful for caching layers in CI)
+trivy image --download-db-only
+trivy image --download-java-db-only
+
+# Scan a Kubernetes cluster (summary report)
+trivy k8s --report summary --severity HIGH,CRITICAL cluster</code></pre>
+<h2 id="s-tools-and-resources">Tools and Resources</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Tool / Resource</th>
+<th>Purpose</th>
+<th>Link</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Trivy</td>
+<td>Core scanner CLI</td>
+<td><a href="https://github.com/aquasecurity/trivy" rel="nofollow noopener">https://github.com/aquasecurity/trivy</a></td>
+</tr>
+<tr>
+<td>Trivy Documentation</td>
+<td>Official docs (targets, scanners, flags)</td>
+<td><a href="https://trivy.dev/latest/docs/" rel="nofollow noopener">https://trivy.dev/latest/docs/</a></td>
+</tr>
+<tr>
+<td>trivy-action</td>
+<td>GitHub Actions integration</td>
+<td><a href="https://github.com/aquasecurity/trivy-action" rel="nofollow noopener">https://github.com/aquasecurity/trivy-action</a></td>
+</tr>
+<tr>
+<td>Trivy Operator</td>
+<td>In-cluster Kubernetes continuous scanning</td>
+<td><a href="https://github.com/aquasecurity/trivy-operator" rel="nofollow noopener">https://github.com/aquasecurity/trivy-operator</a></td>
+</tr>
+<tr>
+<td>Trivy vulnerability DB</td>
+<td>OSS vulnerability data source</td>
+<td><a href="https://github.com/aquasecurity/trivy-db" rel="nofollow noopener">https://github.com/aquasecurity/trivy-db</a></td>
+</tr>
+<tr>
+<td>CycloneDX</td>
+<td>SBOM standard emitted by Trivy</td>
+<td><a href="https://cyclonedx.org/" rel="nofollow noopener">https://cyclonedx.org/</a></td>
+</tr>
+</tbody></table></div>
+<h2 id="s-validation-criteria">Validation Criteria</h2>
+<ul>
+<li><input disabled="" type="checkbox"> Trivy installed and <code>trivy --version</code> reports a valid version.</li>
+<li><input disabled="" type="checkbox"> Container image scanned for vulnerabilities with severity filtering applied.</li>
+<li><input disabled="" type="checkbox"> Image scanned with multiple scanners (vuln, misconfig, secret, license).</li>
+<li><input disabled="" type="checkbox"> IaC directory scanned with <code>trivy config</code> and misconfigurations reviewed.</li>
+<li><input disabled="" type="checkbox"> Secret scanning run against the repository.</li>
+<li><input disabled="" type="checkbox"> CycloneDX/SPDX SBOM generated and successfully re-scanned with <code>trivy sbom</code>.</li>
+<li><input disabled="" type="checkbox"> SARIF output produced for the code-scanning dashboard.</li>
+<li><input disabled="" type="checkbox"> CI/CD gate fails the build on HIGH/CRITICAL findings via <code>--exit-code 1</code>.</li>
+<li><input disabled="" type="checkbox"> <code>.trivyignore</code> configured for accepted-risk findings with documented justification.</li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/devsecops">DevSecOps</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>scanning-iac-and-images-with-trivy</code></li>
+<li>MITRE ATT&amp;CK: T1525</li>
+<li>NIST CSF: ID.RA-01</li>
+<li>Tools: <a href="/wiki/security-tools#t-trivy">Trivy</a>, <a href="/wiki/security-tools#t-trivy-documentation">Trivy Documentation</a>, <a href="/wiki/security-tools#t-trivy-action">trivy-action</a>, <a href="/wiki/security-tools#t-trivy-operator">Trivy Operator</a>, <a href="/wiki/security-tools#t-trivy-vulnerability-db">Trivy vulnerability DB</a>, <a href="/wiki/security-tools#t-cyclonedx">CycloneDX</a></li>
+<li><a href="/skills/scanning-iac-and-images-with-trivy/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/implementing-infrastructure-as-code-security-scanning">Implementing Infrastructure as Code Security Scanning</a></li><li><a href="/wiki/guides/scanning-kubernetes-manifests-with-kubesec">Scanning Kubernetes Manifests with Kubesec</a></li><li><a href="/wiki/guides/performing-container-security-scanning-with-trivy">Performing Container Security Scanning with Trivy</a></li><li><a href="/wiki/guides/implementing-devsecops-security-scanning">Implementing DevSecOps Security Scanning</a></li><li><a href="/wiki/guides/implementing-aqua-security-for-container-scanning">Implementing Aqua Security for Container Scanning</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

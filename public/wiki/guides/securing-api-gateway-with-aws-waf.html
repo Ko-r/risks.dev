@@ -1,0 +1,460 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Securing API Gateway with AWS WAF | risks.dev</title>
+<meta name="description" content="Secures AWS API Gateway endpoints with AWS WAF by configuring managed rule groups for OWASP Top 10 protection, custom rate-limiting rules, bot control,...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/securing-api-gateway-with-aws-waf">
+<meta property="og:title" content="Securing API Gateway with AWS WAF | risks.dev">
+<meta property="og:description" content="Secures AWS API Gateway endpoints with AWS WAF by configuring managed rule groups for OWASP Top 10 protection, custom rate-limiting rules, bot control,...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/securing-api-gateway-with-aws-waf">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/cloud-security">Cloud security</a></nav>
+<h1>Securing API Gateway with AWS WAF</h1>
+<p class="lead">Secures AWS API Gateway endpoints with AWS WAF by configuring managed rule groups for OWASP Top 10 protection, custom rate-limiting rules, bot control, IP reputation filtering, and WAF metric monitoring. Use when deploying API Gateway endpoints that need protection against common web attacks, or when implementing rate limiting and throttling to prevent API abuse and DDoS.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When deploying API Gateway endpoints that require protection against common web attacks</li>
+<li>When implementing rate limiting and throttling to prevent API abuse and DDoS attacks</li>
+<li>When building bot detection and mitigation for API endpoints exposed to the internet</li>
+<li>When compliance requires WAF protection for all public-facing API endpoints</li>
+<li>When customizing access controls based on IP reputation, geolocation, or request patterns</li>
+</ul>
+<p><strong>Do not use</strong> for network-level DDoS protection (use AWS Shield), for application logic vulnerabilities (use SAST/DAST tools), or for internal API security between microservices (use service mesh authentication and authorization).</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>AWS API Gateway (REST or HTTP API) deployed with public endpoints</li>
+<li>IAM permissions for <code>wafv2:*</code> and <code>apigateway:*</code> operations</li>
+<li>CloudWatch and S3 or Kinesis Firehose configured for WAF logging</li>
+<li>Understanding of the API&#39;s expected traffic patterns for rate limiting configuration</li>
+<li>IP reputation lists or threat intelligence feeds for custom IP blocking</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-create-a-waf-web-acl-with-managed-rule-groups">Step 1: Create a WAF Web ACL with Managed Rule Groups</h3>
+<p>Create a Web ACL with AWS Managed Rules for baseline protection against OWASP Top 10 attacks.</p>
+<pre tabindex="0"><code># Create a WAF Web ACL with managed rule groups
+aws wafv2 create-web-acl \
+  --name api-gateway-waf \
+  --scope REGIONAL \
+  --default-action '{&quot;Allow&quot;:{}}' \
+  --visibility-config '{
+    &quot;SampledRequestsEnabled&quot;: true,
+    &quot;CloudWatchMetricsEnabled&quot;: true,
+    &quot;MetricName&quot;: &quot;api-gateway-waf&quot;
+  }' \
+  --rules '[
+    {
+      &quot;Name&quot;: &quot;AWSManagedRulesCommonRuleSet&quot;,
+      &quot;Priority&quot;: 1,
+      &quot;Statement&quot;: {
+        &quot;ManagedRuleGroupStatement&quot;: {
+          &quot;VendorName&quot;: &quot;AWS&quot;,
+          &quot;Name&quot;: &quot;AWSManagedRulesCommonRuleSet&quot;
+        }
+      },
+      &quot;OverrideAction&quot;: {&quot;None&quot;: {}},
+      &quot;VisibilityConfig&quot;: {
+        &quot;SampledRequestsEnabled&quot;: true,
+        &quot;CloudWatchMetricsEnabled&quot;: true,
+        &quot;MetricName&quot;: &quot;CommonRuleSet&quot;
+      }
+    },
+    {
+      &quot;Name&quot;: &quot;AWSManagedRulesKnownBadInputsRuleSet&quot;,
+      &quot;Priority&quot;: 2,
+      &quot;Statement&quot;: {
+        &quot;ManagedRuleGroupStatement&quot;: {
+          &quot;VendorName&quot;: &quot;AWS&quot;,
+          &quot;Name&quot;: &quot;AWSManagedRulesKnownBadInputsRuleSet&quot;
+        }
+      },
+      &quot;OverrideAction&quot;: {&quot;None&quot;: {}},
+      &quot;VisibilityConfig&quot;: {
+        &quot;SampledRequestsEnabled&quot;: true,
+        &quot;CloudWatchMetricsEnabled&quot;: true,
+        &quot;MetricName&quot;: &quot;KnownBadInputs&quot;
+      }
+    },
+    {
+      &quot;Name&quot;: &quot;AWSManagedRulesSQLiRuleSet&quot;,
+      &quot;Priority&quot;: 3,
+      &quot;Statement&quot;: {
+        &quot;ManagedRuleGroupStatement&quot;: {
+          &quot;VendorName&quot;: &quot;AWS&quot;,
+          &quot;Name&quot;: &quot;AWSManagedRulesSQLiRuleSet&quot;
+        }
+      },
+      &quot;OverrideAction&quot;: {&quot;None&quot;: {}},
+      &quot;VisibilityConfig&quot;: {
+        &quot;SampledRequestsEnabled&quot;: true,
+        &quot;CloudWatchMetricsEnabled&quot;: true,
+        &quot;MetricName&quot;: &quot;SQLiRuleSet&quot;
+      }
+    },
+    {
+      &quot;Name&quot;: &quot;AWSManagedRulesAmazonIpReputationList&quot;,
+      &quot;Priority&quot;: 4,
+      &quot;Statement&quot;: {
+        &quot;ManagedRuleGroupStatement&quot;: {
+          &quot;VendorName&quot;: &quot;AWS&quot;,
+          &quot;Name&quot;: &quot;AWSManagedRulesAmazonIpReputationList&quot;
+        }
+      },
+      &quot;OverrideAction&quot;: {&quot;None&quot;: {}},
+      &quot;VisibilityConfig&quot;: {
+        &quot;SampledRequestsEnabled&quot;: true,
+        &quot;CloudWatchMetricsEnabled&quot;: true,
+        &quot;MetricName&quot;: &quot;IPReputationList&quot;
+      }
+    }
+  ]'</code></pre>
+<h3 id="s-step-2-add-rate-limiting-rules">Step 2: Add Rate Limiting Rules</h3>
+<p>Configure rate-based rules to throttle excessive API requests per IP address.</p>
+<pre tabindex="0"><code># Get the Web ACL ARN and lock token
+WEB_ACL_ARN=$(aws wafv2 list-web-acls --scope REGIONAL \
+  --query &quot;WebACLs[?Name=='api-gateway-waf'].ARN&quot; --output text)
+
+# Update Web ACL to add rate limiting rule
+aws wafv2 update-web-acl \
+  --name api-gateway-waf \
+  --scope REGIONAL \
+  --id $(aws wafv2 list-web-acls --scope REGIONAL --query &quot;WebACLs[?Name=='api-gateway-waf'].Id&quot; --output text) \
+  --lock-token $(aws wafv2 get-web-acl --name api-gateway-waf --scope REGIONAL --id WEB_ACL_ID --query 'LockToken' --output text) \
+  --default-action '{&quot;Allow&quot;:{}}' \
+  --visibility-config '{
+    &quot;SampledRequestsEnabled&quot;: true,
+    &quot;CloudWatchMetricsEnabled&quot;: true,
+    &quot;MetricName&quot;: &quot;api-gateway-waf&quot;
+  }' \
+  --rules '[
+    {
+      &quot;Name&quot;: &quot;RateLimitPerIP&quot;,
+      &quot;Priority&quot;: 0,
+      &quot;Statement&quot;: {
+        &quot;RateBasedStatement&quot;: {
+          &quot;Limit&quot;: 2000,
+          &quot;AggregateKeyType&quot;: &quot;IP&quot;
+        }
+      },
+      &quot;Action&quot;: {&quot;Block&quot;: {}},
+      &quot;VisibilityConfig&quot;: {
+        &quot;SampledRequestsEnabled&quot;: true,
+        &quot;CloudWatchMetricsEnabled&quot;: true,
+        &quot;MetricName&quot;: &quot;RateLimitPerIP&quot;
+      }
+    },
+    {
+      &quot;Name&quot;: &quot;RateLimitLoginEndpoint&quot;,
+      &quot;Priority&quot;: 5,
+      &quot;Statement&quot;: {
+        &quot;RateBasedStatement&quot;: {
+          &quot;Limit&quot;: 100,
+          &quot;AggregateKeyType&quot;: &quot;IP&quot;,
+          &quot;ScopeDownStatement&quot;: {
+            &quot;ByteMatchStatement&quot;: {
+              &quot;FieldToMatch&quot;: {&quot;UriPath&quot;: {}},
+              &quot;PositionalConstraint&quot;: &quot;STARTS_WITH&quot;,
+              &quot;SearchString&quot;: &quot;/api/auth/login&quot;,
+              &quot;TextTransformations&quot;: [{&quot;Priority&quot;: 0, &quot;Type&quot;: &quot;LOWERCASE&quot;}]
+            }
+          }
+        }
+      },
+      &quot;Action&quot;: {&quot;Block&quot;: {}},
+      &quot;VisibilityConfig&quot;: {
+        &quot;SampledRequestsEnabled&quot;: true,
+        &quot;CloudWatchMetricsEnabled&quot;: true,
+        &quot;MetricName&quot;: &quot;RateLimitLogin&quot;
+      }
+    }
+  ]'</code></pre>
+<h3 id="s-step-3-implement-bot-control">Step 3: Implement Bot Control</h3>
+<p>Add AWS WAF Bot Control to detect and manage automated traffic.</p>
+<pre tabindex="0"><code># Add Bot Control managed rule group
+# (Add to the rules array when updating the Web ACL)
+{
+  &quot;Name&quot;: &quot;AWSManagedRulesBotControlRuleSet&quot;,
+  &quot;Priority&quot;: 6,
+  &quot;Statement&quot;: {
+    &quot;ManagedRuleGroupStatement&quot;: {
+      &quot;VendorName&quot;: &quot;AWS&quot;,
+      &quot;Name&quot;: &quot;AWSManagedRulesBotControlRuleSet&quot;,
+      &quot;ManagedRuleGroupConfigs&quot;: [{
+        &quot;AWSManagedRulesBotControlRuleSet&quot;: {
+          &quot;InspectionLevel&quot;: &quot;COMMON&quot;
+        }
+      }],
+      &quot;ExcludedRules&quot;: [
+        {&quot;Name&quot;: &quot;CategoryHttpLibrary&quot;},
+        {&quot;Name&quot;: &quot;SignalNonBrowserUserAgent&quot;}
+      ]
+    }
+  },
+  &quot;OverrideAction&quot;: {&quot;None&quot;: {}},
+  &quot;VisibilityConfig&quot;: {
+    &quot;SampledRequestsEnabled&quot;: true,
+    &quot;CloudWatchMetricsEnabled&quot;: true,
+    &quot;MetricName&quot;: &quot;BotControl&quot;
+  }
+}</code></pre>
+<h3 id="s-step-4-create-custom-rules-for-api-specific-protection">Step 4: Create Custom Rules for API-Specific Protection</h3>
+<p>Build custom WAF rules for API-specific security requirements.</p>
+<pre tabindex="0"><code># Block requests without required API key header
+{
+  &quot;Name&quot;: &quot;RequireAPIKey&quot;,
+  &quot;Priority&quot;: 7,
+  &quot;Statement&quot;: {
+    &quot;NotStatement&quot;: {
+      &quot;Statement&quot;: {
+        &quot;ByteMatchStatement&quot;: {
+          &quot;FieldToMatch&quot;: {
+            &quot;SingleHeader&quot;: {&quot;Name&quot;: &quot;x-api-key&quot;}
+          },
+          &quot;PositionalConstraint&quot;: &quot;EXACTLY&quot;,
+          &quot;SearchString&quot;: &quot;&quot;,
+          &quot;TextTransformations&quot;: [{&quot;Priority&quot;: 0, &quot;Type&quot;: &quot;NONE&quot;}]
+        }
+      }
+    }
+  },
+  &quot;Action&quot;: {&quot;Block&quot;: {&quot;CustomResponse&quot;: {&quot;ResponseCode&quot;: 403}}},
+  &quot;VisibilityConfig&quot;: {
+    &quot;SampledRequestsEnabled&quot;: true,
+    &quot;CloudWatchMetricsEnabled&quot;: true,
+    &quot;MetricName&quot;: &quot;RequireAPIKey&quot;
+  }
+}
+
+# Geo-restrict to allowed countries
+{
+  &quot;Name&quot;: &quot;GeoRestriction&quot;,
+  &quot;Priority&quot;: 8,
+  &quot;Statement&quot;: {
+    &quot;NotStatement&quot;: {
+      &quot;Statement&quot;: {
+        &quot;GeoMatchStatement&quot;: {
+          &quot;CountryCodes&quot;: [&quot;US&quot;, &quot;CA&quot;, &quot;GB&quot;, &quot;DE&quot;, &quot;FR&quot;, &quot;AU&quot;]
+        }
+      }
+    }
+  },
+  &quot;Action&quot;: {&quot;Block&quot;: {}},
+  &quot;VisibilityConfig&quot;: {
+    &quot;SampledRequestsEnabled&quot;: true,
+    &quot;CloudWatchMetricsEnabled&quot;: true,
+    &quot;MetricName&quot;: &quot;GeoRestriction&quot;
+  }
+}
+
+# Block oversized request bodies (prevent payload attacks)
+{
+  &quot;Name&quot;: &quot;MaxBodySize&quot;,
+  &quot;Priority&quot;: 9,
+  &quot;Statement&quot;: {
+    &quot;SizeConstraintStatement&quot;: {
+      &quot;FieldToMatch&quot;: {&quot;Body&quot;: {&quot;OversizeHandling&quot;: &quot;MATCH&quot;}},
+      &quot;ComparisonOperator&quot;: &quot;GT&quot;,
+      &quot;Size&quot;: 10240,
+      &quot;TextTransformations&quot;: [{&quot;Priority&quot;: 0, &quot;Type&quot;: &quot;NONE&quot;}]
+    }
+  },
+  &quot;Action&quot;: {&quot;Block&quot;: {}},
+  &quot;VisibilityConfig&quot;: {
+    &quot;SampledRequestsEnabled&quot;: true,
+    &quot;CloudWatchMetricsEnabled&quot;: true,
+    &quot;MetricName&quot;: &quot;MaxBodySize&quot;
+  }
+}</code></pre>
+<h3 id="s-step-5-associate-waf-with-api-gateway-and-enable-logging">Step 5: Associate WAF with API Gateway and Enable Logging</h3>
+<p>Attach the Web ACL to the API Gateway stage and configure comprehensive logging.</p>
+<pre tabindex="0"><code># Associate Web ACL with API Gateway
+aws wafv2 associate-web-acl \
+  --web-acl-arn $WEB_ACL_ARN \
+  --resource-arn arn:aws:apigateway:us-east-1::/restapis/API_ID/stages/prod
+
+# Enable WAF logging to S3 via Kinesis Firehose
+aws wafv2 put-logging-configuration \
+  --logging-configuration '{
+    &quot;ResourceArn&quot;: &quot;'$WEB_ACL_ARN'&quot;,
+    &quot;LogDestinationConfigs&quot;: [
+      &quot;arn:aws:firehose:us-east-1:ACCOUNT:deliverystream/aws-waf-logs-api-gateway&quot;
+    ],
+    &quot;RedactedFields&quot;: [
+      {&quot;SingleHeader&quot;: {&quot;Name&quot;: &quot;authorization&quot;}},
+      {&quot;SingleHeader&quot;: {&quot;Name&quot;: &quot;cookie&quot;}}
+    ]
+  }'
+
+# Verify association
+aws wafv2 get-web-acl-for-resource \
+  --resource-arn arn:aws:apigateway:us-east-1::/restapis/API_ID/stages/prod</code></pre>
+<h3 id="s-step-6-monitor-waf-metrics-and-tune-rules">Step 6: Monitor WAF Metrics and Tune Rules</h3>
+<p>Monitor WAF effectiveness and tune rules to reduce false positives.</p>
+<pre tabindex="0"><code># Get WAF metrics from CloudWatch
+aws cloudwatch get-metric-statistics \
+  --namespace AWS/WAFV2 \
+  --metric-name BlockedRequests \
+  --dimensions Name=WebACL,Value=api-gateway-waf Name=Rule,Value=ALL \
+  --start-time 2026-02-22T00:00:00Z \
+  --end-time 2026-02-23T00:00:00Z \
+  --period 3600 \
+  --statistics Sum
+
+# Get sampled requests for a specific rule
+aws wafv2 get-sampled-requests \
+  --web-acl-arn $WEB_ACL_ARN \
+  --rule-metric-name RateLimitPerIP \
+  --scope REGIONAL \
+  --time-window '{&quot;StartTime&quot;:&quot;2026-02-22T00:00:00Z&quot;,&quot;EndTime&quot;:&quot;2026-02-23T00:00:00Z&quot;}' \
+  --max-items 50
+
+# Check rate-limited IPs
+aws wafv2 get-rate-based-statement-managed-keys \
+  --web-acl-name api-gateway-waf \
+  --scope REGIONAL \
+  --web-acl-id WEB_ACL_ID \
+  --rule-name RateLimitPerIP
+
+# Create CloudWatch alarm for high block rate
+aws cloudwatch put-metric-alarm \
+  --alarm-name waf-high-block-rate \
+  --namespace AWS/WAFV2 \
+  --metric-name BlockedRequests \
+  --dimensions Name=WebACL,Value=api-gateway-waf Name=Rule,Value=ALL \
+  --statistic Sum --period 300 --threshold 1000 \
+  --comparison-operator GreaterThanThreshold \
+  --evaluation-periods 2 \
+  --alarm-actions arn:aws:sns:us-east-1:ACCOUNT:security-alerts</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Web ACL</td>
+<td>AWS WAF access control list that defines the collection of rules and their actions (allow, block, count) applied to associated resources</td>
+</tr>
+<tr>
+<td>Managed Rule Group</td>
+<td>Pre-configured set of WAF rules maintained by AWS or third-party vendors for common attack patterns like OWASP Top 10</td>
+</tr>
+<tr>
+<td>Rate-Based Rule</td>
+<td>WAF rule that tracks request rates per IP address and blocks traffic exceeding a defined threshold within a 5-minute window</td>
+</tr>
+<tr>
+<td>Bot Control</td>
+<td>AWS WAF managed rule group that identifies and manages automated traffic including scrapers, crawlers, and attack bots</td>
+</tr>
+<tr>
+<td>IP Reputation List</td>
+<td>AWS-maintained list of IP addresses associated with malicious activity including botnets, scanners, and known attackers</td>
+</tr>
+<tr>
+<td>Custom Response</td>
+<td>WAF capability to return specific HTTP status codes and custom response bodies when blocking requests</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>AWS WAF</strong>: Web application firewall service for protecting API Gateway, ALB, CloudFront, and AppSync endpoints</li>
+<li><strong>AWS Managed Rules</strong>: Pre-built rule groups for common attack patterns maintained by AWS security team</li>
+<li><strong>AWS Firewall Manager</strong>: Central management of WAF policies across multiple accounts in AWS Organizations</li>
+<li><strong>Kinesis Firehose</strong>: Streaming delivery service for WAF logs to S3, Elasticsearch, or third-party analytics</li>
+<li><strong>CloudWatch</strong>: Monitoring service for WAF metrics including allowed, blocked, and counted requests</li>
+</ul>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<h3 id="s-scenario-protecting-a-public-api-from-credential-stuffing-and-bot-attacks">Scenario: Protecting a Public API from Credential Stuffing and Bot Attacks</h3>
+<p><strong>Context</strong>: A public REST API experiences thousands of authentication attempts per hour from automated bots attempting credential stuffing against the <code>/api/auth/login</code> endpoint.</p>
+<p><strong>Approach</strong>:</p>
+<ol>
+<li>Create a Web ACL with AWS Managed Rules Common Rule Set for baseline protection</li>
+<li>Add a rate-based rule limiting the login endpoint to 100 requests per IP per 5 minutes</li>
+<li>Enable Bot Control managed rules to detect and block automated traffic</li>
+<li>Add IP Reputation List to block known malicious IPs proactively</li>
+<li>Create a custom rule blocking requests without proper User-Agent headers</li>
+<li>Enable WAF logging and create CloudWatch alarms for high block rates</li>
+<li>Review sampled blocked requests weekly to tune rules and reduce false positives</li>
+</ol>
+<p><strong>Pitfalls</strong>: Rate limiting by IP can block legitimate users behind shared NAT gateways or corporate proxies. Consider using API key or authenticated session-based rate limiting for more granular control. Bot Control rules in COMMON inspection level may block legitimate API clients; start in Count mode and review before switching to Block.</p>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>AWS WAF API Gateway Security Report
+======================================
+Web ACL: api-gateway-waf
+Associated Resource: API Gateway - production-api (prod stage)
+Report Period: 2026-02-16 to 2026-02-23
+
+TRAFFIC SUMMARY:
+  Total requests:              2,450,000
+  Allowed requests:            2,380,000 (97.1%)
+  Blocked requests:               70,000 (2.9%)
+
+BLOCKS BY RULE:
+  RateLimitPerIP:              28,000 (40%)
+  AWSManagedRulesCommonRuleSet: 18,000 (25.7%)
+  BotControl:                  12,000 (17.1%)
+  SQLiRuleSet:                  5,000 (7.1%)
+  IPReputationList:             4,000 (5.7%)
+  RateLimitLogin:               2,000 (2.9%)
+  GeoRestriction:               1,000 (1.4%)
+
+TOP BLOCKED IPs:
+  185.x.x.x:     8,400 requests (rate limited)
+  45.x.x.x:      5,200 requests (bot detected)
+  198.x.x.x:     3,100 requests (SQLi attempts)
+
+ATTACK TYPES BLOCKED:
+  Credential stuffing (login endpoint):  2,000
+  SQL injection attempts:                5,000
+  Cross-site scripting:                  3,200
+  Known bad bot traffic:                12,000
+  Rate limit violations:               28,000
+
+WAF RULE HEALTH:
+  Rules in Block mode:    8 / 10
+  Rules in Count mode:    2 / 10 (under evaluation)
+  False positive rate:    &lt; 0.1%</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/cloud-security">Cloud security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>securing-api-gateway-with-aws-waf</code></li>
+<li>MITRE ATT&amp;CK: T1078.004, T1530, T1537, T1580, T0816</li>
+<li>NIST CSF: PR.IR-01, ID.AM-08, GV.SC-06, DE.CM-01</li>
+<li>Tools: <a href="/wiki/security-tools#t-aws-waf">AWS WAF</a>, <a href="/wiki/security-tools#t-aws-managed-rules">AWS Managed Rules</a>, <a href="/wiki/security-tools#t-aws-firewall-manager">AWS Firewall Manager</a>, <a href="/wiki/security-tools#t-kinesis-firehose">Kinesis Firehose</a>, <a href="/wiki/security-tools#t-cloudwatch">CloudWatch</a></li>
+<li><a href="/skills/securing-api-gateway-with-aws-waf/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/implementing-api-gateway-security-controls">Implementing API Gateway Security Controls</a></li><li><a href="/wiki/guides/implementing-ddos-mitigation-with-cloudflare">Implementing DDoS Mitigation with Cloudflare</a></li><li><a href="/wiki/guides/implementing-api-abuse-detection-with-rate-limiting">Implementing API Abuse Detection with Rate Limiting</a></li><li><a href="/wiki/guides/implementing-web-application-logging-with-modsecurity">Implementing Web Application Logging with ModSecurity</a></li><li><a href="/wiki/guides/implementing-api-schema-validation-security">Implementing API Schema Validation Security</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

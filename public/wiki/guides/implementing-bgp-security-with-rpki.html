@@ -1,0 +1,359 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Implementing BGP Security with RPKI | risks.dev</title>
+<meta name="description" content="Implement RPKI-based BGP route origin validation by creating Route Origin Authorizations (ROAs) at RIRs (ARIN, RIPE, APNIC, AFRINIC, LACNIC), deploying...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/implementing-bgp-security-with-rpki">
+<meta property="og:title" content="Implementing BGP Security with RPKI | risks.dev">
+<meta property="og:description" content="Implement RPKI-based BGP route origin validation by creating Route Origin Authorizations (ROAs) at RIRs (ARIN, RIPE, APNIC, AFRINIC, LACNIC), deploying...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/implementing-bgp-security-with-rpki">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/network-security">Network security</a></nav>
+<h1>Implementing BGP Security with RPKI</h1>
+<p class="lead">Implement RPKI-based BGP route origin validation by creating Route Origin Authorizations (ROAs) at RIRs (ARIN, RIPE, APNIC, AFRINIC, LACNIC), deploying validator software (Routinator, FORT, OctoRPKI), and configuring RPKI-to-Router protocol and ROV accept/reject policies on Cisco IOS-XE and Juniper Junos routers. Use when hardening BGP against route hijacking or leaks, or when configuring ROV filtering policy on production routers.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-core-concepts">Core Concepts</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-best-practices">Best Practices</a></li><li><a href="#s-references">References</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 19, 2026: removed a Routinator command that no longer exists; installs now use fixed versions and check downloads before running them; replaced a reference link that no longer works.</p>
+</blockquote>
+<h2 id="s-overview">Overview</h2>
+<p>Resource Public Key Infrastructure (RPKI) provides cryptographic validation of BGP route origins to prevent route hijacking and accidental route leaks. RPKI enables network operators to create Route Origin Authorizations (ROAs) that declare which Autonomous Systems (ASes) are authorized to originate specific IP prefixes. BGP routers validate received route announcements against RPKI data through Route Origin Validation (ROV), rejecting routes with invalid origins. This skill covers creating ROAs through Regional Internet Registries (RIRs), deploying RPKI validator software, configuring ROV on Cisco IOS-XE and Juniper Junos routers, and implementing BGP filtering policies based on RPKI validation state.</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When deploying or configuring implementing bgp security with rpki capabilities in your environment</li>
+<li>When establishing security controls aligned to compliance requirements</li>
+<li>When building or improving security architecture for this domain</li>
+<li>When conducting security assessments that require this implementation</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>IP address space allocated from an RIR (ARIN, RIPE, APNIC, AFRINIC, LACNIC)</li>
+<li>RIR member portal access for ROA creation</li>
+<li>BGP routers (Cisco IOS-XE 16.x+, Juniper Junos 12.2+, or similar)</li>
+<li>Linux server for RPKI validator/cache (Routinator, FORT, or OctoRPKI)</li>
+<li>Understanding of BGP routing and AS path concepts</li>
+</ul>
+<h2 id="s-core-concepts">Core Concepts</h2>
+<h3 id="s-rpki-architecture">RPKI Architecture</h3>
+<pre tabindex="0"><code>┌──────────────────────────────────────────────┐
+│           Regional Internet Registries        │
+│    (ARIN, RIPE, APNIC, AFRINIC, LACNIC)      │
+│                                               │
+│  ┌─────────────────────────────────────────┐  │
+│  │  Trust Anchor (Root CA Certificate)      │  │
+│  │  ├── CA Certificate (ISP/Organization)   │  │
+│  │  │   ├── ROA: AS64512 → 198.51.100.0/24 │  │
+│  │  │   └── ROA: AS64512 → 2001:db8::/32   │  │
+│  │  └── CA Certificate (Another Org)        │  │
+│  │      └── ROA: AS64513 → 203.0.113.0/24  │  │
+│  └─────────────────────────────────────────┘  │
+└──────────────────────────────────────────────┘
+                     │ rsync/RRDP
+                     ▼
+         ┌──────────────────────┐
+         │  RPKI Validator/Cache │  (Routinator, FORT, OctoRPKI)
+         │  Validates ROAs       │
+         │  Serves VRPs to RTR   │
+         └──────────────────────┘
+                     │ RTR Protocol (TCP 8323)
+                     ▼
+         ┌──────────────────────┐
+         │  BGP Router           │
+         │  Performs ROV          │
+         │  Applies policy:      │
+         │   Valid → Accept      │
+         │   Invalid → Reject    │
+         │   NotFound → Accept   │
+         └──────────────────────┘</code></pre>
+<h3 id="s-rpki-validation-states">RPKI Validation States</h3>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>State</th>
+<th>Meaning</th>
+<th>Recommended Action</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>Valid</strong></td>
+<td>ROA exists, origin AS and prefix match</td>
+<td>Accept route (prefer)</td>
+</tr>
+<tr>
+<td><strong>Invalid</strong></td>
+<td>ROA exists, but origin AS or prefix length mismatch</td>
+<td>Reject route</td>
+</tr>
+<tr>
+<td><strong>NotFound</strong></td>
+<td>No ROA covers this prefix</td>
+<td>Accept (but lower preference)</td>
+</tr>
+</tbody></table></div>
+<h3 id="s-route-origin-authorization-roa">Route Origin Authorization (ROA)</h3>
+<p>A ROA is a signed object that states:</p>
+<ul>
+<li><strong>Prefix</strong>: The IP address range (e.g., 198.51.100.0/24)</li>
+<li><strong>Origin AS</strong>: The AS authorized to originate this prefix (e.g., AS64512)</li>
+<li><strong>Max Length</strong>: Maximum prefix length that can be announced (e.g., /24)</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-create-roas-at-your-rir">Step 1: Create ROAs at Your RIR</h3>
+<p><strong>ARIN (North America):</strong></p>
+<ol>
+<li>Log into ARIN Online portal</li>
+<li>Navigate to Routing Security &gt; Route Origin Authorizations</li>
+<li>Create ROA:<ul>
+<li>Prefix: 198.51.100.0/24</li>
+<li>Origin AS: AS64512</li>
+<li>Max Length: /24 (set equal to prefix length to prevent sub-prefix hijacking)</li>
+</ul>
+</li>
+<li>Sign and submit</li>
+</ol>
+<p><strong>RIPE NCC (Europe):</strong></p>
+<ol>
+<li>Log into RIPE NCC LIR Portal</li>
+<li>Navigate to Certification (RPKI) &gt; ROAs</li>
+<li>Create ROA with prefix, origin AS, and max prefix length</li>
+</ol>
+<h3 id="s-step-2-deploy-rpki-validator-routinator">Step 2: Deploy RPKI Validator (Routinator)</h3>
+<pre tabindex="0"><code># Install Routinator from NLnet Labs' signed package repository. Set the repository up first:
+# https://routinator.docs.nlnetlabs.nl/en/stable/installation.html
+sudo apt install -y routinator
+
+# Or install via Cargo (Rust)
+# Download a fixed release of the Rust installer, and only run it if the SHA-256 matches
+curl -fsSLO https://static.rust-lang.org/rustup/archive/1.29.4/x86_64-unknown-linux-gnu/rustup-init
+echo &quot;dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13  rustup-init&quot; | sha256sum -c - &amp;&amp; \
+  chmod +x rustup-init &amp;&amp; ./rustup-init
+. &quot;$HOME/.cargo/env&quot;
+cargo install --locked routinator@0.16.2
+
+# There's no setup step: the &quot;init&quot; command was removed, and the trust anchors are built in
+
+# Start Routinator in RTR server mode
+routinator server \
+  --rtr 0.0.0.0:8323 \
+  --http 0.0.0.0:8080 \
+  --refresh 600 \
+  --retry 60 \
+  --expire 7200
+
+# Run as systemd service
+cat &gt; /etc/systemd/system/routinator.service &lt;&lt; 'SYSTEMD'
+[Unit]
+Description=Routinator RPKI Validator
+After=network.target
+
+[Service]
+Type=simple
+User=routinator
+ExecStart=/usr/bin/routinator server --rtr 0.0.0.0:8323 --http 0.0.0.0:8080
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
+SYSTEMD
+
+sudo systemctl enable routinator
+sudo systemctl start routinator
+
+# Verify Routinator is serving data
+curl http://localhost:8080/api/v1/status
+curl http://localhost:8080/api/v1/validity/AS64512/198.51.100.0/24
+
+# View Validated ROA Payloads (VRPs)
+routinator vrps --format json | head -50</code></pre>
+<h3 id="s-step-3-configure-rov-on-cisco-ios-xe">Step 3: Configure ROV on Cisco IOS-XE</h3>
+<pre tabindex="0"><code>! Configure RPKI cache server connection
+router bgp 64512
+ bgp rpki server tcp 10.0.5.50 port 8323 refresh 600
+
+! Verify RPKI session
+show bgp rpki server
+show bgp rpki table
+
+! Create route-map for RPKI-based filtering
+route-map RPKI-FILTER permit 10
+ match rpki valid
+ set local-preference 200
+
+route-map RPKI-FILTER permit 20
+ match rpki not-found
+ set local-preference 100
+
+route-map RPKI-FILTER deny 30
+ match rpki invalid
+
+! Apply to BGP neighbors
+router bgp 64512
+ address-family ipv4 unicast
+  neighbor 198.51.100.1 route-map RPKI-FILTER in
+  neighbor 203.0.113.1 route-map RPKI-FILTER in
+
+ address-family ipv6 unicast
+  neighbor 2001:db8::1 route-map RPKI-FILTER in
+
+! Verify ROV operation
+show bgp ipv4 unicast rpki validation
+show bgp ipv4 unicast 198.51.100.0/24
+show ip bgp rpki table
+show ip bgp neighbors 198.51.100.1 rpki state</code></pre>
+<h3 id="s-step-4-configure-rov-on-juniper-junos">Step 4: Configure ROV on Juniper Junos</h3>
+<pre tabindex="0"><code># Configure RPKI cache connection
+set routing-options validation group RPKI-VALIDATORS session 10.0.5.50 port 8323
+set routing-options validation group RPKI-VALIDATORS session 10.0.5.50 refresh-time 600
+set routing-options validation group RPKI-VALIDATORS session 10.0.5.50 hold-time 7200
+set routing-options validation group RPKI-VALIDATORS session 10.0.5.50 record-lifetime 7200
+
+# Create validation policy
+set policy-options policy-statement RPKI-POLICY term valid from validation-database valid
+set policy-options policy-statement RPKI-POLICY term valid then validation-state valid
+set policy-options policy-statement RPKI-POLICY term valid then local-preference 200
+set policy-options policy-statement RPKI-POLICY term valid then accept
+
+set policy-options policy-statement RPKI-POLICY term invalid from validation-database invalid
+set policy-options policy-statement RPKI-POLICY term invalid then validation-state invalid
+set policy-options policy-statement RPKI-POLICY term invalid then reject
+
+set policy-options policy-statement RPKI-POLICY term unknown from validation-database unknown
+set policy-options policy-statement RPKI-POLICY term unknown then validation-state unknown
+set policy-options policy-statement RPKI-POLICY term unknown then local-preference 100
+set policy-options policy-statement RPKI-POLICY term unknown then accept
+
+# Apply to BGP peers
+set protocols bgp group TRANSIT import RPKI-POLICY
+set protocols bgp group PEERS import RPKI-POLICY
+
+# Verify
+show validation session
+show validation database
+show validation statistics
+show route validation-state invalid</code></pre>
+<h3 id="s-step-5-monitor-rpki-deployment">Step 5: Monitor RPKI Deployment</h3>
+<pre tabindex="0"><code>#!/usr/bin/env python3
+&quot;&quot;&quot;Monitor RPKI ROV deployment health and coverage statistics.&quot;&quot;&quot;
+
+import json
+import sys
+import urllib.request
+
+
+class RPKIMonitor:
+    def __init__(self, routinator_url: str = &quot;http://localhost:8080&quot;):
+        self.routinator_url = routinator_url
+
+    def get_status(self) -&gt; dict:
+        &quot;&quot;&quot;Get Routinator server status.&quot;&quot;&quot;
+        url = f&quot;{self.routinator_url}/api/v1/status&quot;
+        try:
+            with urllib.request.urlopen(url) as resp:
+                return json.loads(resp.read())
+        except Exception as e:
+            print(f&quot;Error connecting to Routinator: {e}&quot;)
+            return {}
+
+    def check_validity(self, asn: int, prefix: str) -&gt; dict:
+        &quot;&quot;&quot;Check RPKI validity of a prefix/origin pair.&quot;&quot;&quot;
+        url = f&quot;{self.routinator_url}/api/v1/validity/AS{asn}/{prefix}&quot;
+        try:
+            with urllib.request.urlopen(url) as resp:
+                return json.loads(resp.read())
+        except Exception as e:
+            return {&quot;error&quot;: str(e)}
+
+    def get_vrp_count(self) -&gt; int:
+        &quot;&quot;&quot;Get total number of Validated ROA Payloads.&quot;&quot;&quot;
+        status = self.get_status()
+        return status.get(&quot;vrpsCount&quot;, 0)
+
+    def report(self, prefixes_to_check: list):
+        &quot;&quot;&quot;Generate RPKI monitoring report.&quot;&quot;&quot;
+        status = self.get_status()
+
+        print(f&quot;\n{'='*60}&quot;)
+        print(&quot;RPKI MONITORING REPORT&quot;)
+        print(f&quot;{'='*60}&quot;)
+        print(f&quot;\nRoutinator Status:&quot;)
+        print(f&quot;  Version: {status.get('version', 'Unknown')}&quot;)
+        print(f&quot;  VRPs Total: {status.get('vrpsCount', 'N/A')}&quot;)
+        print(f&quot;  Last Update: {status.get('lastUpdateDone', 'N/A')}&quot;)
+
+        if prefixes_to_check:
+            print(f&quot;\nPrefix Validity Checks:&quot;)
+            for asn, prefix in prefixes_to_check:
+                result = self.check_validity(asn, prefix)
+                validity = result.get(&quot;validated_route&quot;, {}).get(
+                    &quot;validity&quot;, {}).get(&quot;state&quot;, &quot;error&quot;)
+                print(f&quot;  AS{asn} -&gt; {prefix}: {validity.upper()}&quot;)
+
+
+if __name__ == &quot;__main__&quot;:
+    monitor = RPKIMonitor()
+
+    # Check own prefixes
+    own_prefixes = [
+        (64512, &quot;198.51.100.0/24&quot;),
+    ]
+
+    monitor.report(own_prefixes)</code></pre>
+<h2 id="s-best-practices">Best Practices</h2>
+<ul>
+<li><strong>Create ROAs for All Prefixes</strong> - Sign ROAs for every prefix your organization announces</li>
+<li><strong>Max Length = Prefix Length</strong> - Set max-length equal to announced prefix length to prevent sub-prefix hijacking</li>
+<li><strong>Dual Validator</strong> - Run two independent RPKI validators for redundancy</li>
+<li><strong>Soft Policy First</strong> - Start with logging RPKI-invalid routes before dropping them</li>
+<li><strong>Monitor ROA Expiry</strong> - Set alerts for ROA certificates approaching expiration</li>
+<li><strong>Coordinate with Upstreams</strong> - Notify transit providers about your RPKI deployment</li>
+<li><strong>Test with Looking Glass</strong> - Verify your ROAs are visible using public RPKI validators</li>
+</ul>
+<h2 id="s-references">References</h2>
+<ul>
+<li><a href="https://rpki.readthedocs.io/en/latest/" rel="nofollow noopener">RPKI Documentation</a></li>
+<li><a href="https://blog.cloudflare.com/rpki/" rel="nofollow noopener">Cloudflare RPKI Blog</a></li>
+<li><a href="https://routinator.docs.nlnetlabs.nl/" rel="nofollow noopener">NLnet Labs Routinator</a></li>
+<li><a href="https://rpki.ripe.net/" rel="nofollow noopener">RIPE NCC RPKI Dashboard</a></li>
+<li><a href="https://www.rfc-editor.org/rfc/rfc6480" rel="nofollow noopener">RFC 6480 - RPKI Architecture</a></li>
+<li><a href="https://www.rfc-editor.org/rfc/rfc6811" rel="nofollow noopener">RFC 6811 - BGP Origin AS Validation</a></li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/network-security">Network security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>implementing-bgp-security-with-rpki</code></li>
+<li>MITRE ATT&amp;CK: T1046, T1040, T1557, T1071</li>
+<li>NIST CSF: PR.IR-01, DE.CM-01, ID.AM-03, PR.DS-02</li>
+<li><a href="/skills/implementing-bgp-security-with-rpki/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/exploiting-bgp-hijacking-vulnerabilities">Exploiting BGP Hijacking Vulnerabilities</a> <span class="badge">Authorized testing</span></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

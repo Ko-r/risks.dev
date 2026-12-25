@@ -1,0 +1,236 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Implementing RBAC Hardening for Kubernetes | risks.dev</title>
+<meta name="description" content="Hardens Kubernetes RBAC by designing least-privilege Roles and ClusterRoles, auditing RoleBindings, eliminating cluster-admin sprawl, separating...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/implementing-rbac-hardening-for-kubernetes">
+<meta property="og:title" content="Implementing RBAC Hardening for Kubernetes | risks.dev">
+<meta property="og:description" content="Hardens Kubernetes RBAC by designing least-privilege Roles and ClusterRoles, auditing RoleBindings, eliminating cluster-admin sprawl, separating...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/implementing-rbac-hardening-for-kubernetes">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/container-security">Container security</a></nav>
+<h1>Implementing RBAC Hardening for Kubernetes</h1>
+<p class="lead">Hardens Kubernetes RBAC by designing least-privilege Roles and ClusterRoles, auditing RoleBindings, eliminating cluster-admin sprawl, separating service accounts, and integrating an external OIDC identity provider. Use when tightening cluster access control, removing excessive ClusterRoleBindings, or hardening service-account permissions against escalation and lateral movement. Keywords: RBAC, Role, ClusterRole, RoleBinding, least privilege, service account, OIDC, cluster-admin. Do not use for discovering existing escalation paths - use auditing-kubernetes-rbac-privilege-escalation.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-core-hardening-principles">Core Hardening Principles</a></li><li><a href="#s-rbac-audit-process">RBAC Audit Process</a></li><li><a href="#s-tooling">Tooling</a></li><li><a href="#s-references">References</a></li></ul></details>
+<h2 id="s-overview">Overview</h2>
+<p>Kubernetes RBAC regulates access to cluster resources based on roles assigned to users, groups, and service accounts. Default configurations often grant excessive permissions, and without active hardening, RBAC becomes a primary attack vector for privilege escalation, lateral movement, and data exfiltration. Hardening requires implementing least-privilege principles, eliminating unnecessary ClusterRole bindings, separating service accounts, integrating external identity providers, and continuous auditing.</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When deploying or configuring implementing rbac hardening for kubernetes capabilities in your environment</li>
+<li>When establishing security controls aligned to compliance requirements</li>
+<li>When building or improving security architecture for this domain</li>
+<li>When conducting security assessments that require this implementation</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Kubernetes cluster v1.24+ with RBAC enabled (default since v1.6)</li>
+<li>kubectl access with cluster-admin for initial audit</li>
+<li>External identity provider (OIDC) for user authentication</li>
+<li>Audit logging enabled on the API server</li>
+</ul>
+<h2 id="s-core-hardening-principles">Core Hardening Principles</h2>
+<h3 id="s-1-eliminate-cluster-admin-sprawl">1. Eliminate cluster-admin Sprawl</h3>
+<p>Audit and remove unnecessary cluster-admin bindings:</p>
+<pre tabindex="0"><code># List all cluster-admin bindings
+kubectl get clusterrolebindings -o json | jq -r '
+  .items[] |
+  select(.roleRef.name == &quot;cluster-admin&quot;) |
+  &quot;\(.metadata.name) -&gt; \(.subjects[]? | &quot;\(.kind)/\(.name) (\(.namespace // &quot;cluster&quot;))&quot;)&quot;
+'</code></pre>
+<h3 id="s-2-namespace-scoped-roles-over-clusterroles">2. Namespace-Scoped Roles Over ClusterRoles</h3>
+<p>Use Role and RoleBinding instead of ClusterRole and ClusterRoleBinding:</p>
+<pre tabindex="0"><code># Good: Namespace-scoped role
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  namespace: application
+  name: app-developer
+rules:
+  - apiGroups: [&quot;apps&quot;]
+    resources: [&quot;deployments&quot;]
+    verbs: [&quot;get&quot;, &quot;list&quot;, &quot;watch&quot;, &quot;create&quot;, &quot;update&quot;, &quot;patch&quot;]
+  - apiGroups: [&quot;&quot;]
+    resources: [&quot;pods&quot;, &quot;pods/log&quot;]
+    verbs: [&quot;get&quot;, &quot;list&quot;, &quot;watch&quot;]
+  - apiGroups: [&quot;&quot;]
+    resources: [&quot;configmaps&quot;]
+    verbs: [&quot;get&quot;, &quot;list&quot;]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  namespace: application
+  name: app-developer-binding
+subjects:
+  - kind: Group
+    name: dev-team
+    apiGroup: rbac.authorization.k8s.io
+roleRef:
+  kind: Role
+  name: app-developer
+  apiGroup: rbac.authorization.k8s.io</code></pre>
+<h3 id="s-3-dedicated-service-accounts-per-workload">3. Dedicated Service Accounts Per Workload</h3>
+<pre tabindex="0"><code>apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: payment-processor
+  namespace: payments
+automountServiceAccountToken: false  # Disable auto-mount
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: payment-processor
+  namespace: payments
+spec:
+  template:
+    spec:
+      serviceAccountName: payment-processor
+      automountServiceAccountToken: true  # Only mount when explicitly needed
+      containers:
+        - name: processor
+          image: payments/processor:v2.1@sha256:abc...</code></pre>
+<h3 id="s-4-restrict-dangerous-permissions">4. Restrict Dangerous Permissions</h3>
+<p>Block permissions that enable privilege escalation:</p>
+<pre tabindex="0"><code># Dangerous verbs/resources to restrict:
+# - secrets: get, list, watch (exposes all secrets in namespace)
+# - pods/exec: create (enables command execution in pods)
+# - pods: create with privileged securityContext
+# - serviceaccounts/token: create (generates new tokens)
+# - clusterroles/clusterrolebindings: create, update (self-escalation)
+# - nodes/proxy: create (bypasses API server authorization)
+
+# Safe read-only role example
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: security-viewer
+rules:
+  - apiGroups: [&quot;&quot;]
+    resources: [&quot;pods&quot;, &quot;services&quot;, &quot;namespaces&quot;, &quot;nodes&quot;]
+    verbs: [&quot;get&quot;, &quot;list&quot;, &quot;watch&quot;]
+  - apiGroups: [&quot;apps&quot;]
+    resources: [&quot;deployments&quot;, &quot;daemonsets&quot;, &quot;statefulsets&quot;]
+    verbs: [&quot;get&quot;, &quot;list&quot;, &quot;watch&quot;]
+  - apiGroups: [&quot;networking.k8s.io&quot;]
+    resources: [&quot;networkpolicies&quot;]
+    verbs: [&quot;get&quot;, &quot;list&quot;, &quot;watch&quot;]</code></pre>
+<h3 id="s-5-oidc-integration-for-user-authentication">5. OIDC Integration for User Authentication</h3>
+<pre tabindex="0"><code># API server flags for OIDC integration
+apiVersion: v1
+kind: Pod
+metadata:
+  name: kube-apiserver
+spec:
+  containers:
+    - name: kube-apiserver
+      command:
+        - kube-apiserver
+        - --oidc-issuer-url=https://idp.company.com
+        - --oidc-client-id=kubernetes
+        - --oidc-username-claim=email
+        - --oidc-groups-claim=groups
+        - --oidc-ca-file=/etc/kubernetes/pki/oidc-ca.crt</code></pre>
+<h2 id="s-rbac-audit-process">RBAC Audit Process</h2>
+<h3 id="s-step-1-enumerate-all-bindings">Step 1: Enumerate All Bindings</h3>
+<pre tabindex="0"><code># All ClusterRoleBindings with subjects
+kubectl get clusterrolebindings -o json | jq -r '
+  .items[] | select(.subjects != null) |
+  .subjects[] as $s |
+  &quot;\(.metadata.name) | \(.roleRef.name) | \($s.kind)/\($s.name)&quot;
+' | sort | column -t -s '|'
+
+# All RoleBindings across namespaces
+kubectl get rolebindings --all-namespaces -o json | jq -r '
+  .items[] | select(.subjects != null) |
+  .subjects[] as $s |
+  &quot;\(.metadata.namespace) | \(.metadata.name) | \(.roleRef.name) | \($s.kind)/\($s.name)&quot;
+' | sort | column -t -s '|'</code></pre>
+<h3 id="s-step-2-identify-overprivileged-service-accounts">Step 2: Identify Overprivileged Service Accounts</h3>
+<pre tabindex="0"><code># Find service accounts with cluster-admin or admin roles
+kubectl get clusterrolebindings -o json | jq -r '
+  .items[] |
+  select(.roleRef.name == &quot;cluster-admin&quot; or .roleRef.name == &quot;admin&quot;) |
+  select(.subjects[]?.kind == &quot;ServiceAccount&quot;) |
+  &quot;\(.subjects[] | select(.kind == &quot;ServiceAccount&quot;) | &quot;\(.namespace)/\(.name)&quot;)&quot;
+'</code></pre>
+<h3 id="s-step-3-check-default-service-account-usage">Step 3: Check Default Service Account Usage</h3>
+<pre tabindex="0"><code># Find pods using the default service account
+kubectl get pods --all-namespaces -o json | jq -r '
+  .items[] |
+  select(.spec.serviceAccountName == &quot;default&quot; or .spec.serviceAccountName == null) |
+  &quot;\(.metadata.namespace)/\(.metadata.name)&quot;
+'</code></pre>
+<h3 id="s-step-4-verify-token-auto-mount">Step 4: Verify Token Auto-Mount</h3>
+<pre tabindex="0"><code># Find pods with auto-mounted service account tokens
+kubectl get pods --all-namespaces -o json | jq -r '
+  .items[] |
+  select(.spec.automountServiceAccountToken != false) |
+  &quot;\(.metadata.namespace)/\(.metadata.name) sa=\(.spec.serviceAccountName // &quot;default&quot;)&quot;
+'</code></pre>
+<h2 id="s-tooling">Tooling</h2>
+<h3 id="s-rbac-lookup">rbac-lookup</h3>
+<pre tabindex="0"><code># Install rbac-lookup
+kubectl krew install rbac-lookup
+
+# View RBAC for a specific user
+kubectl rbac-lookup developer@company.com
+
+# View all RBAC bindings wide format
+kubectl rbac-lookup --kind user -o wide</code></pre>
+<h3 id="s-rakkess-review-access">rakkess (Review Access)</h3>
+<pre tabindex="0"><code># Install rakkess
+kubectl krew install access-matrix
+
+# Show access matrix for current user
+kubectl access-matrix
+
+# Show access for a specific service account
+kubectl access-matrix --sa payments:payment-processor</code></pre>
+<h2 id="s-references">References</h2>
+<ul>
+<li><a href="https://kubernetes.io/docs/reference/access-authn-authz/rbac/" rel="nofollow noopener">Kubernetes RBAC Documentation</a></li>
+<li><a href="https://www.cisecurity.org/benchmark/kubernetes" rel="nofollow noopener">CIS Kubernetes Benchmark - RBAC Controls</a></li>
+<li><a href="https://sealos.io/blog/a-practical-guide-to-kubernetes-security-hardening-your-cluster-in-2025/" rel="nofollow noopener">Kubernetes Security Hardening Guide 2025</a></li>
+<li><a href="https://cheatsheetseries.owasp.org/cheatsheets/Kubernetes_Security_Cheat_Sheet.html" rel="nofollow noopener">OWASP Kubernetes Security Cheat Sheet</a></li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/container-security">Container security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>implementing-rbac-hardening-for-kubernetes</code></li>
+<li>MITRE ATT&amp;CK: T1610, T1611, T1609, T1525</li>
+<li>NIST CSF: PR.PS-01, PR.IR-01, ID.AM-08, DE.CM-01</li>
+<li><a href="/skills/implementing-rbac-hardening-for-kubernetes/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/implementing-container-image-minimal-base-with-distroless">Implementing Container Image Minimal Base with Distroless</a></li><li><a href="/wiki/guides/auditing-kubernetes-rbac-privilege-escalation">Auditing Kubernetes RBAC Privilege Escalation</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/auditing-cloud-with-cis-benchmarks">Auditing Cloud with CIS Benchmarks</a></li><li><a href="/wiki/guides/building-role-mining-for-rbac-optimization">Building Role Mining for RBAC Optimization</a></li><li><a href="/wiki/guides/configuring-oauth2-authorization-flow">Configuring OAuth 2.0 Authorization Flow</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

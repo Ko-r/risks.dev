@@ -1,0 +1,279 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Performing Kubernetes etcd Security Assessment | risks.dev</title>
+<meta name="description" content="Assesses the security posture of the etcd cluster backing Kubernetes: encryption at rest, TLS peer and client transport, access control, backup...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/performing-kubernetes-etcd-security-assessment">
+<meta property="og:title" content="Performing Kubernetes etcd Security Assessment | risks.dev">
+<meta property="og:description" content="Assesses the security posture of the etcd cluster backing Kubernetes: encryption at rest, TLS peer and client transport, access control, backup...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/performing-kubernetes-etcd-security-assessment">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/container-security">Container security</a></nav>
+<h1>Performing Kubernetes etcd Security Assessment</h1>
+<p class="lead">Assesses the security posture of the etcd cluster backing Kubernetes: encryption at rest, TLS peer and client transport, access control, backup encryption, and network isolation. Use when auditing or hardening a control plane, reviewing whether Secrets are encrypted at rest, or protecting etcd backups, since etcd stores Secrets, RBAC policy, and ConfigMaps in plaintext by default. Keywords: etcd, EncryptionConfiguration, encryption at rest, peer TLS, snapshot, backup, control plane. Do not use for broad cluster-wide CIS checks - use performing-kubernetes-cis-benchmark-with-kube-bench.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-assessment-areas">Assessment Areas</a></li><li><a href="#s-cis-benchmark-checks">CIS Benchmark Checks</a></li><li><a href="#s-key-rotation-procedure">Key Rotation Procedure</a></li><li><a href="#s-references">References</a></li></ul></details>
+<h2 id="s-overview">Overview</h2>
+<p>etcd is the distributed key-value store that serves as Kubernetes&#39; backing store for all cluster data, including Secrets, RBAC policies, ConfigMaps, and workload configurations. Without proper hardening, etcd exposes all cluster secrets in plaintext, making it the highest-value target for attackers who gain control plane access. A comprehensive security assessment covers encryption at rest, TLS for transport, access control, backup security, and network isolation.</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When conducting security assessments that involve performing kubernetes etcd security assessment</li>
+<li>When following incident response procedures for related security events</li>
+<li>When performing scheduled security testing or auditing activities</li>
+<li>When validating security controls through hands-on testing</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Access to Kubernetes control plane nodes</li>
+<li>SSH access to etcd cluster nodes (or etcdctl configured)</li>
+<li>CIS Kubernetes Benchmark reference document</li>
+<li>Understanding of TLS certificate management and EncryptionConfiguration</li>
+</ul>
+<h2 id="s-assessment-areas">Assessment Areas</h2>
+<h3 id="s-1-encryption-at-rest">1. Encryption at Rest</h3>
+<p>Verify that Kubernetes encrypts Secret data stored in etcd:</p>
+<pre tabindex="0"><code># Check if EncryptionConfiguration is configured on API server
+ps aux | grep kube-apiserver | grep encryption-provider-config
+
+# View the encryption configuration
+cat /etc/kubernetes/enc/encryption-config.yaml</code></pre>
+<p>Expected secure configuration:</p>
+<pre tabindex="0"><code>apiVersion: apiserver.config.k8s.io/v1
+kind: EncryptionConfiguration
+resources:
+  - resources:
+      - secrets
+      - configmaps
+    providers:
+      - aescbc:
+          keys:
+            - name: key1
+              secret: &lt;base64-encoded-32-byte-key&gt;
+      - identity: {}  # Fallback for reading unencrypted data</code></pre>
+<p>Verify secrets are actually encrypted in etcd:</p>
+<pre tabindex="0"><code># Read a secret directly from etcd
+ETCDCTL_API=3 etcdctl \
+  --endpoints=https://127.0.0.1:2379 \
+  --cacert=/etc/kubernetes/pki/etcd/ca.crt \
+  --cert=/etc/kubernetes/pki/etcd/server.crt \
+  --key=/etc/kubernetes/pki/etcd/server.key \
+  get /registry/secrets/default/my-secret | hexdump -C | head -20
+
+# If encrypted, output starts with &quot;k8s:enc:aescbc:v1:key1&quot;
+# If NOT encrypted, you'll see plaintext key-value pairs</code></pre>
+<h3 id="s-2-tls-transport-security">2. TLS Transport Security</h3>
+<pre tabindex="0"><code># Verify etcd uses TLS for client connections
+ETCDCTL_API=3 etcdctl endpoint health \
+  --endpoints=https://127.0.0.1:2379 \
+  --cacert=/etc/kubernetes/pki/etcd/ca.crt \
+  --cert=/etc/kubernetes/pki/etcd/server.crt \
+  --key=/etc/kubernetes/pki/etcd/server.key
+
+# Check peer TLS configuration
+ps aux | grep etcd | tr ' ' '\n' | grep -E &quot;peer-cert|peer-key|peer-trusted-ca&quot;
+
+# Verify certificate expiration
+openssl x509 -in /etc/kubernetes/pki/etcd/server.crt -noout -enddate
+openssl x509 -in /etc/kubernetes/pki/etcd/peer.crt -noout -enddate</code></pre>
+<p>Expected flags:</p>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Flag</th>
+<th>Required Value</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>--cert-file</code></td>
+<td>Path to server cert</td>
+<td>Client-to-server TLS</td>
+</tr>
+<tr>
+<td><code>--key-file</code></td>
+<td>Path to server key</td>
+<td>Client-to-server TLS</td>
+</tr>
+<tr>
+<td><code>--trusted-ca-file</code></td>
+<td>Path to CA cert</td>
+<td>Client certificate validation</td>
+</tr>
+<tr>
+<td><code>--peer-cert-file</code></td>
+<td>Path to peer cert</td>
+<td>Peer-to-peer TLS</td>
+</tr>
+<tr>
+<td><code>--peer-key-file</code></td>
+<td>Path to peer key</td>
+<td>Peer-to-peer TLS</td>
+</tr>
+<tr>
+<td><code>--peer-trusted-ca-file</code></td>
+<td>Path to peer CA</td>
+<td>Peer certificate validation</td>
+</tr>
+<tr>
+<td><code>--client-cert-auth</code></td>
+<td>true</td>
+<td>Require client certificates</td>
+</tr>
+<tr>
+<td><code>--peer-client-cert-auth</code></td>
+<td>true</td>
+<td>Require peer certificates</td>
+</tr>
+</tbody></table></div>
+<h3 id="s-3-access-control">3. Access Control</h3>
+<pre tabindex="0"><code># Verify etcd is not exposed on all interfaces
+ps aux | grep etcd | tr ' ' '\n' | grep listen-client-urls
+# Should be: https://127.0.0.1:2379 (not 0.0.0.0)
+
+# Check who can access etcd certificates
+ls -la /etc/kubernetes/pki/etcd/
+# Should be readable only by root/etcd user
+
+# Verify API server is the only etcd client
+ss -tlnp | grep 2379
+# Only kube-apiserver should have connections</code></pre>
+<h3 id="s-4-backup-security">4. Backup Security</h3>
+<pre tabindex="0"><code># Create an encrypted etcd backup
+ETCDCTL_API=3 etcdctl snapshot save /backup/etcd-snapshot.db \
+  --endpoints=https://127.0.0.1:2379 \
+  --cacert=/etc/kubernetes/pki/etcd/ca.crt \
+  --cert=/etc/kubernetes/pki/etcd/server.crt \
+  --key=/etc/kubernetes/pki/etcd/server.key
+
+# Encrypt the backup file
+gpg --symmetric --cipher-algo AES256 /backup/etcd-snapshot.db
+
+# Verify backup integrity
+ETCDCTL_API=3 etcdctl snapshot status /backup/etcd-snapshot.db --write-out=table</code></pre>
+<h3 id="s-5-network-isolation">5. Network Isolation</h3>
+<pre tabindex="0"><code># Verify etcd ports are firewalled
+iptables -L -n | grep -E &quot;2379|2380&quot;
+
+# Check if etcd is accessible from worker nodes (should NOT be)
+# Run from a worker node:
+curl -k https://&lt;control-plane-ip&gt;:2379/health
+# Should be rejected/timeout</code></pre>
+<h2 id="s-cis-benchmark-checks">CIS Benchmark Checks</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>CIS Control</th>
+<th>Check</th>
+<th>Expected Result</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>2.1</td>
+<td>etcd cert-file set</td>
+<td>TLS certificate configured</td>
+</tr>
+<tr>
+<td>2.2</td>
+<td>etcd client-cert-auth</td>
+<td>Client certificate authentication enabled</td>
+</tr>
+<tr>
+<td>2.3</td>
+<td>etcd auto-tls disabled</td>
+<td>auto-tls=false</td>
+</tr>
+<tr>
+<td>2.4</td>
+<td>etcd peer cert-file set</td>
+<td>Peer TLS configured</td>
+</tr>
+<tr>
+<td>2.5</td>
+<td>etcd peer client-cert-auth</td>
+<td>Peer authentication enabled</td>
+</tr>
+<tr>
+<td>2.6</td>
+<td>etcd peer auto-tls disabled</td>
+<td>peer-auto-tls=false</td>
+</tr>
+<tr>
+<td>2.7</td>
+<td>etcd unique CA</td>
+<td>Separate CA for etcd (not shared with cluster)</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-key-rotation-procedure">Key Rotation Procedure</h2>
+<pre tabindex="0"><code># 1. Generate new encryption key
+NEW_KEY=$(head -c 32 /dev/urandom | base64)
+
+# 2. Update EncryptionConfiguration with new key first
+cat &gt; /etc/kubernetes/enc/encryption-config.yaml &lt;&lt;EOF
+apiVersion: apiserver.config.k8s.io/v1
+kind: EncryptionConfiguration
+resources:
+  - resources:
+      - secrets
+    providers:
+      - aescbc:
+          keys:
+            - name: key2
+              secret: ${NEW_KEY}
+            - name: key1
+              secret: &lt;old-key&gt;
+      - identity: {}
+EOF
+
+# 3. Restart API server to pick up new config
+# 4. Re-encrypt all secrets with new key
+kubectl get secrets --all-namespaces -o json | \
+  kubectl replace -f -
+
+# 5. Remove old key from EncryptionConfiguration
+# 6. Restart API server again</code></pre>
+<h2 id="s-references">References</h2>
+<ul>
+<li><a href="https://kubernetes.io/docs/tasks/administer-cluster/encrypt-data/" rel="nofollow noopener">Kubernetes etcd Encryption Documentation</a></li>
+<li><a href="https://www.cisecurity.org/benchmark/kubernetes" rel="nofollow noopener">CIS Kubernetes Benchmark - etcd Controls</a></li>
+<li><a href="https://k8s-security.geek-kb.com/docs/best_practices/cluster_setup_and_hardening/control_plane_security/etcd_security_mitigation/" rel="nofollow noopener">Securing etcd - K8s Security Guide</a></li>
+<li><a href="https://www.infosecinstitute.com/resources/cryptography/encryption-and-etcd-the-key-to-securing-kubernetes/" rel="nofollow noopener">Infosec: Encryption and etcd</a></li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/container-security">Container security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>performing-kubernetes-etcd-security-assessment</code></li>
+<li>MITRE ATT&amp;CK: T1610, T1611, T1609, T1525, T1573</li>
+<li>NIST CSF: PR.PS-01, PR.IR-01, ID.AM-08, DE.CM-01</li>
+<li><a href="/skills/performing-kubernetes-etcd-security-assessment/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/performing-scada-hmi-security-assessment">Performing SCADA HMI Security Assessment</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/testing-for-sensitive-data-exposure">Testing for Sensitive Data Exposure</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/configuring-tls-1-3-for-secure-communications">Configuring TLS 1.3 for Secure Communications</a></li><li><a href="/wiki/guides/migrating-to-post-quantum-cryptography">Migrating to Post-Quantum Cryptography</a></li><li><a href="/wiki/guides/performing-ssl-certificate-lifecycle-management">Performing SSL Certificate Lifecycle Management</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

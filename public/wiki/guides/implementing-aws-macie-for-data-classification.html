@@ -1,0 +1,292 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Implementing AWS Macie for Data Classification | risks.dev</title>
+<meta name="description" content="Enable and configure Amazon Macie via AWS CLI/Terraform to discover, classify, and protect sensitive data (PII, financial data, credentials) in S3...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/implementing-aws-macie-for-data-classification">
+<meta property="og:title" content="Implementing AWS Macie for Data Classification | risks.dev">
+<meta property="og:description" content="Enable and configure Amazon Macie via AWS CLI/Terraform to discover, classify, and protect sensitive data (PII, financial data, credentials) in S3...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/implementing-aws-macie-for-data-classification">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/cloud-security">Cloud security</a></nav>
+<h1>Implementing AWS Macie for Data Classification</h1>
+<p class="lead">Enable and configure Amazon Macie via AWS CLI/Terraform to discover, classify, and protect sensitive data (PII, financial data, credentials) in S3 using ML and pattern matching, including discovery jobs, custom data identifiers, allow lists, and EventBridge-based remediation. Use when setting up S3 data classification, cloud DLP, or auditing S3 for unprotected sensitive data.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-enable-macie">Enable Macie</a></li><li><a href="#s-configure-discovery-jobs">Configure Discovery Jobs</a></li><li><a href="#s-custom-data-identifiers">Custom Data Identifiers</a></li><li><a href="#s-allow-lists">Allow Lists</a></li><li><a href="#s-managed-data-identifiers">Managed Data Identifiers</a></li><li><a href="#s-findings-management">Findings Management</a></li><li><a href="#s-eventbridge-integration-for-automated-response">EventBridge Integration for Automated Response</a></li><li><a href="#s-multi-account-deployment">Multi-Account Deployment</a></li><li><a href="#s-monitoring-macie-operations">Monitoring Macie Operations</a></li><li><a href="#s-references">References</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 19, 2026: replaced cloud commands that don&#39;t exist with the current ones.</p>
+</blockquote>
+<h2 id="s-overview">Overview</h2>
+<p>Amazon Macie is a fully managed data security and privacy service that uses machine learning and pattern matching to discover and protect sensitive data in Amazon S3. Macie automatically evaluates your S3 bucket inventory on a daily basis and identifies objects containing PII, financial information, credentials, and other sensitive data types. It provides two discovery approaches: automated sensitive data discovery for broad visibility and targeted discovery jobs for deep analysis.</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When deploying or configuring implementing aws macie for data classification capabilities in your environment</li>
+<li>When establishing security controls aligned to compliance requirements</li>
+<li>When building or improving security architecture for this domain</li>
+<li>When conducting security assessments that require this implementation</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>AWS account with S3 buckets containing data to classify</li>
+<li>IAM permissions for Macie service configuration</li>
+<li>AWS Organizations setup (for multi-account deployment)</li>
+<li>S3 buckets in supported regions</li>
+</ul>
+<h2 id="s-enable-macie">Enable Macie</h2>
+<h3 id="s-via-aws-cli">Via AWS CLI</h3>
+<pre tabindex="0"><code># Enable Macie in the current account/region
+aws macie2 enable-macie
+
+# Verify Macie is enabled
+aws macie2 get-macie-session
+
+# Enable automated sensitive data discovery
+aws macie2 update-automated-discovery-configuration \
+  --status ENABLED</code></pre>
+<h3 id="s-via-terraform">Via Terraform</h3>
+<pre tabindex="0"><code>resource &quot;aws_macie2_account&quot; &quot;main&quot; {}
+
+resource &quot;aws_macie2_classification_export_configuration&quot; &quot;main&quot; {
+  depends_on = [aws_macie2_account.main]
+
+  s3_destination {
+    bucket_name = aws_s3_bucket.macie_results.id
+    key_prefix  = &quot;macie-findings/&quot;
+    kms_key_arn = aws_kms_key.macie.arn
+  }
+}</code></pre>
+<h2 id="s-configure-discovery-jobs">Configure Discovery Jobs</h2>
+<h3 id="s-create-a-classification-job-for-specific-buckets">Create a classification job for specific buckets</h3>
+<pre tabindex="0"><code>aws macie2 create-classification-job \
+  --job-type ONE_TIME \
+  --name &quot;pii-scan-production-buckets&quot; \
+  --s3-job-definition '{
+    &quot;bucketDefinitions&quot;: [{
+      &quot;accountId&quot;: &quot;123456789012&quot;,
+      &quot;buckets&quot;: [
+        &quot;production-data-bucket&quot;,
+        &quot;customer-records-bucket&quot;
+      ]
+    }]
+  }' \
+  --managed-data-identifier-selector ALL</code></pre>
+<h3 id="s-create-a-scheduled-recurring-job">Create a scheduled recurring job</h3>
+<pre tabindex="0"><code>aws macie2 create-classification-job \
+  --job-type SCHEDULED \
+  --name &quot;weekly-sensitive-data-scan&quot; \
+  --schedule-frequency '{
+    &quot;weeklySchedule&quot;: {
+      &quot;dayOfWeek&quot;: &quot;MONDAY&quot;
+    }
+  }' \
+  --s3-job-definition '{
+    &quot;bucketDefinitions&quot;: [{
+      &quot;accountId&quot;: &quot;123456789012&quot;,
+      &quot;buckets&quot;: [&quot;all-data-bucket&quot;]
+    }],
+    &quot;scoping&quot;: {
+      &quot;includes&quot;: {
+        &quot;and&quot;: [{
+          &quot;simpleScopeTerm&quot;: {
+            &quot;comparator&quot;: &quot;STARTS_WITH&quot;,
+            &quot;key&quot;: &quot;OBJECT_KEY&quot;,
+            &quot;values&quot;: [&quot;uploads/&quot;, &quot;documents/&quot;]
+          }
+        }]
+      }
+    }
+  }'</code></pre>
+<h2 id="s-custom-data-identifiers">Custom Data Identifiers</h2>
+<h3 id="s-create-a-custom-identifier-for-internal-ids">Create a custom identifier for internal IDs</h3>
+<pre tabindex="0"><code>aws macie2 create-custom-data-identifier \
+  --name &quot;internal-employee-id&quot; \
+  --description &quot;Matches internal employee ID format EMP-XXXXXX&quot; \
+  --regex &quot;EMP-[0-9]{6}&quot; \
+  --severity-levels '[
+    {&quot;occurrencesThreshold&quot;: 1, &quot;severity&quot;: &quot;LOW&quot;},
+    {&quot;occurrencesThreshold&quot;: 10, &quot;severity&quot;: &quot;MEDIUM&quot;},
+    {&quot;occurrencesThreshold&quot;: 50, &quot;severity&quot;: &quot;HIGH&quot;}
+  ]'</code></pre>
+<h3 id="s-create-identifier-for-project-codes">Create identifier for project codes</h3>
+<pre tabindex="0"><code>aws macie2 create-custom-data-identifier \
+  --name &quot;project-code-identifier&quot; \
+  --description &quot;Matches project codes in format PRJ-XXXX-XX&quot; \
+  --regex &quot;PRJ-[A-Z]{4}-[0-9]{2}&quot; \
+  --keywords '[&quot;project&quot;, &quot;code&quot;, &quot;initiative&quot;]' \
+  --maximum-match-distance 50</code></pre>
+<h2 id="s-allow-lists">Allow Lists</h2>
+<h3 id="s-create-an-allow-list-to-suppress-false-positives">Create an allow list to suppress false positives</h3>
+<pre tabindex="0"><code>aws macie2 create-allow-list \
+  --name &quot;test-data-exclusions&quot; \
+  --description &quot;Exclude known test data patterns&quot; \
+  --criteria '{
+    &quot;regex&quot;: &quot;TEST-[0-9]{4}-[0-9]{4}-[0-9]{4}-[0-9]{4}&quot;
+  }'</code></pre>
+<h2 id="s-managed-data-identifiers">Managed Data Identifiers</h2>
+<p>Macie provides 300+ managed data identifiers covering:</p>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Category</th>
+<th>Examples</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>PII</strong></td>
+<td>SSN, passport numbers, driver&#39;s license, date of birth, names, addresses</td>
+</tr>
+<tr>
+<td><strong>Financial</strong></td>
+<td>Credit card numbers, bank account numbers, SWIFT codes</td>
+</tr>
+<tr>
+<td><strong>Credentials</strong></td>
+<td>AWS secret keys, API keys, SSH private keys, OAuth tokens</td>
+</tr>
+<tr>
+<td><strong>Health</strong></td>
+<td>HIPAA identifiers, health insurance claim numbers</td>
+</tr>
+<tr>
+<td><strong>Legal</strong></td>
+<td>Tax identification numbers, national ID numbers</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-findings-management">Findings Management</h2>
+<h3 id="s-list-findings">List findings</h3>
+<pre tabindex="0"><code># Get sensitive data findings
+aws macie2 list-findings \
+  --finding-criteria '{
+    &quot;criterion&quot;: {
+      &quot;severity.description&quot;: {
+        &quot;eq&quot;: [&quot;High&quot;]
+      },
+      &quot;category&quot;: {
+        &quot;eq&quot;: [&quot;CLASSIFICATION&quot;]
+      }
+    }
+  }' \
+  --sort-criteria '{&quot;attributeName&quot;: &quot;updatedAt&quot;, &quot;orderBy&quot;: &quot;DESC&quot;}' \
+  --max-results 25</code></pre>
+<h3 id="s-get-finding-details">Get finding details</h3>
+<pre tabindex="0"><code>aws macie2 get-findings \
+  --finding-ids '[&quot;finding-id-1&quot;, &quot;finding-id-2&quot;]'</code></pre>
+<h3 id="s-export-findings-to-security-hub">Export findings to Security Hub</h3>
+<pre tabindex="0"><code># Macie automatically publishes findings to Security Hub
+# Verify integration:
+aws macie2 get-macie-session --query 'findingPublishingFrequency'</code></pre>
+<h2 id="s-eventbridge-integration-for-automated-response">EventBridge Integration for Automated Response</h2>
+<pre tabindex="0"><code>{
+  &quot;source&quot;: [&quot;aws.macie&quot;],
+  &quot;detail-type&quot;: [&quot;Macie Finding&quot;],
+  &quot;detail&quot;: {
+    &quot;severity&quot;: {
+      &quot;description&quot;: [&quot;High&quot;, &quot;Critical&quot;]
+    }
+  }
+}</code></pre>
+<h3 id="s-lambda-function-for-automated-remediation">Lambda function for automated remediation</h3>
+<pre tabindex="0"><code>import boto3
+import json
+
+s3 = boto3.client('s3')
+sns = boto3.client('sns')
+
+def lambda_handler(event, context):
+    finding = event['detail']
+    severity = finding['severity']['description']
+    bucket = finding['resourcesAffected']['s3Bucket']['name']
+    key = finding['resourcesAffected']['s3Object']['key']
+    sensitive_types = [d['type'] for d in finding.get('classificationDetails', {}).get('result', {}).get('sensitiveData', [])]
+
+    if severity in ['High', 'Critical']:
+        # Tag the object for review
+        s3.put_object_tagging(
+            Bucket=bucket,
+            Key=key,
+            Tagging={
+                'TagSet': [
+                    {'Key': 'macie-finding', 'Value': severity},
+                    {'Key': 'sensitive-data', 'Value': ','.join(sensitive_types)},
+                    {'Key': 'requires-review', 'Value': 'true'}
+                ]
+            }
+        )
+
+        # Notify security team
+        sns.publish(
+            TopicArn='arn:aws:sns:us-east-1:123456789012:security-alerts',
+            Subject=f'Macie {severity} Finding: {bucket}/{key}',
+            Message=json.dumps({
+                'bucket': bucket,
+                'key': key,
+                'severity': severity,
+                'sensitive_data_types': sensitive_types,
+                'finding_id': finding['id']
+            }, indent=2)
+        )
+
+    return {'statusCode': 200}</code></pre>
+<h2 id="s-multi-account-deployment">Multi-Account Deployment</h2>
+<h3 id="s-designate-macie-administrator-account">Designate Macie administrator account</h3>
+<pre tabindex="0"><code># From the management account
+aws macie2 enable-organization-admin-account \
+  --admin-account-id 111111111111</code></pre>
+<h3 id="s-add-member-accounts">Add member accounts</h3>
+<pre tabindex="0"><code># From the administrator account
+aws macie2 create-member \
+  --account '{&quot;accountId&quot;: &quot;222222222222&quot;, &quot;email&quot;: &quot;security@example.com&quot;}'</code></pre>
+<h2 id="s-monitoring-macie-operations">Monitoring Macie Operations</h2>
+<h3 id="s-usage-statistics">Usage statistics</h3>
+<pre tabindex="0"><code>aws macie2 get-usage-statistics \
+  --filter-by '[{&quot;comparator&quot;: &quot;GT&quot;, &quot;key&quot;: &quot;accountId&quot;, &quot;values&quot;: []}]' \
+  --sort-by '{&quot;key&quot;: &quot;accountId&quot;, &quot;orderBy&quot;: &quot;ASC&quot;}'</code></pre>
+<h3 id="s-classification-job-status">Classification job status</h3>
+<pre tabindex="0"><code>aws macie2 list-classification-jobs \
+  --filter-criteria '{&quot;includes&quot;: [{&quot;comparator&quot;: &quot;EQ&quot;, &quot;key&quot;: &quot;jobStatus&quot;, &quot;values&quot;: [&quot;RUNNING&quot;]}]}'</code></pre>
+<h2 id="s-references">References</h2>
+<ul>
+<li>AWS Macie Documentation: <a href="https://docs.aws.amazon.com/macie/" rel="nofollow noopener">https://docs.aws.amazon.com/macie/</a></li>
+<li>AWS Macie Pricing</li>
+<li>Supported File Types for Macie Analysis</li>
+<li>GDPR and CCPA Compliance with Macie</li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/cloud-security">Cloud security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>implementing-aws-macie-for-data-classification</code></li>
+<li>MITRE ATT&amp;CK: T1078.004, T1530, T1537, T1580, T1003</li>
+<li>NIST CSF: PR.IR-01, ID.AM-08, GV.SC-06, DE.CM-01</li>
+<li><a href="/skills/implementing-aws-macie-for-data-classification/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/implementing-cloud-dlp-for-data-protection">Implementing Cloud DLP for Data Protection</a></li><li><a href="/wiki/guides/detecting-s3-data-exfiltration-attempts">Detecting S3 Data Exfiltration Attempts</a></li><li><a href="/wiki/guides/testing-for-sensitive-data-exposure">Testing for Sensitive Data Exposure</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/implementing-data-loss-prevention-with-microsoft-purview">Implementing Data Loss Prevention with Microsoft Purview</a></li><li><a href="/wiki/guides/auditing-aws-s3-bucket-permissions">Auditing AWS S3 Bucket Permissions</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

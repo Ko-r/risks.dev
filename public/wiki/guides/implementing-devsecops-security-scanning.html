@@ -1,0 +1,381 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Implementing DevSecOps Security Scanning | risks.dev</title>
+<meta name="description" content="Integrates SAST, DAST, and SCA into CI/CD pipelines using Semgrep for SAST, Trivy for SCA and container scanning, OWASP ZAP for DAST, and Gitleaks for...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/implementing-devsecops-security-scanning">
+<meta property="og:title" content="Implementing DevSecOps Security Scanning | risks.dev">
+<meta property="og:description" content="Integrates SAST, DAST, and SCA into CI/CD pipelines using Semgrep for SAST, Trivy for SCA and container scanning, OWASP ZAP for DAST, and Gitleaks for...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/implementing-devsecops-security-scanning">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/application-security">Application security</a></nav>
+<h1>Implementing DevSecOps Security Scanning</h1>
+<p class="lead">Integrates SAST, DAST, and SCA into CI/CD pipelines using Semgrep for SAST, Trivy for SCA and container scanning, OWASP ZAP for DAST, and Gitleaks for secrets detection. Use when setting up automated security scanning in CI/CD, shifting security left, meeting compliance mandates (SOC 2, PCI-DSS, ISO 27001), or gating deployments on critical vulnerabilities.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-verification">Verification</a></li></ul></details>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>Setting up automated security scanning in a new or existing CI/CD pipeline</li>
+<li>Shifting security left by catching vulnerabilities before code reaches production</li>
+<li>Meeting compliance requirements (SOC 2, PCI-DSS, ISO 27001) that mandate automated security testing</li>
+<li>Integrating SAST, DAST, and SCA together to achieve comprehensive application security coverage</li>
+<li>Establishing security gates that block deployments containing critical or high-severity vulnerabilities</li>
+</ul>
+<p><strong>Do not use</strong> as a replacement for manual penetration testing. Automated scanning catches common vulnerability patterns but cannot replace human-driven security assessments for business logic flaws and complex attack chains.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>CI/CD platform: GitHub Actions, GitLab CI, Jenkins, or Azure DevOps</li>
+<li>Container runtime (Docker) for running scanning tools</li>
+<li>A staging environment URL for DAST scanning (DAST cannot test static code)</li>
+<li>Repository access with permissions to modify CI/CD workflow files</li>
+<li>Tool-specific requirements:<ul>
+<li>Semgrep: free for open-source rulesets (<code>p/security-audit</code>, <code>p/owasp-top-ten</code>)</li>
+<li>Trivy: free, no account required</li>
+<li>OWASP ZAP: free, Docker image available</li>
+<li>Gitleaks: free, no account required</li>
+</ul>
+</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-add-secrets-detection-with-gitleaks">Step 1: Add Secrets Detection with Gitleaks</h3>
+<p>Secrets detection runs first because leaked credentials are the highest-priority finding. Add to <code>.github/workflows/security.yml</code>:</p>
+<pre tabindex="0"><code>name: DevSecOps Security Pipeline
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main]
+
+jobs:
+  secrets-scan:
+    name: Secrets Detection (Gitleaks)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # Full history for scanning all commits
+
+      - name: Run Gitleaks
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}</code></pre>
+<p>Configure <code>.gitleaks.toml</code> in the repository root for custom rules and allowlists:</p>
+<pre tabindex="0"><code>[extend]
+useDefault = true
+
+[allowlist]
+description = &quot;Global allowlist&quot;
+paths = [
+  '''\.gitleaks\.toml''',
+  '''test/fixtures/.*''',
+  '''docs/examples/.*'''
+]
+
+[[rules]]
+id = &quot;custom-internal-api-key&quot;
+description = &quot;Internal API key pattern&quot;
+regex = '''INTERNAL_KEY_[A-Za-z0-9]{32}'''
+tags = [&quot;internal&quot;, &quot;api-key&quot;]</code></pre>
+<h3 id="s-step-2-add-sast-scanning-with-semgrep">Step 2: Add SAST Scanning with Semgrep</h3>
+<p>Semgrep performs static code analysis to find security vulnerabilities, bugs, and code patterns:</p>
+<pre tabindex="0"><code>  sast-scan:
+    name: SAST (Semgrep)
+    runs-on: ubuntu-latest
+    container:
+      image: semgrep/semgrep
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run Semgrep SAST scan
+        run: |
+          semgrep scan \
+            --config p/security-audit \
+            --config p/owasp-top-ten \
+            --config p/secrets \
+            --severity ERROR \
+            --error \
+            --json \
+            --output semgrep-results.json \
+            .
+
+      - name: Upload SAST results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: semgrep-results
+          path: semgrep-results.json</code></pre>
+<p>For custom rules, create <code>.semgrep/custom-rules.yml</code>:</p>
+<pre tabindex="0"><code>rules:
+  - id: no-exec-user-input
+    patterns:
+      - pattern: exec($INPUT)
+      - pattern-not: exec(&quot;...&quot;)
+    message: &gt;
+      User input passed to exec(). This is a command injection vulnerability.
+    severity: ERROR
+    languages: [python]
+    metadata:
+      cwe: &quot;CWE-78: OS Command Injection&quot;
+      owasp: &quot;A03:2021 - Injection&quot;
+
+  - id: no-raw-sql-queries
+    patterns:
+      - pattern: cursor.execute(f&quot;...&quot;)
+      - pattern: cursor.execute(&quot;...&quot; + ...)
+    message: &gt;
+      SQL query built with string concatenation or f-strings. Use parameterized queries.
+    severity: ERROR
+    languages: [python]
+    metadata:
+      cwe: &quot;CWE-89: SQL Injection&quot;
+      owasp: &quot;A03:2021 - Injection&quot;</code></pre>
+<h3 id="s-step-3-add-sca-scanning-with-trivy">Step 3: Add SCA Scanning with Trivy</h3>
+<p>Trivy scans dependencies, container images, IaC files, and generates SBOM:</p>
+<pre tabindex="0"><code>  sca-scan:
+    name: SCA &amp; Container Scan (Trivy)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run Trivy filesystem scan (dependencies)
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          scan-type: 'fs'
+          scan-ref: '.'
+          severity: 'CRITICAL,HIGH'
+          exit-code: '1'
+          format: 'json'
+          output: 'trivy-fs-results.json'
+
+      - name: Run Trivy IaC scan (Terraform, CloudFormation)
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          scan-type: 'config'
+          scan-ref: '.'
+          severity: 'CRITICAL,HIGH'
+          exit-code: '1'
+          format: 'json'
+          output: 'trivy-iac-results.json'
+
+      - name: Upload SCA results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: trivy-results
+          path: trivy-*.json
+
+  container-scan:
+    name: Container Image Scan (Trivy)
+    runs-on: ubuntu-latest
+    needs: [sast-scan]  # Build image only after SAST passes
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build Docker image
+        run: docker build -t app:${{ github.sha }} .
+
+      - name: Scan container image
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: 'app:${{ github.sha }}'
+          severity: 'CRITICAL,HIGH'
+          exit-code: '1'
+          format: 'json'
+          output: 'trivy-image-results.json'
+
+      - name: Generate SBOM
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: 'app:${{ github.sha }}'
+          format: 'cyclonedx'
+          output: 'sbom.json'
+
+      - name: Upload SBOM
+        uses: actions/upload-artifact@v4
+        with:
+          name: sbom
+          path: sbom.json</code></pre>
+<h3 id="s-step-4-add-dast-scanning-with-owasp-zap">Step 4: Add DAST Scanning with OWASP ZAP</h3>
+<p>DAST runs against a deployed staging environment. It is slower than SAST/SCA and should run asynchronously or on a schedule:</p>
+<pre tabindex="0"><code>  dast-scan:
+    name: DAST (OWASP ZAP)
+    runs-on: ubuntu-latest
+    needs: [deploy-staging]  # Must run after app is deployed to staging
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run ZAP Baseline Scan (fast, suitable for CI)
+        uses: zaproxy/action-baseline@v0.14.0
+        with:
+          target: ${{ vars.STAGING_URL }}
+          rules_file_name: '.zap/rules.tsv'
+          cmd_options: '-a -j'
+
+      # For nightly full scans, use action-full-scan instead:
+      # - name: Run ZAP Full Scan (comprehensive, 30-60 min)
+      #   uses: zaproxy/action-full-scan@v0.12.0
+      #   with:
+      #     target: ${{ vars.STAGING_URL }}</code></pre>
+<p>Create <code>.zap/rules.tsv</code> to configure alert thresholds:</p>
+<pre tabindex="0"><code>10010	IGNORE	(Cookie No HttpOnly Flag - acceptable for non-sensitive cookies)
+10011	IGNORE	(Cookie Without Secure Flag - staging uses HTTP)
+90033	WARN	(Loosely Scoped Cookie)
+10038	FAIL	(Content Security Policy Header Not Set)
+40012	FAIL	(Cross Site Scripting - Reflected)
+40014	FAIL	(Cross Site Scripting - Persistent)
+40018	FAIL	(SQL Injection)
+90019	FAIL	(Server Side Code Injection)
+90020	FAIL	(Remote OS Command Injection)</code></pre>
+<h3 id="s-step-5-aggregate-results-and-enforce-security-gates">Step 5: Aggregate Results and Enforce Security Gates</h3>
+<p>Create a summary job that aggregates all scan results and enforces pass/fail gates:</p>
+<pre tabindex="0"><code>  security-gate:
+    name: Security Gate
+    runs-on: ubuntu-latest
+    needs: [secrets-scan, sast-scan, sca-scan, container-scan]
+    if: always()
+    steps:
+      - name: Check scan results
+        run: |
+          echo &quot;Checking security scan results...&quot;
+
+          # Fail the pipeline if any upstream job failed
+          if [[ &quot;${{ needs.secrets-scan.result }}&quot; == &quot;failure&quot; ]]; then
+            echo &quot;BLOCKED: Secrets detected in repository&quot;
+            exit 1
+          fi
+
+          if [[ &quot;${{ needs.sast-scan.result }}&quot; == &quot;failure&quot; ]]; then
+            echo &quot;BLOCKED: SAST found critical/high vulnerabilities&quot;
+            exit 1
+          fi
+
+          if [[ &quot;${{ needs.sca-scan.result }}&quot; == &quot;failure&quot; ]]; then
+            echo &quot;BLOCKED: SCA found critical/high vulnerable dependencies&quot;
+            exit 1
+          fi
+
+          if [[ &quot;${{ needs.container-scan.result }}&quot; == &quot;failure&quot; ]]; then
+            echo &quot;BLOCKED: Container image has critical/high vulnerabilities&quot;
+            exit 1
+          fi
+
+          echo &quot;All security gates passed&quot;</code></pre>
+<h3 id="s-step-6-configure-branch-protection-rules">Step 6: Configure Branch Protection Rules</h3>
+<p>Enforce the security pipeline as a required status check:</p>
+<pre tabindex="0"><code>GitHub Repository &gt; Settings &gt; Branches &gt; Branch Protection Rules
+
+Branch name pattern: main
+  Require status checks to pass before merging: Enabled
+    Required status checks:
+      - Secrets Detection (Gitleaks)
+      - SAST (Semgrep)
+      - SCA &amp; Container Scan (Trivy)
+      - Security Gate
+  Require branches to be up to date before merging: Enabled</code></pre>
+<h3 id="s-step-7-set-up-developer-feedback-loop">Step 7: Set Up Developer Feedback Loop</h3>
+<p>Configure pre-commit hooks so developers catch issues before pushing:</p>
+<pre tabindex="0"><code># .pre-commit-config.yaml
+repos:
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.22.1
+    hooks:
+      - id: gitleaks
+
+  - repo: https://github.com/semgrep/semgrep
+    rev: v1.102.0
+    hooks:
+      - id: semgrep
+        args: ['--config', 'p/security-audit', '--config', 'p/owasp-top-ten', '--error']</code></pre>
+<p>Install and activate pre-commit:</p>
+<pre tabindex="0"><code>pip install pre-commit
+pre-commit install
+pre-commit run --all-files  # Test against existing codebase</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>SAST (Static Application Security Testing)</strong></td>
+<td>Analyzes source code without executing it to find security vulnerabilities; runs fast, catches issues early, but cannot find runtime flaws</td>
+</tr>
+<tr>
+<td><strong>DAST (Dynamic Application Security Testing)</strong></td>
+<td>Tests a running application by sending requests and analyzing responses; finds runtime issues but requires a deployed environment</td>
+</tr>
+<tr>
+<td><strong>SCA (Software Composition Analysis)</strong></td>
+<td>Scans project dependencies against vulnerability databases (NVD, GitHub Advisory) to find known-vulnerable libraries</td>
+</tr>
+<tr>
+<td><strong>SBOM (Software Bill of Materials)</strong></td>
+<td>Machine-readable inventory of all components and dependencies in an application, used for vulnerability tracking and compliance</td>
+</tr>
+<tr>
+<td><strong>Shift Left</strong></td>
+<td>Security practice of moving security testing earlier in the SDLC, from post-deployment to pre-commit and CI stages</td>
+</tr>
+<tr>
+<td><strong>Security Gate</strong></td>
+<td>A CI/CD pipeline checkpoint that blocks deployment if security scan results exceed defined severity thresholds</td>
+</tr>
+<tr>
+<td><strong>Pre-commit Hook</strong></td>
+<td>Local Git hook that runs security checks before code is committed, providing the fastest developer feedback loop</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-verification">Verification</h2>
+<ul>
+<li><input disabled="" type="checkbox"> Gitleaks blocks commits and PRs containing hardcoded secrets (test with a dummy API key)</li>
+<li><input disabled="" type="checkbox"> Semgrep scan runs on every PR and reports findings as annotations or comments</li>
+<li><input disabled="" type="checkbox"> Trivy filesystem scan detects a known-vulnerable dependency (test by adding a vulnerable package)</li>
+<li><input disabled="" type="checkbox"> Trivy container scan runs successfully against the built Docker image</li>
+<li><input disabled="" type="checkbox"> SBOM is generated and stored as a build artifact in CycloneDX or SPDX format</li>
+<li><input disabled="" type="checkbox"> OWASP ZAP baseline scan runs against the staging URL without crashing</li>
+<li><input disabled="" type="checkbox"> Security gate job blocks merges to main when any scan finds critical/high severity issues</li>
+<li><input disabled="" type="checkbox"> Branch protection rules enforce required status checks before merge</li>
+<li><input disabled="" type="checkbox"> Pre-commit hooks catch secrets and SAST findings locally before push</li>
+<li><input disabled="" type="checkbox"> Developer documentation explains how to interpret scan results and fix common findings</li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/application-security">Application security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>implementing-devsecops-security-scanning</code></li>
+<li>MITRE ATT&amp;CK: T1078, T1190, T1059, T1610, T1611</li>
+<li>NIST CSF: PR.PS-01, PR.PS-04, ID.RA-01, PR.DS-10</li>
+<li><a href="/skills/implementing-devsecops-security-scanning/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/integrating-dast-with-owasp-zap-in-pipeline">Integrating DAST with OWASP ZAP in Pipeline</a></li><li><a href="/wiki/guides/implementing-semgrep-for-custom-sast-rules">Implementing Semgrep for Custom SAST Rules</a></li><li><a href="/wiki/guides/integrating-sast-into-github-actions-pipeline">Integrating SAST into GitHub Actions Pipeline</a></li><li><a href="/wiki/guides/performing-sca-dependency-scanning-with-snyk">Performing SCA Dependency Scanning with Snyk</a></li><li><a href="/wiki/guides/implementing-secrets-scanning-in-ci-cd">Implementing Secrets Scanning in CI/CD</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

@@ -1,0 +1,388 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Building Threat Intelligence Feed Integration | risks.dev</title>
+<meta name="description" content="Builds automated threat intelligence feed integration pipelines connecting STIX/TAXII feeds, open-source threat intel, and commercial TI platforms into...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/building-threat-intelligence-feed-integration">
+<meta property="og:title" content="Building Threat Intelligence Feed Integration | risks.dev">
+<meta property="og:description" content="Builds automated threat intelligence feed integration pipelines connecting STIX/TAXII feeds, open-source threat intel, and commercial TI platforms into...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/building-threat-intelligence-feed-integration">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/soc-operations">SOC operations</a></nav>
+<h1>Building Threat Intelligence Feed Integration</h1>
+<p class="lead">Builds automated threat intelligence feed integration pipelines connecting STIX/TAXII feeds, open-source threat intel, and commercial TI platforms into SIEM and security tools for real-time IOC matching and alerting. Use when SOC teams need to operationalize threat intelligence by automating feed ingestion, normalization, scoring, and distribution to detection systems.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 19, 2026: added imports that a Python sample needs to run.</p>
+</blockquote>
+<h2 id="s-when-to-use">When to Use</h2>
+<p>Use this skill when:</p>
+<ul>
+<li>SOC teams need automated ingestion of threat intelligence feeds into SIEM platforms</li>
+<li>Multiple TI sources require normalization into a common format (STIX 2.1)</li>
+<li>Detection systems need real-time IOC matching against network and endpoint telemetry</li>
+<li>TI feed quality assessment and deduplication processes need to be established</li>
+</ul>
+<p><strong>Do not use</strong> for manual IOC lookup — use dedicated enrichment tools (VirusTotal, AbuseIPDB) for ad-hoc queries.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>MISP instance or Threat Intelligence Platform (TIP) for feed aggregation</li>
+<li>STIX/TAXII client library (<code>taxii2-client</code>, <code>stix2</code> Python packages)</li>
+<li>SIEM platform (Splunk ES, Elastic Security, or Sentinel) with TI framework configured</li>
+<li>API keys for commercial and open-source feeds (AlienVault OTX, Abuse.ch, CISA AIS)</li>
+<li>Python 3.8+ for feed processing automation</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-identify-and-catalog-intelligence-sources">Step 1: Identify and Catalog Intelligence Sources</h3>
+<p>Map available feeds by type, format, and update frequency:</p>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Feed Source</th>
+<th>Format</th>
+<th>IOC Types</th>
+<th>Update Freq</th>
+<th>Cost</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>AlienVault OTX</td>
+<td>STIX/JSON</td>
+<td>IP, Domain, Hash, URL</td>
+<td>Real-time</td>
+<td>Free</td>
+</tr>
+<tr>
+<td>Abuse.ch URLhaus</td>
+<td>CSV/JSON</td>
+<td>URL, Domain</td>
+<td>Every 5 min</td>
+<td>Free</td>
+</tr>
+<tr>
+<td>Abuse.ch MalwareBazaar</td>
+<td>JSON API</td>
+<td>File Hash</td>
+<td>Real-time</td>
+<td>Free</td>
+</tr>
+<tr>
+<td>CISA AIS</td>
+<td>STIX/TAXII 2.1</td>
+<td>All types</td>
+<td>Daily</td>
+<td>Free (US Gov)</td>
+</tr>
+<tr>
+<td>CrowdStrike Intel</td>
+<td>STIX/JSON</td>
+<td>All types + Actor TTP</td>
+<td>Real-time</td>
+<td>Commercial</td>
+</tr>
+<tr>
+<td>Mandiant Advantage</td>
+<td>STIX 2.1</td>
+<td>All types + Reports</td>
+<td>Real-time</td>
+<td>Commercial</td>
+</tr>
+</tbody></table></div>
+<h3 id="s-step-2-ingest-stix-taxii-feeds">Step 2: Ingest STIX/TAXII Feeds</h3>
+<p>Connect to a TAXII 2.1 server and download indicators:</p>
+<pre tabindex="0"><code>from taxii2client.v21 import Server, Collection
+from stix2 import parse
+
+# Connect to TAXII server (example: CISA AIS)
+server = Server(
+    &quot;https://taxii.cisa.gov/taxii2/&quot;,
+    user=&quot;your_username&quot;,
+    password=&quot;your_password&quot;
+)
+
+# List available collections
+for api_root in server.api_roots:
+    print(f&quot;API Root: {api_root.title}&quot;)
+    for collection in api_root.collections:
+        print(f&quot;  Collection: {collection.title} (ID: {collection.id})&quot;)
+
+# Fetch indicators from a collection
+collection = Collection(
+    &quot;https://taxii.cisa.gov/taxii2/collections/COLLECTION_ID/&quot;,
+    user=&quot;your_username&quot;,
+    password=&quot;your_password&quot;
+)
+
+# Get indicators added in last 24 hours
+from datetime import datetime, timedelta
+added_after = (datetime.utcnow() - timedelta(days=1)).strftime(&quot;%Y-%m-%dT%H:%M:%S.000Z&quot;)
+
+response = collection.get_objects(added_after=added_after, type=[&quot;indicator&quot;])
+for obj in response.get(&quot;objects&quot;, []):
+    indicator = parse(obj)
+    print(f&quot;Type: {indicator.type}&quot;)
+    print(f&quot;Pattern: {indicator.pattern}&quot;)
+    print(f&quot;Valid Until: {indicator.valid_until}&quot;)
+    print(f&quot;Confidence: {indicator.confidence}&quot;)
+    print(&quot;---&quot;)</code></pre>
+<h3 id="s-step-3-ingest-open-source-feeds">Step 3: Ingest Open-Source Feeds</h3>
+<p><strong>Abuse.ch URLhaus Feed:</strong></p>
+<pre tabindex="0"><code>import requests
+import csv
+from io import StringIO
+
+# Download URLhaus recent URLs
+response = requests.get(&quot;https://urlhaus.abuse.ch/downloads/csv_recent/&quot;)
+reader = csv.reader(StringIO(response.text), delimiter=',')
+
+indicators = []
+for row in reader:
+    if row[0].startswith(&quot;#&quot;):
+        continue
+    indicators.append({
+        &quot;id&quot;: row[0],
+        &quot;dateadded&quot;: row[1],
+        &quot;url&quot;: row[2],
+        &quot;url_status&quot;: row[3],
+        &quot;threat&quot;: row[5],
+        &quot;tags&quot;: row[6]
+    })
+
+print(f&quot;Ingested {len(indicators)} URLs from URLhaus&quot;)
+
+# Filter for active threats only
+active = [i for i in indicators if i[&quot;url_status&quot;] == &quot;online&quot;]
+print(f&quot;Active threats: {len(active)}&quot;)</code></pre>
+<p><strong>AlienVault OTX Pulse Feed:</strong></p>
+<pre tabindex="0"><code>from OTXv2 import OTXv2, IndicatorTypes
+
+otx = OTXv2(&quot;YOUR_OTX_API_KEY&quot;)
+
+# Get subscribed pulses (last 24 hours)
+pulses = otx.getall(modified_since=&quot;2024-03-14T00:00:00&quot;)
+
+for pulse in pulses:
+    print(f&quot;Pulse: {pulse['name']}&quot;)
+    print(f&quot;Tags: {pulse['tags']}&quot;)
+    for indicator in pulse[&quot;indicators&quot;]:
+        print(f&quot;  IOC: {indicator['indicator']} ({indicator['type']})&quot;)</code></pre>
+<p><strong>Abuse.ch Feodo Tracker (C2 IPs):</strong></p>
+<pre tabindex="0"><code>response = requests.get(&quot;https://feodotracker.abuse.ch/downloads/ipblocklist_recommended.json&quot;)
+c2_data = response.json()
+
+for entry in c2_data:
+    print(f&quot;IP: {entry['ip_address']}:{entry['port']}&quot;)
+    print(f&quot;Malware: {entry['malware']}&quot;)
+    print(f&quot;First Seen: {entry['first_seen']}&quot;)
+    print(f&quot;Last Online: {entry['last_online']}&quot;)</code></pre>
+<h3 id="s-step-4-normalize-and-deduplicate">Step 4: Normalize and Deduplicate</h3>
+<p>Convert all feeds to STIX 2.1 format for standardization:</p>
+<pre tabindex="0"><code>from stix2 import Indicator, Bundle
+import hashlib
+
+def create_stix_indicator(ioc_value, ioc_type, source, confidence=50):
+    &quot;&quot;&quot;Convert raw IOC to STIX 2.1 indicator&quot;&quot;&quot;
+    pattern_map = {
+        &quot;ipv4&quot;: f&quot;[ipv4-addr:value = '{ioc_value}']&quot;,
+        &quot;domain&quot;: f&quot;[domain-name:value = '{ioc_value}']&quot;,
+        &quot;url&quot;: f&quot;[url:value = '{ioc_value}']&quot;,
+        &quot;sha256&quot;: f&quot;[file:hashes.'SHA-256' = '{ioc_value}']&quot;,
+        &quot;md5&quot;: f&quot;[file:hashes.MD5 = '{ioc_value}']&quot;,
+    }
+
+    return Indicator(
+        name=f&quot;{ioc_type}: {ioc_value}&quot;,
+        pattern=pattern_map[ioc_type],
+        pattern_type=&quot;stix&quot;,
+        valid_from=&quot;2024-03-15T00:00:00Z&quot;,
+        confidence=confidence,
+        labels=[source],
+        custom_properties={&quot;x_source_feed&quot;: source}
+    )
+
+# Deduplicate across sources
+seen_iocs = set()
+unique_indicators = []
+
+for ioc in all_collected_iocs:
+    ioc_hash = hashlib.sha256(f&quot;{ioc['type']}:{ioc['value']}&quot;.encode()).hexdigest()
+    if ioc_hash not in seen_iocs:
+        seen_iocs.add(ioc_hash)
+        unique_indicators.append(
+            create_stix_indicator(ioc[&quot;value&quot;], ioc[&quot;type&quot;], ioc[&quot;source&quot;])
+        )
+
+bundle = Bundle(objects=unique_indicators)
+print(f&quot;Unique indicators: {len(unique_indicators)}&quot;)</code></pre>
+<h3 id="s-step-5-push-to-siem-threat-intelligence-framework">Step 5: Push to SIEM Threat Intelligence Framework</h3>
+<p><strong>Push to Splunk ES Threat Intelligence:</strong></p>
+<pre tabindex="0"><code>import os
+import requests
+
+splunk_url = &quot;https://splunk.company.com:8089&quot;
+headers = {&quot;Authorization&quot;: f&quot;Bearer {splunk_token}&quot;}
+
+for indicator in unique_indicators:
+    # Extract IOC value from STIX pattern
+    ioc_value = indicator.pattern.split(&quot;'&quot;)[1]
+
+    # Upload to Splunk ES threat intel collection
+    data = {
+        &quot;ip&quot;: ioc_value,
+        &quot;description&quot;: indicator.name,
+        &quot;weight&quot;: indicator.confidence // 10,
+        &quot;threat_key&quot;: indicator.id,
+        &quot;source_feed&quot;: indicator.get(&quot;x_source_feed&quot;, &quot;unknown&quot;)
+    }
+
+    requests.post(
+        f&quot;{splunk_url}/services/data/threat_intel/item/ip_intel&quot;,
+        headers=headers, data=data,
+        verify=not os.environ.get(&quot;SKIP_TLS_VERIFY&quot;, &quot;&quot;).lower() == &quot;true&quot;,  # Set SKIP_TLS_VERIFY=true for self-signed certs in lab environments
+    )</code></pre>
+<p><strong>Push to MISP for centralized management:</strong></p>
+<pre tabindex="0"><code>from pymisp import PyMISP, MISPEvent, MISPAttribute
+
+misp = PyMISP(&quot;https://misp.company.com&quot;, &quot;YOUR_MISP_API_KEY&quot;)
+
+# Create event for feed batch
+event = MISPEvent()
+event.info = f&quot;TI Feed Import - {datetime.now().strftime('%Y-%m-%d')}&quot;
+event.threat_level_id = 2  # Medium
+event.analysis = 2  # Completed
+
+# Add indicators as attributes
+for ioc in unique_indicators:
+    attr = MISPAttribute()
+    attr.type = &quot;ip-dst&quot; if &quot;ipv4&quot; in ioc.pattern else &quot;domain&quot;
+    attr.value = ioc.pattern.split(&quot;'&quot;)[1]
+    attr.to_ids = True
+    attr.comment = f&quot;Source: {ioc.get('x_source_feed', 'mixed')}&quot;
+    event.add_attribute(**attr)
+
+result = misp.add_event(event)
+print(f&quot;MISP Event created: {result['Event']['id']}&quot;)</code></pre>
+<h3 id="s-step-6-monitor-feed-health-and-quality">Step 6: Monitor Feed Health and Quality</h3>
+<p>Track feed effectiveness metrics:</p>
+<pre tabindex="0"><code>index=threat_intel sourcetype=&quot;threat_intel_manager&quot;
+| stats count AS total_iocs,
+        dc(threat_key) AS unique_iocs,
+        dc(source_feed) AS feed_count
+  by source_feed
+| join source_feed [
+    search index=notable source=&quot;Threat Intelligence&quot;
+    | stats count AS matches by source_feed
+  ]
+| eval match_rate = round(matches / unique_iocs * 100, 2)
+| sort - match_rate
+| table source_feed, unique_iocs, matches, match_rate</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>STIX 2.1</strong></td>
+<td>Structured Threat Information Expression — standardized JSON format for sharing threat intelligence objects</td>
+</tr>
+<tr>
+<td><strong>TAXII</strong></td>
+<td>Trusted Automated eXchange of Indicator Information — transport protocol for sharing STIX data via REST API</td>
+</tr>
+<tr>
+<td><strong>TIP</strong></td>
+<td>Threat Intelligence Platform — centralized system for aggregating, scoring, and distributing threat intelligence</td>
+</tr>
+<tr>
+<td><strong>IOC Scoring</strong></td>
+<td>Process of assigning confidence values to indicators based on source reliability and corroboration</td>
+</tr>
+<tr>
+<td><strong>Feed Deduplication</strong></td>
+<td>Removing duplicate IOCs across multiple sources while preserving multi-source attribution</td>
+</tr>
+<tr>
+<td><strong>IOC Expiration</strong></td>
+<td>Time-to-live policy removing aged indicators (IP: 30 days, Domain: 90 days, Hash: 1 year)</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>MISP</strong>: Open-source threat intelligence platform for feed aggregation, correlation, and sharing</li>
+<li><strong>AlienVault OTX</strong>: Free threat intelligence sharing platform with community pulse feeds</li>
+<li><strong>Abuse.ch</strong>: Suite of free threat feeds (URLhaus, MalwareBazaar, Feodo Tracker, ThreatFox)</li>
+<li><strong>OpenCTI</strong>: Open-source cyber threat intelligence platform supporting STIX 2.1 native storage</li>
+<li><strong>TAXII2 Client</strong>: Python library for connecting to STIX/TAXII 2.1 servers for automated indicator retrieval</li>
+</ul>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<ul>
+<li><strong>New Feed Onboarding</strong>: Evaluate feed quality, map fields to STIX, configure automated ingestion pipeline</li>
+<li><strong>Multi-SIEM Distribution</strong>: Push normalized IOCs from MISP to Splunk, Elastic, and Sentinel simultaneously</li>
+<li><strong>False Positive Reduction</strong>: Score IOCs by source count and age, expire stale indicators automatically</li>
+<li><strong>Feed Quality Audit</strong>: Compare detection match rates across feeds to identify highest-value sources</li>
+<li><strong>Incident IOC Sharing</strong>: Package investigation IOCs as STIX bundle and share with ISACs via TAXII</li>
+</ul>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>THREAT INTEL FEED STATUS — Daily Report
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+Date:         2024-03-15
+Total IOCs:   45,892 active indicators
+
+Feed Health:
+  Feed                  IOCs    Matches  Match Rate  Status
+  Abuse.ch URLhaus      12,340  47       0.38%       HEALTHY
+  AlienVault OTX        18,567  23       0.12%       HEALTHY
+  Abuse.ch Feodo        1,203   12       1.00%       HEALTHY
+  CISA AIS              8,945   8        0.09%       HEALTHY
+  CrowdStrike Intel     4,837   31       0.64%       HEALTHY
+
+Actions Today:
+  New IOCs ingested:    1,247
+  IOCs expired:         892
+  Duplicates removed:   156
+  SIEM matches:         121 notable events generated
+  False positives:      3 (CDN IPs removed from feed)</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/soc-operations">SOC operations</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>building-threat-intelligence-feed-integration</code></li>
+<li>MITRE ATT&amp;CK: T1071, T1105, T1588.001</li>
+<li>NIST CSF: DE.CM-01, DE.AE-02, RS.MA-01, DE.AE-06</li>
+<li>Tools: <a href="/wiki/security-tools#t-misp">MISP</a>, <a href="/wiki/security-tools#t-alienvault-otx">AlienVault OTX</a>, <a href="/wiki/security-tools#t-abuse-ch">Abuse.ch</a>, <a href="/wiki/security-tools#t-opencti">OpenCTI</a>, <a href="/wiki/security-tools#t-taxii2-client">TAXII2 Client</a></li>
+<li><a href="/skills/building-threat-intelligence-feed-integration/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/building-threat-feed-aggregation-with-misp">Building Threat Feed Aggregation with MISP</a></li><li><a href="/wiki/guides/collecting-threat-intelligence-with-misp">Collecting Threat Intelligence with MISP</a></li><li><a href="/wiki/guides/performing-network-traffic-analysis-with-zeek">Performing Network Traffic Analysis with Zeek</a></li><li><a href="/wiki/guides/analyzing-threat-intelligence-feeds">Analyzing Threat Intelligence Feeds</a></li><li><a href="/wiki/guides/performing-threat-intelligence-sharing-with-misp">Performing Threat Intelligence Sharing with MISP</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

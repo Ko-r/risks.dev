@@ -1,0 +1,485 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Implementing API Gateway Security Controls | risks.dev</title>
+<meta name="description" content="Configures API gateways such as Kong, AWS API Gateway, Azure APIM, or Apigee as a centralized security enforcement point, covering authentication...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/implementing-api-gateway-security-controls">
+<meta property="og:title" content="Implementing API Gateway Security Controls | risks.dev">
+<meta property="og:description" content="Configures API gateways such as Kong, AWS API Gateway, Azure APIM, or Apigee as a centralized security enforcement point, covering authentication...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/implementing-api-gateway-security-controls">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/api-security">API security</a></nav>
+<h1>Implementing API Gateway Security Controls</h1>
+<p class="lead">Configures API gateways such as Kong, AWS API Gateway, Azure APIM, or Apigee as a centralized security enforcement point, covering authentication enforcement, rate limiting and throttling, request validation, IP allowlisting, TLS termination, and threat protection. Use when securing API traffic at the gateway layer, setting up gateway-level authentication and quota management, or centralizing API protection before requests reach backend services.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>Deploying a centralized authentication and authorization layer for microservice APIs</li>
+<li>Implementing rate limiting, throttling, and quota management across all API endpoints</li>
+<li>Configuring request/response validation against OpenAPI specifications at the gateway level</li>
+<li>Setting up TLS termination, mutual TLS, and certificate management for API traffic</li>
+<li>Integrating WAF rules with the API gateway to block injection, XSS, and known attack patterns</li>
+</ul>
+<p><strong>Do not use</strong> as the sole security layer. API gateways provide defense in depth but backend services must also validate authorization and input.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>API gateway platform selected and deployed (Kong, AWS API Gateway, Azure APIM, or Apigee)</li>
+<li>OpenAPI/Swagger specifications for all backend APIs</li>
+<li>TLS certificates for the gateway domain</li>
+<li>Identity provider (IdP) configured for OAuth2/OIDC (Okta, Auth0, Azure AD)</li>
+<li>Monitoring and logging infrastructure (CloudWatch, Datadog, ELK)</li>
+<li>Backend service endpoints registered and reachable from the gateway</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-kong-gateway-security-configuration">Step 1: Kong Gateway Security Configuration</h3>
+<pre tabindex="0"><code># kong.yml - Declarative Kong configuration with security plugins
+_format_version: &quot;3.0&quot;
+
+services:
+  - name: user-service
+    url: http://user-service:8080
+    routes:
+      - name: user-api
+        paths:
+          - /api/v1/users
+        methods:
+          - GET
+          - POST
+          - PUT
+          - PATCH
+          - DELETE
+        strip_path: false
+
+plugins:
+  # 1. Authentication: JWT validation
+  - name: jwt
+    config:
+      uri_param_names:
+        - jwt
+      header_names:
+        - Authorization
+      claims_to_verify:
+        - exp
+      maximum_expiration: 3600  # Max 1 hour token TTL
+
+  # 2. Rate Limiting
+  - name: rate-limiting
+    config:
+      minute: 60
+      hour: 1000
+      policy: redis
+      redis_host: redis
+      redis_port: 6379
+      fault_tolerant: true
+      hide_client_headers: false
+      limit_by: credential  # Per-user, not per-IP
+
+  # 3. Request Size Limiting
+  - name: request-size-limiting
+    config:
+      allowed_payload_size: 1  # 1 MB max
+      size_unit: megabytes
+
+  # 4. IP Restriction (admin endpoints)
+  - name: ip-restriction
+    service: admin-service
+    config:
+      allow:
+        - 10.0.0.0/8
+        - 172.16.0.0/12
+
+  # 5. Bot Detection
+  - name: bot-detection
+    config:
+      deny:
+        - &quot;sqlmap&quot;
+        - &quot;nikto&quot;
+        - &quot;nmap&quot;
+        - &quot;masscan&quot;
+
+  # 6. CORS Configuration
+  - name: cors
+    config:
+      origins:
+        - &quot;https://app.example.com&quot;
+      methods:
+        - GET
+        - POST
+        - PUT
+        - PATCH
+        - DELETE
+      headers:
+        - Authorization
+        - Content-Type
+      credentials: true
+      max_age: 3600
+
+  # 7. Response Transformer - Remove sensitive headers
+  - name: response-transformer
+    config:
+      remove:
+        headers:
+          - X-Powered-By
+          - Server
+      add:
+        headers:
+          - &quot;X-Content-Type-Options: nosniff&quot;
+          - &quot;X-Frame-Options: DENY&quot;
+          - &quot;Strict-Transport-Security: max-age=31536000; includeSubDomains&quot;
+          - &quot;Content-Security-Policy: default-src 'none'&quot;</code></pre>
+<h3 id="s-step-2-aws-api-gateway-security-configuration">Step 2: AWS API Gateway Security Configuration</h3>
+<pre tabindex="0"><code>import boto3
+import json
+
+apigw = boto3.client('apigatewayv2')
+
+# Create API with mutual TLS
+api_response = apigw.create_api(
+    Name='secure-api',
+    ProtocolType='HTTP',
+    DisableExecuteApiEndpoint=True,  # Force custom domain
+)
+api_id = api_response['ApiId']
+
+# Configure authorizer (JWT with Cognito)
+authorizer = apigw.create_authorizer(
+    ApiId=api_id,
+    AuthorizerType='JWT',
+    IdentitySource='$request.header.Authorization',
+    Name='cognito-jwt-authorizer',
+    JwtConfiguration={
+        'Audience': ['your-app-client-id'],
+        'Issuer': 'https://cognito-idp.us-east-1.amazonaws.com/us-east-1_xxxxx'
+    }
+)
+
+# Create route with authorizer
+apigw.create_route(
+    ApiId=api_id,
+    RouteKey='GET /api/v1/users',
+    AuthorizerId=authorizer['AuthorizerId'],
+    AuthorizationType='JWT',
+)
+
+# Configure throttling
+apigw.create_stage(
+    ApiId=api_id,
+    StageName='prod',
+    DefaultRouteSettings={
+        'ThrottlingBurstLimit': 100,
+        'ThrottlingRateLimit': 50.0,  # 50 requests per second
+    },
+    AccessLogSettings={
+        'DestinationArn': 'arn:aws:logs:us-east-1:123456789:log-group:api-access-logs',
+        'Format': json.dumps({
+            'requestId': '$context.requestId',
+            'ip': '$context.identity.sourceIp',
+            'caller': '$context.identity.caller',
+            'user': '$context.identity.user',
+            'requestTime': '$context.requestTime',
+            'httpMethod': '$context.httpMethod',
+            'resourcePath': '$context.resourcePath',
+            'status': '$context.status',
+            'protocol': '$context.protocol',
+            'responseLength': '$context.responseLength'
+        })
+    }
+)
+
+# WAF association
+waf = boto3.client('wafv2')
+web_acl = waf.create_web_acl(
+    Name='api-security-acl',
+    Scope='REGIONAL',
+    DefaultAction={'Allow': {}},
+    Rules=[
+        {
+            'Name': 'AWS-AWSManagedRulesSQLiRuleSet',
+            'Priority': 1,
+            'Statement': {
+                'ManagedRuleGroupStatement': {
+                    'VendorName': 'AWS',
+                    'Name': 'AWSManagedRulesSQLiRuleSet'
+                }
+            },
+            'OverrideAction': {'None': {}},
+            'VisibilityConfig': {
+                'SampledRequestsEnabled': True,
+                'CloudWatchMetricsEnabled': True,
+                'MetricName': 'SQLiRuleSet'
+            }
+        },
+        {
+            'Name': 'RateLimit',
+            'Priority': 2,
+            'Statement': {
+                'RateBasedStatement': {
+                    'Limit': 2000,
+                    'AggregateKeyType': 'IP'
+                }
+            },
+            'Action': {'Block': {}},
+            'VisibilityConfig': {
+                'SampledRequestsEnabled': True,
+                'CloudWatchMetricsEnabled': True,
+                'MetricName': 'RateLimitRule'
+            }
+        },
+    ],
+    VisibilityConfig={
+        'SampledRequestsEnabled': True,
+        'CloudWatchMetricsEnabled': True,
+        'MetricName': 'ApiSecurityACL'
+    }
+)</code></pre>
+<h3 id="s-step-3-request-validation-with-openapi-schema">Step 3: Request Validation with OpenAPI Schema</h3>
+<pre tabindex="0"><code># Kong OAS Validation Plugin configuration
+plugins:
+  - name: oas-validation
+    config:
+      api_spec: |
+        openapi: &quot;3.0.3&quot;
+        info:
+          title: Secure API
+          version: &quot;1.0&quot;
+        paths:
+          /api/v1/users:
+            post:
+              requestBody:
+                required: true
+                content:
+                  application/json:
+                    schema:
+                      type: object
+                      required: [name, email]
+                      properties:
+                        name:
+                          type: string
+                          maxLength: 100
+                          pattern: &quot;^[a-zA-Z ]+$&quot;
+                        email:
+                          type: string
+                          format: email
+                          maxLength: 255
+                      additionalProperties: false  # Block mass assignment
+              responses:
+                '201':
+                  description: User created
+      validate_request_body: true
+      validate_request_header_params: true
+      validate_request_query_params: true
+      validate_request_uri_params: true
+      verbose_response: false  # Do not expose schema details in errors</code></pre>
+<h3 id="s-step-4-mutual-tls-configuration">Step 4: Mutual TLS Configuration</h3>
+<pre tabindex="0"><code># Generate CA and client certificates for mTLS
+# 1. Create CA
+openssl genrsa -out ca.key 4096
+openssl req -new -x509 -key ca.key -out ca.crt -days 365 \
+    -subj &quot;/CN=API Gateway CA/O=Example Corp&quot;
+
+# 2. Create client certificate
+openssl genrsa -out client.key 2048
+openssl req -new -key client.key -out client.csr \
+    -subj &quot;/CN=api-client/O=Example Corp&quot;
+openssl x509 -req -in client.csr -CA ca.crt -CAkey ca.key \
+    -CAcreateserial -out client.crt -days 365
+
+# Kong mTLS configuration
+# Upload CA certificate to Kong
+curl -X POST http://kong-admin:8001/ca_certificates \
+    -F &quot;cert=@ca.crt&quot;
+
+# Enable mTLS plugin
+curl -X POST http://kong-admin:8001/services/user-service/plugins \
+    --data &quot;name=mtls-auth&quot; \
+    --data &quot;config.ca_certificates[]=$(cat ca_cert_id)&quot; \
+    --data &quot;config.revocation_check_mode=SKIP&quot; \
+    --data &quot;config.authenticated_group_by=CN&quot;</code></pre>
+<h3 id="s-step-5-logging-and-monitoring-configuration">Step 5: Logging and Monitoring Configuration</h3>
+<pre tabindex="0"><code># CloudWatch monitoring for API security events
+import boto3
+
+cloudwatch = boto3.client('cloudwatch')
+logs = boto3.client('logs')
+
+# Create metric filters for security events
+security_filters = [
+    {
+        'name': 'UnauthorizedAccess',
+        'pattern': '{ $.status = 401 || $.status = 403 }',
+        'metric': 'UnauthorizedAccessCount'
+    },
+    {
+        'name': 'RateLimitHits',
+        'pattern': '{ $.status = 429 }',
+        'metric': 'RateLimitHitCount'
+    },
+    {
+        'name': 'ServerErrors',
+        'pattern': '{ $.status &gt;= 500 }',
+        'metric': 'ServerErrorCount'
+    },
+    {
+        'name': 'LargeResponses',
+        'pattern': '{ $.responseLength &gt; 1000000 }',
+        'metric': 'LargeResponseCount'
+    },
+]
+
+for sf in security_filters:
+    logs.put_metric_filter(
+        logGroupName='api-access-logs',
+        filterName=sf['name'],
+        filterPattern=sf['pattern'],
+        metricTransformations=[{
+            'metricName': sf['metric'],
+            'metricNamespace': 'APISecurityMetrics',
+            'metricValue': '1',
+            'defaultValue': 0
+        }]
+    )
+
+# Create alarm for unusual 401/403 spike
+cloudwatch.put_metric_alarm(
+    AlarmName='API-UnauthorizedAccessSpike',
+    MetricName='UnauthorizedAccessCount',
+    Namespace='APISecurityMetrics',
+    Statistic='Sum',
+    Period=300,  # 5 minutes
+    EvaluationPeriods=1,
+    Threshold=100,
+    ComparisonOperator='GreaterThanThreshold',
+    AlarmActions=['arn:aws:sns:us-east-1:123456789:security-alerts'],
+    AlarmDescription='More than 100 unauthorized access attempts in 5 minutes'
+)</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>API Gateway</strong></td>
+<td>Centralized entry point for all API traffic that enforces authentication, authorization, rate limiting, and request validation before routing to backend services</td>
+</tr>
+<tr>
+<td><strong>Rate Limiting</strong></td>
+<td>Controlling the number of API requests per client within a time window to prevent abuse and ensure fair resource allocation</td>
+</tr>
+<tr>
+<td><strong>Request Validation</strong></td>
+<td>Verifying that incoming API requests conform to the expected schema (data types, required fields, value ranges) before forwarding to backend services</td>
+</tr>
+<tr>
+<td><strong>Mutual TLS (mTLS)</strong></td>
+<td>Two-way TLS authentication where both the client and server present certificates, providing strong identity verification for API-to-API communication</td>
+</tr>
+<tr>
+<td><strong>WAF Integration</strong></td>
+<td>Web Application Firewall rules applied at the API gateway to block common attack patterns (SQLi, XSS, path traversal)</td>
+</tr>
+<tr>
+<td><strong>OAuth2/OIDC</strong></td>
+<td>Token-based authentication protocols where the gateway validates JWT tokens against an identity provider before allowing access</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>Kong Gateway</strong>: Open-source API gateway with extensive plugin ecosystem for security, rate limiting, and authentication</li>
+<li><strong>AWS API Gateway</strong>: Managed API gateway service with built-in throttling, WAF integration, and Lambda authorizers</li>
+<li><strong>Azure API Management</strong>: Enterprise API gateway with policy-based security, developer portal, and Azure AD integration</li>
+<li><strong>Apigee (Google Cloud)</strong>: API management platform with threat protection, quota management, and API analytics</li>
+<li><strong>Envoy Proxy</strong>: High-performance proxy used as API gateway in service mesh architectures with extensive filter chain</li>
+</ul>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<h3 id="s-scenario-securing-a-microservice-api-with-kong-gateway">Scenario: Securing a Microservice API with Kong Gateway</h3>
+<p><strong>Context</strong>: A company is migrating from a monolithic API to microservices. Each microservice has its own REST API. The security team needs to implement centralized authentication, rate limiting, and request validation without modifying each service.</p>
+<p><strong>Approach</strong>:</p>
+<ol>
+<li>Deploy Kong Gateway as the single entry point, routing traffic to 8 backend microservices</li>
+<li>Configure JWT validation plugin to verify tokens against the company&#39;s Keycloak IdP</li>
+<li>Apply rate limiting: 60 requests/minute for regular users, 300/minute for premium users, identified by JWT claims</li>
+<li>Enable OAS validation plugin to reject requests that do not match the OpenAPI spec (blocks mass assignment and injection)</li>
+<li>Configure mTLS for service-to-service communication behind the gateway</li>
+<li>Set up response transformer to remove Server and X-Powered-By headers and add security headers</li>
+<li>Integrate with AWS WAF for SQL injection and XSS protection rules</li>
+<li>Configure access logging to CloudWatch with security metric filters and alerting</li>
+</ol>
+<p><strong>Pitfalls</strong>:</p>
+<ul>
+<li>Relying solely on the gateway for authorization when backend services also need to verify permissions</li>
+<li>Not configuring rate limiting per authenticated user (per-IP only allows attackers to bypass with IP rotation)</li>
+<li>Using verbose error responses from the gateway that reveal internal service architecture</li>
+<li>Not testing the gateway configuration with security tools after deployment</li>
+<li>Missing mutual TLS between the gateway and backend services, allowing direct backend access</li>
+</ul>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>## API Gateway Security Configuration Report
+
+**Gateway**: Kong 3.5 (Kubernetes deployment)
+**Backend Services**: 8 microservices
+**Date**: 2024-12-15
+
+### Security Controls Implemented
+
+| Control | Plugin/Feature | Configuration |
+|---------|---------------|---------------|
+| Authentication | JWT Plugin | Cognito IdP, 1-hour max TTL |
+| Rate Limiting | Rate Limiting Plugin | 60 req/min (user), Redis-backed |
+| Request Validation | OAS Validation | Strict mode, no additional properties |
+| TLS | Kong TLS | TLS 1.3 only, HSTS enabled |
+| mTLS | mTLS Auth Plugin | Client cert required for admin APIs |
+| WAF | AWS WAF | SQLi, XSS, rate-based rules |
+| Headers | Response Transformer | Server header removed, security headers added |
+| Logging | HTTP Log Plugin | CloudWatch, security metric filters |
+
+### Verification Results
+
+- JWT validation: Expired/invalid tokens correctly rejected (tested 50 payloads)
+- Rate limiting: Enforced at 60 req/min, 429 returned with Retry-After header
+- Request validation: Malformed requests rejected with 400 (tested 30 invalid payloads)
+- mTLS: Requests without client certificate rejected with 401
+- WAF: SQL injection payloads blocked (tested top 100 SQLi patterns)</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/api-security">API security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>implementing-api-gateway-security-controls</code></li>
+<li>MITRE ATT&amp;CK: T1190, T1059.007, T1552.001, T1078.004, T1530</li>
+<li>NIST CSF: PR.PS-01, ID.RA-01, PR.DS-10, DE.CM-01</li>
+<li>Tools: <a href="/wiki/security-tools#t-kong-gateway">Kong Gateway</a>, <a href="/wiki/security-tools#t-aws-api-gateway">AWS API Gateway</a>, <a href="/wiki/security-tools#t-azure-api-management">Azure API Management</a>, <a href="/wiki/security-tools#t-apigee-google-cloud">Apigee (Google Cloud)</a>, <a href="/wiki/security-tools#t-envoy-proxy">Envoy Proxy</a></li>
+<li><a href="/skills/implementing-api-gateway-security-controls/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/analyzing-api-gateway-access-logs">Analyzing API Gateway Access Logs</a></li><li><a href="/wiki/guides/securing-api-gateway-with-aws-waf">Securing API Gateway with AWS WAF</a></li><li><a href="/wiki/guides/implementing-api-abuse-detection-with-rate-limiting">Implementing API Abuse Detection with Rate Limiting</a></li><li><a href="/wiki/guides/implementing-ddos-mitigation-with-cloudflare">Implementing DDoS Mitigation with Cloudflare</a></li><li><a href="/wiki/guides/implementing-api-schema-validation-security">Implementing API Schema Validation Security</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

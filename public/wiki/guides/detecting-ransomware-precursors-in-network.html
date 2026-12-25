@@ -1,0 +1,373 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Detecting Ransomware Precursors in Network Traffic | risks.dev</title>
+<meta name="description" content="Detects early-stage ransomware indicators in network traffic before encryption begins, including initial access broker activity, command-and-control...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/detecting-ransomware-precursors-in-network">
+<meta property="og:title" content="Detecting Ransomware Precursors in Network Traffic | risks.dev">
+<meta property="og:description" content="Detects early-stage ransomware indicators in network traffic before encryption begins, including initial access broker activity, command-and-control...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/detecting-ransomware-precursors-in-network">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/guides?filter=ransomware-defense">Ransomware defense</a></nav>
+<h1>Detecting Ransomware Precursors in Network Traffic</h1>
+<p class="lead">Detects early-stage ransomware indicators in network traffic before encryption begins, including initial access broker activity, command-and-control beaconing, credential harvesting, reconnaissance scanning, and staging behavior. Uses network detection tools (Zeek, Suricata, Arkime), SIEM correlation rules, and threat intelligence feeds to identify ransomware precursor patterns such as Cobalt Strike beacons, Mimikatz network signatures, and RDP brute-force attempts. Activates for requests involving pre-ransomware detection, network-based ransomware indicators, or early warning ransomware monitoring.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>Building detection rules for pre-ransomware network activity (the average time from Cobalt Strike deployment to encryption is 17 minutes)</li>
+<li>Monitoring for initial access broker (IAB) indicators that precede ransomware deployment</li>
+<li>Creating SIEM correlation rules that chain multiple precursor events into high-confidence alerts</li>
+<li>Tuning network detection systems to distinguish ransomware staging from normal administrative activity</li>
+<li>Investigating suspicious network patterns that may indicate ransomware operators have established a foothold</li>
+</ul>
+<p><strong>Do not use</strong> for post-encryption response (see recovering-from-ransomware-attack). This skill focuses on the pre-encryption detection window where containment can prevent data loss.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Network detection platform (Zeek/Bro, Suricata, or Arkime/Moloch) deployed on network TAP or SPAN ports</li>
+<li>SIEM platform (Splunk, Elastic Security, Microsoft Sentinel, or QRadar) ingesting network logs</li>
+<li>Threat intelligence feeds covering ransomware IOCs (CISA, abuse.ch, OTX, MISP)</li>
+<li>Network flow data (NetFlow/IPFIX) from core routers and firewalls</li>
+<li>DNS query logging from internal resolvers</li>
+<li>Full packet capture capability for incident investigation</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-identify-ransomware-kill-chain-phases-in-network-traffic">Step 1: Identify Ransomware Kill Chain Phases in Network Traffic</h3>
+<p>Map network-observable indicators to each pre-encryption phase:</p>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Kill Chain Phase</th>
+<th>Network Indicators</th>
+<th>Detection Source</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Initial Access</td>
+<td>RDP brute force, VPN credential stuffing, phishing callback</td>
+<td>Firewall logs, IDS, proxy logs</td>
+</tr>
+<tr>
+<td>C2 Establishment</td>
+<td>Cobalt Strike beacons (HTTPS/DNS), Sliver/Brute Ratel callbacks</td>
+<td>Zeek SSL/HTTP logs, DNS logs</td>
+</tr>
+<tr>
+<td>Credential Harvesting</td>
+<td>NTLM relay, Kerberoasting, DCSync traffic</td>
+<td>Zeek Kerberos/NTLM logs, DC logs</td>
+</tr>
+<tr>
+<td>Reconnaissance</td>
+<td>Internal port scanning, AD enumeration (LDAP/SMB)</td>
+<td>Zeek conn.log, flow data</td>
+</tr>
+<tr>
+<td>Lateral Movement</td>
+<td>PsExec/WMI/WinRM traffic, RDP pivoting, SMB file copies</td>
+<td>Zeek SMB/DCE-RPC logs</td>
+</tr>
+<tr>
+<td>Staging</td>
+<td>Data aggregation, archive creation, cloud upload prep</td>
+<td>Proxy logs, DNS logs, DLP</td>
+</tr>
+</tbody></table></div>
+<h3 id="s-step-2-deploy-network-detection-rules">Step 2: Deploy Network Detection Rules</h3>
+<p><strong>Suricata rules for common ransomware precursors:</strong></p>
+<pre tabindex="0"><code># Cobalt Strike default HTTPS beacon profile detection
+alert tls $HOME_NET any -&gt; $EXTERNAL_NET any (msg:&quot;RANSOMWARE PRECURSOR - Cobalt Strike Default TLS Certificate&quot;; tls.cert_subject; content:&quot;Major Cobalt Strike&quot;; sid:3000001; rev:1;)
+
+# Cobalt Strike DNS beacon
+alert dns $HOME_NET any -&gt; any 53 (msg:&quot;RANSOMWARE PRECURSOR - Cobalt Strike DNS Beacon Pattern&quot;; dns.query; pcre:&quot;/^[a-z0-9]{3}\.[a-z]{4,8}\./&quot;; threshold:type both, track by_src, count 50, seconds 60; sid:3000002; rev:1;)
+
+# Mimikatz network signature (DCSync - DRS GetNCChanges)
+alert tcp $HOME_NET any -&gt; $HOME_NET 135 (msg:&quot;RANSOMWARE PRECURSOR - Possible DCSync/Mimikatz&quot;; content:&quot;|05 00 0b|&quot;; offset:0; depth:3; content:&quot;|e3 51 4d 2b 4b 47 15 d2|&quot;; sid:3000003; rev:1;)
+
+# Internal network scanning (many connections, few bytes)
+alert tcp $HOME_NET any -&gt; $HOME_NET any (msg:&quot;RANSOMWARE PRECURSOR - Internal Port Scan&quot;; flags:S; threshold:type both, track by_src, count 100, seconds 10; sid:3000004; rev:1;)
+
+# PsExec service installation over SMB
+alert tcp $HOME_NET any -&gt; $HOME_NET 445 (msg:&quot;RANSOMWARE PRECURSOR - PsExec Service Install&quot;; content:&quot;|ff|SMB&quot;; content:&quot;PSEXESVC&quot;; nocase; sid:3000005; rev:1;)
+
+# RDP brute force from internal host (lateral movement)
+alert tcp $HOME_NET any -&gt; $HOME_NET 3389 (msg:&quot;RANSOMWARE PRECURSOR - Internal RDP Brute Force&quot;; flow:to_server,established; threshold:type both, track by_src, count 20, seconds 60; sid:3000006; rev:1;)
+
+# Large SMB file transfer (data staging)
+alert tcp $HOME_NET any -&gt; $HOME_NET 445 (msg:&quot;RANSOMWARE PRECURSOR - Large SMB Transfer Possible Staging&quot;; flow:to_server,established; dsize:&gt;60000; threshold:type both, track by_src, count 100, seconds 300; sid:3000007; rev:1;)</code></pre>
+<p><strong>Zeek scripts for behavioral detection:</strong></p>
+<pre tabindex="0"><code># detect_ransomware_precursors.zeek
+# Detect high volume of failed SMB connections (credential testing)
+
+@load base/protocols/smb
+
+module RansomwarePrecursor;
+
+export {
+    redef enum Notice::Type += {
+        SMB_Brute_Force,
+        Suspicious_Internal_Scan,
+        Excessive_DNS_Queries,
+        SMB_Admin_Share_Access,
+    };
+
+    const smb_fail_threshold = 10 &amp;redef;
+    const scan_threshold = 50 &amp;redef;
+    const dns_query_threshold = 200 &amp;redef;
+}
+
+global smb_fail_count: table[addr] of count &amp;default=0 &amp;create_expire=5min;
+global conn_count: table[addr] of set[addr] &amp;create_expire=1min;
+
+event smb2_message(c: connection, hdr: SMB2::Header, is_orig: bool) {
+    if (hdr$status != 0) {
+        ++smb_fail_count[c$id$orig_h];
+        if (smb_fail_count[c$id$orig_h] &gt;= smb_fail_threshold) {
+            NOTICE([$note=SMB_Brute_Force,
+                    $msg=fmt(&quot;Host %s has %d failed SMB attempts&quot;, c$id$orig_h, smb_fail_count[c$id$orig_h]),
+                    $src=c$id$orig_h,
+                    $identifier=cat(c$id$orig_h)]);
+        }
+    }
+}
+
+event new_connection(c: connection) {
+    if (c$id$orig_h in Site::local_nets &amp;&amp; c$id$resp_h in Site::local_nets) {
+        if (c$id$orig_h !in conn_count)
+            conn_count[c$id$orig_h] = set();
+        add conn_count[c$id$orig_h][c$id$resp_h];
+        if (|conn_count[c$id$orig_h]| &gt;= scan_threshold) {
+            NOTICE([$note=Suspicious_Internal_Scan,
+                    $msg=fmt(&quot;Host %s connected to %d internal hosts in 1 min&quot;, c$id$orig_h, |conn_count[c$id$orig_h]|),
+                    $src=c$id$orig_h,
+                    $identifier=cat(c$id$orig_h)]);
+        }
+    }
+}</code></pre>
+<h3 id="s-step-3-create-siem-correlation-rules">Step 3: Create SIEM Correlation Rules</h3>
+<p><strong>Splunk correlation for ransomware precursor chain:</strong></p>
+<pre tabindex="0"><code>| tstats count FROM datamodel=Network_Traffic
+  WHERE earliest=-24h All_Traffic.dest_port IN (445, 135, 139, 3389, 5985, 5986)
+    AND All_Traffic.src_ip IN 10.0.0.0/8
+    AND All_Traffic.dest_ip IN 10.0.0.0/8
+  BY All_Traffic.src_ip, All_Traffic.dest_port, _time span=1h
+| stats dc(All_Traffic.dest_port) as port_count,
+        values(All_Traffic.dest_port) as ports,
+        count as total_conns
+  BY All_Traffic.src_ip
+| where port_count &gt;= 3 AND total_conns &gt; 50
+| rename All_Traffic.src_ip as src_ip
+| lookup threat_intel_ioc ip as src_ip OUTPUT threat_type
+| eval risk_score = case(
+    port_count &gt;= 5 AND total_conns &gt; 200, &quot;CRITICAL&quot;,
+    port_count &gt;= 3 AND total_conns &gt; 50, &quot;HIGH&quot;,
+    1=1, &quot;MEDIUM&quot;)
+| table src_ip, ports, port_count, total_conns, risk_score, threat_type</code></pre>
+<p><strong>Microsoft Sentinel KQL - Ransomware precursor correlation:</strong></p>
+<pre tabindex="0"><code>let timeframe = 24h;
+let RDPBruteForce = SecurityEvent
+| where TimeGenerated &gt; ago(timeframe)
+| where EventID == 4625
+| where LogonType == 10
+| summarize FailedRDP = count() by TargetAccount, IpAddress, bin(TimeGenerated, 1h)
+| where FailedRDP &gt; 10;
+let SuspiciousSMB = SecurityEvent
+| where TimeGenerated &gt; ago(timeframe)
+| where EventID == 5145
+| where ShareName has &quot;ADMIN$&quot; or ShareName has &quot;C$&quot; or ShareName has &quot;IPC$&quot;
+| summarize AdminShareAccess = count() by SubjectUserName, IpAddress, bin(TimeGenerated, 1h)
+| where AdminShareAccess &gt; 5;
+let ServiceInstalls = SecurityEvent
+| where TimeGenerated &gt; ago(timeframe)
+| where EventID == 7045
+| where ServiceName has_any (&quot;PSEXESVC&quot;, &quot;meterpreter&quot;, &quot;beacon&quot;);
+RDPBruteForce
+| join kind=inner SuspiciousSMB on IpAddress
+| project TimeGenerated, IpAddress, TargetAccount, FailedRDP, SubjectUserName, AdminShareAccess
+| extend AlertTitle = &quot;Ransomware Precursor: RDP Brute Force + Admin Share Access&quot;</code></pre>
+<h3 id="s-step-4-integrate-threat-intelligence">Step 4: Integrate Threat Intelligence</h3>
+<p>Configure automated IOC feeds for known ransomware infrastructure:</p>
+<pre tabindex="0"><code># Download and update ransomware C2 blocklists
+# abuse.ch Feodo Tracker (Cobalt Strike, TrickBot, BazarLoader C2s)
+curl -s https://feodotracker.abuse.ch/downloads/ipblocklist.csv | \
+  grep -v &quot;^#&quot; | cut -d, -f2 &gt; /opt/threat-intel/feodo_ips.txt
+
+# abuse.ch URLhaus (malware distribution URLs)
+curl -s https://urlhaus.abuse.ch/downloads/csv_recent/ | \
+  grep -v &quot;^#&quot; | cut -d, -f3 &gt; /opt/threat-intel/urlhaus_urls.txt
+
+# abuse.ch ThreatFox (ransomware IOCs)
+curl -s https://threatfox.abuse.ch/export/csv/recent/ | \
+  grep -i &quot;ransomware&quot; | cut -d, -f3 &gt; /opt/threat-intel/ransomware_iocs.txt
+
+# CISA Known Exploited Vulnerabilities (initial access vectors)
+curl -s https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json | \
+  python3 -c &quot;import json,sys; data=json.load(sys.stdin); [print(v['cveID'],v['vendorProject'],v['product']) for v in data['vulnerabilities'] if 'ransomware' in v.get('knownRansomwareCampaignUse','').lower()]&quot;</code></pre>
+<h3 id="s-step-5-establish-alert-triage-and-escalation">Step 5: Establish Alert Triage and Escalation</h3>
+<p>Define triage procedures based on precursor confidence level:</p>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Alert Type</th>
+<th>Confidence</th>
+<th>Response Time</th>
+<th>Action</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Confirmed Cobalt Strike beacon</td>
+<td>High</td>
+<td>15 minutes</td>
+<td>Isolate host immediately, trigger IR</td>
+</tr>
+<tr>
+<td>DCSync/Kerberoasting from non-DC</td>
+<td>High</td>
+<td>15 minutes</td>
+<td>Disable account, isolate host, trigger IR</td>
+</tr>
+<tr>
+<td>Internal port scan + admin share access</td>
+<td>Medium-High</td>
+<td>30 minutes</td>
+<td>Investigate source host, check EDR telemetry</td>
+</tr>
+<tr>
+<td>RDP brute force from internal host</td>
+<td>Medium</td>
+<td>1 hour</td>
+<td>Verify if legitimate admin activity, check host</td>
+</tr>
+<tr>
+<td>Unusual DNS query volume</td>
+<td>Low-Medium</td>
+<td>4 hours</td>
+<td>Check for DNS tunneling, correlate with other alerts</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>Ransomware Precursor</strong></td>
+<td>Network activity that precedes ransomware encryption, including C2 communication, lateral movement, and data staging</td>
+</tr>
+<tr>
+<td><strong>Dwell Time</strong></td>
+<td>Time between initial compromise and ransomware deployment, averaging 21 days but sometimes as short as 17 minutes</td>
+</tr>
+<tr>
+<td><strong>Initial Access Broker (IAB)</strong></td>
+<td>Threat actors who sell compromised network access to ransomware operators on dark web markets</td>
+</tr>
+<tr>
+<td><strong>Beaconing</strong></td>
+<td>Periodic C2 callbacks from implants (Cobalt Strike, Sliver) that can be detected by analyzing connection timing patterns</td>
+</tr>
+<tr>
+<td><strong>Kerberoasting</strong></td>
+<td>Credential harvesting technique requesting Kerberos service tickets for offline cracking, detectable via unusual TGS-REQ patterns</td>
+</tr>
+<tr>
+<td><strong>DCSync</strong></td>
+<td>Technique using Directory Replication Service to extract password hashes from domain controllers, critical ransomware precursor</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>Zeek (formerly Bro)</strong>: Network analysis framework generating structured logs for SMB, Kerberos, DNS, HTTP, and TLS connections</li>
+<li><strong>Suricata</strong>: High-performance IDS/IPS with protocol analysis and multi-threading support for ransomware signature detection</li>
+<li><strong>Arkime (formerly Moloch)</strong>: Full packet capture and search platform for deep forensic investigation of network events</li>
+<li><strong>RITA (Real Intelligence Threat Analytics)</strong>: Open-source tool for detecting beaconing, DNS tunneling, and long connections in Zeek logs</li>
+<li><strong>AC-Hunter</strong>: Network threat hunting platform from Active Countermeasures for beacon detection and C2 identification</li>
+</ul>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<h3 id="s-scenario-detecting-lockbit-precursors-in-a-manufacturing-network">Scenario: Detecting LockBit Precursors in a Manufacturing Network</h3>
+<p><strong>Context</strong>: A manufacturing company&#39;s SOC receives an alert for unusual SMB traffic from a workstation (10.1.5.42) in the engineering department. The workstation connected to 47 internal hosts on port 445 within 5 minutes at 2:00 AM.</p>
+<p><strong>Approach</strong>:</p>
+<ol>
+<li>Zeek conn.log analysis shows 10.1.5.42 initiated connections to 47 unique internal IPs on port 445, 135, and 3389 between 01:55-02:05</li>
+<li>Zeek ssl.log reveals an outbound HTTPS connection to 185.x.x.x every 60 seconds with consistent 48-byte payloads (Cobalt Strike beacon pattern)</li>
+<li>RITA beacon analysis confirms high beacon score (0.96) for the external IP with 60-second jitter</li>
+<li>Zeek kerberos.log shows TGS-REQ for multiple SPN accounts from 10.1.5.42 (Kerberoasting)</li>
+<li>SMB tree_connect events show access to ADMIN$ shares on 12 hosts (lateral movement staging)</li>
+<li>Containment: Host isolated, credentials for engineering user reset, blocking rule for C2 IP deployed</li>
+<li>Full IR initiated before ransomware deployment could begin</li>
+</ol>
+<p><strong>Pitfalls</strong>:</p>
+<ul>
+<li>Dismissing internal port scans as vulnerability scanner activity without verifying the source is an authorized scanner</li>
+<li>Not correlating individual low-severity alerts (DNS anomaly + SMB access + failed logins) into a high-severity chain</li>
+<li>Setting detection thresholds too high to avoid false positives, missing low-and-slow reconnaissance</li>
+<li>Ignoring encrypted traffic analysis (JA3/JA4 fingerprinting) that can identify Cobalt Strike even in TLS tunnels</li>
+</ul>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>## Ransomware Precursor Detection Alert
+
+**Alert ID**: [SIEM-generated ID]
+**Detection Time**: [Timestamp]
+**Source Host**: [IP / Hostname]
+**Confidence**: [High / Medium / Low]
+**Kill Chain Phase**: [Initial Access / C2 / Credential Harvest / Recon / Lateral Movement / Staging]
+
+### Indicators Detected
+| Indicator | Source | Detail | MITRE ATT&amp;CK |
+|-----------|--------|--------|--------------|
+| [Type] | [Zeek/Suricata/SIEM] | [Description] | [T-ID] |
+
+### Correlation Chain
+1. [Timestamp] - [Event 1]
+2. [Timestamp] - [Event 2]
+3. [Timestamp] - [Event 3]
+
+### Recommended Actions
+- [ ] Isolate source host from network
+- [ ] Check EDR telemetry for host-based indicators
+- [ ] Reset credentials for affected user accounts
+- [ ] Block identified C2 infrastructure
+- [ ] Escalate to incident response team</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/guides?filter=ransomware-defense">Ransomware defense</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>detecting-ransomware-precursors-in-network</code></li>
+<li>MITRE ATT&amp;CK: T1078, T1190, T1059, T1003, T1110</li>
+<li>NIST CSF: PR.DS-11, RS.MA-01, RC.RP-01, PR.IR-01</li>
+<li>Tools: <a href="/wiki/security-tools#t-zeek-formerly-bro">Zeek (formerly Bro)</a>, <a href="/wiki/security-tools#t-suricata">Suricata</a>, <a href="/wiki/security-tools#t-arkime-formerly-moloch">Arkime (formerly Moloch)</a>, <a href="/wiki/security-tools#t-rita-real-intelligence-threat-analytics">RITA (Real Intelligence Threat Analytics)</a>, <a href="/wiki/security-tools#t-ac-hunter">AC-Hunter</a></li>
+<li><a href="/skills/detecting-ransomware-precursors-in-network/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/deploying-ransomware-canary-files">Deploying Ransomware Canary Files</a></li><li><a href="/wiki/guides/implementing-honeypot-for-ransomware-detection">Implementing Honeypot for Ransomware Detection</a></li><li><a href="/wiki/guides/implementing-ransomware-backup-strategy">Implementing Ransomware Backup Strategy</a></li><li><a href="/wiki/guides/performing-ransomware-tabletop-exercise">Performing Ransomware Tabletop Exercise</a></li><li><a href="/wiki/guides/recovering-from-ransomware-attack">Recovering from Ransomware Attack</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

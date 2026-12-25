@@ -1,0 +1,278 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Analyzing Network Traffic for Incidents | risks.dev</title>
+<meta name="description" content="Analyzes network traffic captures and flow data to identify adversary activity during security incidents, including command-and-control communications,...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/analyzing-network-traffic-for-incidents">
+<meta property="og:title" content="Analyzing Network Traffic for Incidents | risks.dev">
+<meta property="og:description" content="Analyzes network traffic captures and flow data to identify adversary activity during security incidents, including command-and-control communications,...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/analyzing-network-traffic-for-incidents">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/incident-response">Incident response</a></nav>
+<h1>Analyzing Network Traffic for Incidents</h1>
+<p class="lead">Analyzes network traffic captures and flow data to identify adversary activity during security incidents, including command-and-control communications, lateral movement, data exfiltration, and exploitation attempts. Uses Wireshark, Zeek, and NetFlow analysis techniques. Activates for requests involving network traffic analysis, packet capture investigation, PCAP analysis, network forensics, C2 traffic detection, or exfiltration detection.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>SIEM alerts on anomalous network traffic patterns requiring deeper investigation</li>
+<li>C2 beaconing is suspected and needs confirmation through packet-level analysis</li>
+<li>Data exfiltration volume or destination must be quantified from network evidence</li>
+<li>Lateral movement between systems needs to be traced through network connections</li>
+<li>An IDS/IPS alert requires packet-level validation to confirm or dismiss</li>
+</ul>
+<p><strong>Do not use</strong> for host-based forensic analysis (process execution, file system artifacts); use endpoint forensics tools instead.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Full packet capture (PCAP) infrastructure or on-demand capture capability (network tap, SPAN port)</li>
+<li>Wireshark installed on the analysis workstation with appropriate display filters knowledge</li>
+<li>Zeek (formerly Bro) deployed for network metadata generation (conn.log, dns.log, http.log, ssl.log)</li>
+<li>NetFlow/IPFIX collection from network devices for traffic flow analysis</li>
+<li>Network architecture diagram showing VLAN layout, firewall placement, and monitoring points</li>
+<li>Threat intelligence feeds for correlating observed network indicators</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-capture-or-acquire-network-traffic">Step 1: Capture or Acquire Network Traffic</h3>
+<p>Obtain the relevant traffic data for the investigation:</p>
+<p><strong>Live Capture (if incident is active):</strong></p>
+<pre tabindex="0"><code># Capture on specific interface filtering by host
+tcpdump -i eth0 -w capture.pcap host 10.1.5.42
+
+# Capture C2 traffic to specific external IP
+tcpdump -i eth0 -w c2_traffic.pcap host 185.220.101.42
+
+# Capture with rotation (1GB files, keep 10)
+tcpdump -i eth0 -w capture_%Y%m%d%H%M.pcap -C 1000 -W 10</code></pre>
+<p><strong>From Existing Infrastructure:</strong></p>
+<ul>
+<li>Export PCAP from full packet capture appliance (Arkime/Moloch, ExtraHop, Corelight)</li>
+<li>Pull Zeek logs from the Zeek cluster for the investigation timeframe</li>
+<li>Export NetFlow data from network devices for high-level traffic analysis</li>
+</ul>
+<h3 id="s-step-2-identify-c2-communications">Step 2: Identify C2 Communications</h3>
+<p>Detect command-and-control traffic patterns:</p>
+<p><strong>Beaconing Detection (Zeek conn.log):</strong></p>
+<pre tabindex="0"><code># Extract connections to external IPs with regular intervals
+cat conn.log | zeek-cut ts id.orig_h id.resp_h id.resp_p duration orig_bytes resp_bytes \
+  | awk '$4 ~ /^185\.220/' | sort -t. -k1,1n -k2,2n</code></pre>
+<p><strong>Wireshark Beacon Analysis:</strong></p>
+<pre tabindex="0"><code># Filter for traffic to suspected C2 IP
+ip.addr == 185.220.101.42
+
+# Filter HTTPS traffic to non-standard ports
+tcp.port != 443 &amp;&amp; ssl
+
+# Filter DNS queries for suspicious domains
+dns.qry.name contains &quot;evil&quot; or dns.qry.name matches &quot;^[a-z0-9]{32}\.&quot;
+
+# Filter HTTP POST (common C2 check-in method)
+http.request.method == &quot;POST&quot; &amp;&amp; ip.dst == 185.220.101.42</code></pre>
+<p>Beaconing characteristics to identify:</p>
+<ul>
+<li>Regular time intervals between connections (e.g., every 60 seconds with 10-15% jitter)</li>
+<li>Consistent packet sizes in requests and responses</li>
+<li>HTTPS to external IPs not associated with legitimate CDNs or services</li>
+<li>DNS queries with high entropy subdomains (DNS tunneling indicator)</li>
+</ul>
+<h3 id="s-step-3-analyze-lateral-movement-traffic">Step 3: Analyze Lateral Movement Traffic</h3>
+<p>Trace adversary movement between internal systems:</p>
+<pre tabindex="0"><code>Key protocols for lateral movement detection:
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+SMB (TCP 445):     PsExec, file share access, ransomware propagation
+RDP (TCP 3389):    Remote desktop sessions
+WinRM (TCP 5985):  PowerShell remoting
+WMI (TCP 135):     Remote command execution
+SSH (TCP 22):      Linux lateral movement
+DCE/RPC (TCP 135): DCOM-based lateral movement</code></pre>
+<p><strong>Wireshark Filters for Lateral Movement:</strong></p>
+<pre tabindex="0"><code># SMB lateral movement
+smb2 &amp;&amp; ip.src == 10.1.5.42 &amp;&amp; ip.dst != 10.1.5.42
+
+# RDP connections from compromised host
+tcp.dstport == 3389 &amp;&amp; ip.src == 10.1.5.42
+
+# Kerberos ticket requests (potential pass-the-ticket)
+kerberos.msg_type == 12 &amp;&amp; ip.src == 10.1.5.42
+
+# NTLM authentication (potential pass-the-hash)
+ntlmssp.auth.username &amp;&amp; ip.src == 10.1.5.42</code></pre>
+<h3 id="s-step-4-detect-data-exfiltration">Step 4: Detect Data Exfiltration</h3>
+<p>Identify unauthorized data transfers leaving the network:</p>
+<pre tabindex="0"><code># Identify large outbound transfers in Zeek conn.log
+cat conn.log | zeek-cut ts id.orig_h id.resp_h id.resp_p orig_bytes \
+  | awk '$5 &gt; 100000000' | sort -t$'\t' -k5 -rn
+
+# DNS tunneling detection (high volume of TXT queries)
+cat dns.log | zeek-cut query qtype | grep TXT | cut -f1 \
+  | rev | cut -d. -f1,2 | rev | sort | uniq -c | sort -rn | head
+
+# Unusual protocol usage (ICMP tunneling, DNS over HTTPS)
+cat conn.log | zeek-cut proto id.resp_p orig_bytes | awk '$1 == &quot;icmp&quot; &amp;&amp; $3 &gt; 1000'</code></pre>
+<p><strong>Wireshark Exfiltration Filters:</strong></p>
+<pre tabindex="0"><code># Large HTTP POST uploads
+http.request.method == &quot;POST&quot; &amp;&amp; tcp.len &gt; 10000
+
+# FTP data transfers
+ftp-data &amp;&amp; ip.src == 10.0.0.0/8
+
+# DNS with large TXT responses (tunneling)
+dns.resp.type == 16 &amp;&amp; dns.resp.len &gt; 200</code></pre>
+<h3 id="s-step-5-extract-and-correlate-iocs">Step 5: Extract and Correlate IOCs</h3>
+<p>Pull network-based indicators from traffic analysis:</p>
+<ul>
+<li>External IP addresses contacted by compromised hosts</li>
+<li>Domains resolved via DNS during the incident timeframe</li>
+<li>URLs accessed via HTTP/HTTPS (if SSL inspection is in place)</li>
+<li>TLS certificate details (subject, issuer, serial number, JA3/JA3S hashes)</li>
+<li>User-Agent strings from HTTP requests</li>
+<li>File transfers captured in PCAP (extract using Wireshark Export Objects)</li>
+</ul>
+<h3 id="s-step-6-document-network-forensic-findings">Step 6: Document Network Forensic Findings</h3>
+<p>Compile analysis into a structured report with evidence references:</p>
+<ul>
+<li>Reference specific PCAP files, frame numbers, and timestamps for each finding</li>
+<li>Include packet captures of key evidence as screenshots or exported PDFs</li>
+<li>Map network activity to the incident timeline</li>
+<li>Correlate network findings with host-based evidence from endpoint forensics</li>
+</ul>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>PCAP (Packet Capture)</strong></td>
+<td>File format storing raw network packets captured from a network interface for offline analysis</td>
+</tr>
+<tr>
+<td><strong>Beaconing</strong></td>
+<td>Regular, periodic network connections from a compromised host to a C2 server, identifiable by consistent timing intervals</td>
+</tr>
+<tr>
+<td><strong>JA3/JA3S</strong></td>
+<td>TLS client and server fingerprinting method based on the ClientHello and ServerHello parameters; unique per application</td>
+</tr>
+<tr>
+<td><strong>NetFlow/IPFIX</strong></td>
+<td>Network traffic metadata (source, destination, ports, bytes, duration) collected by routers and switches without full packet capture</td>
+</tr>
+<tr>
+<td><strong>DNS Tunneling</strong></td>
+<td>Technique encoding data in DNS queries and responses to exfiltrate data or maintain C2 through DNS protocol</td>
+</tr>
+<tr>
+<td><strong>Network Tap</strong></td>
+<td>Hardware device that creates an exact copy of network traffic for monitoring without impacting network performance</td>
+</tr>
+<tr>
+<td><strong>Zeek Logs</strong></td>
+<td>Structured metadata logs generated by the Zeek network analysis framework covering connections, DNS, HTTP, SSL, and more</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>Wireshark</strong>: Open-source packet analyzer for deep inspection of network protocols at the packet level</li>
+<li><strong>Zeek (formerly Bro)</strong>: Network analysis framework generating structured metadata logs from live or captured traffic</li>
+<li><strong>Arkime (formerly Moloch)</strong>: Open-source full packet capture and search platform for large-scale network forensics</li>
+<li><strong>NetworkMiner</strong>: Network forensic analysis tool for extracting files, images, and credentials from PCAP files</li>
+<li><strong>RITA (Real Intelligence Threat Analytics)</strong>: Open-source beacon detection and DNS tunneling analysis tool for Zeek logs</li>
+</ul>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<h3 id="s-scenario-confirming-c2-beaconing-and-quantifying-exfiltration">Scenario: Confirming C2 Beaconing and Quantifying Exfiltration</h3>
+<p><strong>Context</strong>: EDR detects a suspicious process on a workstation but cannot determine the volume of data exfiltrated. Network team provides PCAP from the full packet capture appliance covering the incident timeframe.</p>
+<p><strong>Approach</strong>:</p>
+<ol>
+<li>Filter PCAP to traffic from the compromised host IP to external destinations</li>
+<li>Identify the C2 channel by analyzing connection timing patterns (beacon detection)</li>
+<li>Extract TLS certificate and JA3 hash from the C2 connection for IOC generation</li>
+<li>Calculate total bytes transferred to C2 infrastructure over the incident duration</li>
+<li>Check for additional exfiltration channels (DNS tunneling, cloud storage uploads)</li>
+<li>Extract any unencrypted files transferred using Wireshark Export Objects feature</li>
+</ol>
+<p><strong>Pitfalls</strong>:</p>
+<ul>
+<li>Analyzing only HTTP traffic when C2 is operating over HTTPS without SSL inspection</li>
+<li>Missing DNS tunneling because the data volume per query is small (but total over time is significant)</li>
+<li>Not correlating network timestamps with endpoint timestamps (timezone mismatches)</li>
+<li>Overlooking legitimate cloud services abused for exfiltration (OneDrive, Google Drive, Dropbox)</li>
+</ul>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>NETWORK TRAFFIC ANALYSIS REPORT
+=================================
+Incident:         INC-2025-1547
+Analyst:          [Name]
+Capture Source:   Arkime full packet capture
+Analysis Period:  2025-11-15 14:00 UTC - 2025-11-15 18:00 UTC
+Total PCAP Size:  4.7 GB
+
+C2 COMMUNICATIONS
+Source:           10.1.5.42 (WKSTN-042)
+Destination:      185.220.101.42:443 (HTTPS)
+Beacon Interval:  60 seconds ± 12% jitter
+Sessions:         237 connections over 4 hours
+JA3 Hash:         a0e9f5d64349fb13191bc781f81f42e1
+TLS Certificate:  CN=update.evil[.]com (self-signed)
+Total Data Sent:  147 MB (outbound)
+Total Data Recv:  2.3 MB (inbound - commands)
+
+LATERAL MOVEMENT
+10.1.5.42 → 10.1.10.15 (SMB, TCP 445) - 14:35 UTC
+10.1.5.42 → 10.1.10.20 (RDP, TCP 3389) - 14:42 UTC
+10.1.5.42 → 10.1.1.5  (LDAP, TCP 389) - 15:10 UTC
+
+EXFILTRATION SUMMARY
+Protocol:         HTTPS to C2 server
+Volume:           147 MB outbound
+Duration:         14:23 UTC - 18:00 UTC
+Files Extracted:  [list if recoverable from unencrypted channels]
+
+DNS ANALYSIS
+Suspicious Queries: 0 DNS tunneling indicators
+DGA Detection:      0 algorithmically generated domains
+
+EVIDENCE REFERENCES
+PCAP File:        INC-2025-1547_capture.pcap (SHA-256: ...)
+Zeek Logs:        /logs/zeek/2025-11-15/ (conn.log, ssl.log, dns.log)</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/incident-response">Incident response</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>analyzing-network-traffic-for-incidents</code></li>
+<li>MITRE ATT&amp;CK: T1071, T1095, T1573, T1572</li>
+<li>NIST CSF: RS.MA-01, RS.MA-02, RS.AN-03, RC.RP-01</li>
+<li>Tools: <a href="/wiki/security-tools#t-wireshark">Wireshark</a>, <a href="/wiki/security-tools#t-zeek-formerly-bro">Zeek (formerly Bro)</a>, <a href="/wiki/security-tools#t-arkime-formerly-moloch">Arkime (formerly Moloch)</a>, <a href="/wiki/security-tools#t-networkminer">NetworkMiner</a>, <a href="/wiki/security-tools#t-rita-real-intelligence-threat-analytics">RITA (Real Intelligence Threat Analytics)</a></li>
+<li><a href="/skills/analyzing-network-traffic-for-incidents/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/implementing-network-traffic-analysis-with-arkime">Implementing Network Traffic Analysis with Arkime</a></li><li><a href="/wiki/guides/performing-network-forensics-with-wireshark">Performing Network Forensics with Wireshark</a></li><li><a href="/wiki/guides/performing-network-packet-capture-analysis">Performing Network Packet Capture Analysis</a></li><li><a href="/wiki/guides/performing-network-traffic-analysis-with-tshark">Performing Network Traffic Analysis with TShark</a></li><li><a href="/wiki/guides/analyzing-network-traffic-with-wireshark">Analyzing Network Traffic with Wireshark</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

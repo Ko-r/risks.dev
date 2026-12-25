@@ -1,0 +1,426 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Implementing SOAR Automation with Phantom | risks.dev</title>
+<meta name="description" content="Implements Security Orchestration, Automation, and Response (SOAR) workflows using Splunk SOAR (formerly Phantom) to automate alert triage, IOC...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/implementing-soar-automation-with-phantom">
+<meta property="og:title" content="Implementing SOAR Automation with Phantom | risks.dev">
+<meta property="og:description" content="Implements Security Orchestration, Automation, and Response (SOAR) workflows using Splunk SOAR (formerly Phantom) to automate alert triage, IOC...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/implementing-soar-automation-with-phantom">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/soc-operations">SOC operations</a></nav>
+<h1>Implementing SOAR Automation with Phantom</h1>
+<p class="lead">Implements Security Orchestration, Automation, and Response (SOAR) workflows using Splunk SOAR (formerly Phantom) to automate alert triage, IOC enrichment, containment actions, and incident response playbooks. Use when SOC teams need to reduce manual analyst work, standardize response procedures, or integrate multiple security tools into automated workflows.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 18, 2026: added approval warnings to steps that can disrupt real systems or alert people.</p>
+</blockquote>
+<h2 id="s-when-to-use">When to Use</h2>
+<p>Use this skill when:</p>
+<ul>
+<li>SOC teams need to automate repetitive triage and enrichment tasks for high-volume alerts</li>
+<li>Manual response times exceed SLA requirements and automation can reduce MTTR</li>
+<li>Multiple security tools (SIEM, EDR, firewall, TIP) need orchestrated response actions</li>
+<li>Playbook standardization is required to ensure consistent analyst response across shifts</li>
+</ul>
+<p><strong>Do not use</strong> for fully autonomous containment without human approval gates — always include analyst decision points for high-impact actions like account disabling or host isolation.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Splunk SOAR (Phantom) 6.x+ deployed with web interface access</li>
+<li>App connectors configured: VirusTotal, CrowdStrike, ServiceNow, Active Directory, Splunk ES</li>
+<li>Splunk ES integration for ingesting notable events as SOAR events</li>
+<li>API credentials for each integrated tool stored in SOAR asset configuration</li>
+<li>Python knowledge for custom playbook actions</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-configure-asset-connections">Step 1: Configure Asset Connections</h3>
+<p>Set up integrations with security tools via SOAR Apps:</p>
+<p><strong>VirusTotal Asset Configuration:</strong></p>
+<pre tabindex="0"><code>{
+  &quot;app&quot;: &quot;VirusTotal v3&quot;,
+  &quot;asset_name&quot;: &quot;virustotal_prod&quot;,
+  &quot;configuration&quot;: {
+    &quot;api_key&quot;: &quot;YOUR_VT_API_KEY&quot;,
+    &quot;rate_limit&quot;: true,
+    &quot;max_requests_per_minute&quot;: 4
+  },
+  &quot;product_vendor&quot;: &quot;VirusTotal&quot;,
+  &quot;product_name&quot;: &quot;VirusTotal&quot;
+}</code></pre>
+<p><strong>CrowdStrike Falcon Asset:</strong></p>
+<pre tabindex="0"><code>{
+  &quot;app&quot;: &quot;CrowdStrike Falcon&quot;,
+  &quot;asset_name&quot;: &quot;crowdstrike_prod&quot;,
+  &quot;configuration&quot;: {
+    &quot;client_id&quot;: &quot;CS_CLIENT_ID&quot;,
+    &quot;client_secret&quot;: &quot;CS_CLIENT_SECRET&quot;,
+    &quot;base_url&quot;: &quot;https://api.crowdstrike.com&quot;
+  }
+}</code></pre>
+<p><strong>Active Directory Asset:</strong></p>
+<pre tabindex="0"><code>{
+  &quot;app&quot;: &quot;Active Directory&quot;,
+  &quot;asset_name&quot;: &quot;ad_prod&quot;,
+  &quot;configuration&quot;: {
+    &quot;server&quot;: &quot;dc01.company.com&quot;,
+    &quot;username&quot;: &quot;soar_service@company.com&quot;,
+    &quot;password&quot;: &quot;SERVICE_ACCOUNT_PASSWORD&quot;,
+    &quot;ssl&quot;: true
+  }
+}</code></pre>
+<h3 id="s-step-2-build-phishing-triage-playbook">Step 2: Build Phishing Triage Playbook</h3>
+<blockquote>
+<p><strong>Get approval first.</strong> This example blocks addresses on the firewall and isolates computers by itself, with nobody checking each time. Before turning it on, add the approval gate from Step 4 to every block and quarantine action, test it on sample events, and get a clear yes from the people who own the firewall and the computers.</p>
+</blockquote>
+<p>Create an automated phishing response playbook in Python (Phantom playbook format):</p>
+<pre tabindex="0"><code>&quot;&quot;&quot;
+Phishing Triage Automation Playbook
+Trigger: New phishing email reported via Splunk ES notable or email ingestion
+&quot;&quot;&quot;
+
+import phantom.rules as phantom
+import json
+
+def on_start(container):
+    # Extract artifacts (URLs, file hashes, sender) from the container
+    artifacts = phantom.get_artifacts(container_id=container[&quot;id&quot;])
+
+    for artifact in artifacts:
+        artifact_type = artifact.get(&quot;cef&quot;, {}).get(&quot;type&quot;, &quot;&quot;)
+
+        if artifact_type == &quot;url&quot;:
+            phantom.act(&quot;url reputation&quot;, targets=artifact,
+                        assets=[&quot;virustotal_prod&quot;],
+                        callback=url_reputation_callback,
+                        name=&quot;url_reputation&quot;)
+
+        elif artifact_type == &quot;hash&quot;:
+            phantom.act(&quot;file reputation&quot;, targets=artifact,
+                        assets=[&quot;virustotal_prod&quot;],
+                        callback=hash_reputation_callback,
+                        name=&quot;file_reputation&quot;)
+
+        elif artifact_type == &quot;ip&quot;:
+            phantom.act(&quot;ip reputation&quot;, targets=artifact,
+                        assets=[&quot;virustotal_prod&quot;],
+                        callback=ip_reputation_callback,
+                        name=&quot;ip_reputation&quot;)
+
+def url_reputation_callback(action, success, container, results, handle):
+    if not success:
+        phantom.comment(container, &quot;URL reputation check failed&quot;)
+        return
+
+    for result in results:
+        data = result.get(&quot;data&quot;, [{}])[0]
+        malicious_count = data.get(&quot;summary&quot;, {}).get(&quot;malicious&quot;, 0)
+        total_engines = data.get(&quot;summary&quot;, {}).get(&quot;total_engines&quot;, 0)
+
+        if malicious_count &gt; 5:
+            # High confidence malicious — auto-block and escalate
+            phantom.act(&quot;block url&quot;, targets=result,
+                        assets=[&quot;palo_alto_prod&quot;],
+                        name=&quot;block_malicious_url&quot;)
+
+            phantom.set_severity(container, &quot;high&quot;)
+            phantom.set_status(container, &quot;open&quot;)
+            phantom.comment(container,
+                f&quot;URL flagged by {malicious_count}/{total_engines} engines. &quot;
+                f&quot;Blocked on firewall. Escalating to Tier 2.&quot;)
+
+            # Create ServiceNow ticket
+            phantom.act(&quot;create ticket&quot;, targets=container,
+                        assets=[&quot;servicenow_prod&quot;],
+                        parameters=[{
+                            &quot;short_description&quot;: f&quot;Phishing - Malicious URL detected&quot;,
+                            &quot;urgency&quot;: &quot;2&quot;,
+                            &quot;impact&quot;: &quot;2&quot;
+                        }],
+                        name=&quot;create_incident_ticket&quot;)
+
+        elif malicious_count &gt; 0:
+            # Medium confidence — request analyst review
+            phantom.promote(container, template=&quot;Phishing Investigation&quot;)
+            phantom.comment(container,
+                f&quot;URL flagged by {malicious_count}/{total_engines} engines. &quot;
+                f&quot;Requires analyst review.&quot;)
+
+        else:
+            # Clean — close with comment
+            phantom.set_status(container, &quot;closed&quot;)
+            phantom.comment(container,
+                f&quot;URL clean: 0/{total_engines} engines flagged. Auto-closed.&quot;)
+
+def hash_reputation_callback(action, success, container, results, handle):
+    if not success:
+        return
+
+    for result in results:
+        data = result.get(&quot;data&quot;, [{}])[0]
+        positives = data.get(&quot;summary&quot;, {}).get(&quot;positives&quot;, 0)
+
+        if positives &gt; 10:
+            # Known malware — quarantine and block
+            phantom.act(&quot;quarantine device&quot;, targets=result,
+                        assets=[&quot;crowdstrike_prod&quot;],
+                        name=&quot;isolate_endpoint&quot;)
+            phantom.set_severity(container, &quot;high&quot;)
+
+def ip_reputation_callback(action, success, container, results, handle):
+    if not success:
+        return
+
+    for result in results:
+        data = result.get(&quot;data&quot;, [{}])[0]
+        malicious = data.get(&quot;summary&quot;, {}).get(&quot;malicious&quot;, 0)
+
+        if malicious &gt; 3:
+            phantom.act(&quot;block ip&quot;, targets=result,
+                        assets=[&quot;palo_alto_prod&quot;],
+                        name=&quot;block_malicious_ip&quot;)</code></pre>
+<h3 id="s-step-3-build-alert-enrichment-playbook">Step 3: Build Alert Enrichment Playbook</h3>
+<p>Automate enrichment for all incoming SIEM alerts:</p>
+<pre tabindex="0"><code>&quot;&quot;&quot;
+Universal Alert Enrichment Playbook
+Runs on every new event to add context before analyst review
+&quot;&quot;&quot;
+
+import phantom.rules as phantom
+
+def on_start(container):
+    # Get all artifacts
+    success, message, artifacts = phantom.get_artifacts(
+        container_id=container[&quot;id&quot;], full_data=True
+    )
+
+    ip_artifacts = [a for a in artifacts if a.get(&quot;cef&quot;, {}).get(&quot;sourceAddress&quot;)]
+    domain_artifacts = [a for a in artifacts if a.get(&quot;cef&quot;, {}).get(&quot;destinationDnsDomain&quot;)]
+
+    # Enrich IPs in parallel
+    for artifact in ip_artifacts:
+        ip = artifact[&quot;cef&quot;][&quot;sourceAddress&quot;]
+
+        # VirusTotal lookup
+        phantom.act(&quot;ip reputation&quot;,
+                    parameters=[{&quot;ip&quot;: ip}],
+                    assets=[&quot;virustotal_prod&quot;],
+                    callback=enrich_ip_callback,
+                    name=f&quot;vt_ip_{ip}&quot;)
+
+        # GeoIP lookup
+        phantom.act(&quot;geolocate ip&quot;,
+                    parameters=[{&quot;ip&quot;: ip}],
+                    assets=[&quot;maxmind_prod&quot;],
+                    callback=geoip_callback,
+                    name=f&quot;geo_{ip}&quot;)
+
+        # Whois lookup
+        phantom.act(&quot;whois ip&quot;,
+                    parameters=[{&quot;ip&quot;: ip}],
+                    assets=[&quot;whois_prod&quot;],
+                    name=f&quot;whois_{ip}&quot;)
+
+    # Enrich domains
+    for artifact in domain_artifacts:
+        domain = artifact[&quot;cef&quot;][&quot;destinationDnsDomain&quot;]
+        phantom.act(&quot;domain reputation&quot;,
+                    parameters=[{&quot;domain&quot;: domain}],
+                    assets=[&quot;virustotal_prod&quot;],
+                    name=f&quot;vt_domain_{domain}&quot;)
+
+def enrich_ip_callback(action, success, container, results, handle):
+    &quot;&quot;&quot;Update container with enrichment data&quot;&quot;&quot;
+    if success:
+        for result in results:
+            summary = result.get(&quot;summary&quot;, {})
+            phantom.add_artifact(container, {
+                &quot;cef&quot;: {
+                    &quot;vt_malicious&quot;: summary.get(&quot;malicious&quot;, 0),
+                    &quot;vt_suspicious&quot;: summary.get(&quot;suspicious&quot;, 0),
+                    &quot;enrichment_source&quot;: &quot;VirusTotal&quot;
+                },
+                &quot;label&quot;: &quot;enrichment&quot;,
+                &quot;name&quot;: &quot;VT IP Enrichment&quot;
+            })</code></pre>
+<h3 id="s-step-4-implement-approval-gates-for-high-impact-actions">Step 4: Implement Approval Gates for High-Impact Actions</h3>
+<p>Add human-in-the-loop for critical actions:</p>
+<pre tabindex="0"><code>def containment_decision(action, success, container, results, handle):
+    &quot;&quot;&quot;Present analyst with containment options&quot;&quot;&quot;
+    phantom.prompt(
+        container=container,
+        user=&quot;soc_tier2&quot;,
+        message=(
+            &quot;Confirmed malicious activity detected.\n&quot;
+            f&quot;Host: {container['artifacts'][0]['cef'].get('sourceAddress')}\n&quot;
+            f&quot;Threat: {results[0]['summary'].get('threat_name')}\n\n&quot;
+            &quot;Select containment action:&quot;
+        ),
+        respond_in_mins=15,
+        options=[&quot;Isolate Host&quot;, &quot;Disable Account&quot;, &quot;Both&quot;, &quot;Monitor Only&quot;],
+        callback=execute_containment
+    )
+
+def execute_containment(action, success, container, results, handle):
+    response = results.get(&quot;response&quot;, &quot;Monitor Only&quot;)
+
+    if response in [&quot;Isolate Host&quot;, &quot;Both&quot;]:
+        phantom.act(&quot;quarantine device&quot;,
+                    parameters=[{&quot;hostname&quot;: container[&quot;artifacts&quot;][0][&quot;cef&quot;][&quot;sourceHostName&quot;]}],
+                    assets=[&quot;crowdstrike_prod&quot;],
+                    name=&quot;isolate_host&quot;)
+
+    if response in [&quot;Disable Account&quot;, &quot;Both&quot;]:
+        phantom.act(&quot;disable user&quot;,
+                    parameters=[{&quot;username&quot;: container[&quot;artifacts&quot;][0][&quot;cef&quot;][&quot;sourceUserName&quot;]}],
+                    assets=[&quot;ad_prod&quot;],
+                    name=&quot;disable_account&quot;)
+
+    phantom.comment(container, f&quot;Analyst approved: {response}&quot;)</code></pre>
+<h3 id="s-step-5-configure-playbook-scheduling-and-triggers">Step 5: Configure Playbook Scheduling and Triggers</h3>
+<p>Set up event triggers in SOAR:</p>
+<pre tabindex="0"><code>{
+  &quot;playbook_name&quot;: &quot;phishing_triage_automation&quot;,
+  &quot;trigger&quot;: {
+    &quot;type&quot;: &quot;event_created&quot;,
+    &quot;conditions&quot;: {
+      &quot;label&quot;: [&quot;phishing&quot;, &quot;notable&quot;],
+      &quot;severity&quot;: [&quot;high&quot;, &quot;medium&quot;]
+    }
+  },
+  &quot;active&quot;: true,
+  &quot;run_as&quot;: &quot;automation_user&quot;
+}</code></pre>
+<h3 id="s-step-6-monitor-playbook-performance">Step 6: Monitor Playbook Performance</h3>
+<p>Track automation effectiveness with SOAR metrics:</p>
+<pre tabindex="0"><code># Query SOAR API for playbook execution stats
+import requests
+
+headers = {&quot;ph-auth-token&quot;: &quot;YOUR_SOAR_TOKEN&quot;}
+response = requests.get(
+    &quot;https://soar.company.com/rest/playbook_run&quot;,
+    headers=headers,
+    params={
+        &quot;page_size&quot;: 100,
+        &quot;filter&quot;: '{&quot;status&quot;:&quot;success&quot;}',
+        &quot;sort&quot;: &quot;create_time&quot;,
+        &quot;order&quot;: &quot;desc&quot;
+    }
+)
+runs = response.json()[&quot;data&quot;]
+
+# Calculate automation metrics
+total_runs = len(runs)
+avg_duration = sum(r[&quot;end_time&quot;] - r[&quot;start_time&quot;] for r in runs) / total_runs
+auto_closed = sum(1 for r in runs if r.get(&quot;auto_resolved&quot;))
+print(f&quot;Total runs: {total_runs}&quot;)
+print(f&quot;Avg duration: {avg_duration:.1f}s&quot;)
+print(f&quot;Auto-resolved: {auto_closed}/{total_runs} ({auto_closed/total_runs*100:.0f}%)&quot;)</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>SOAR</strong></td>
+<td>Security Orchestration, Automation, and Response — platform integrating security tools with automated playbooks</td>
+</tr>
+<tr>
+<td><strong>Playbook</strong></td>
+<td>Automated workflow defining sequential and parallel actions triggered by security events</td>
+</tr>
+<tr>
+<td><strong>Asset</strong></td>
+<td>SOAR configuration for a connected security tool (API endpoint, credentials, connection parameters)</td>
+</tr>
+<tr>
+<td><strong>Container</strong></td>
+<td>SOAR event object containing artifacts (IOCs) from an ingested alert or incident</td>
+</tr>
+<tr>
+<td><strong>Artifact</strong></td>
+<td>Individual IOC or data point within a container (IP, hash, URL, domain, email)</td>
+</tr>
+<tr>
+<td><strong>Approval Gate</strong></td>
+<td>Human-in-the-loop step requiring analyst decision before executing high-impact automated actions</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>Splunk SOAR (Phantom)</strong>: Enterprise SOAR platform with 300+ app integrations and visual playbook editor</li>
+<li><strong>Splunk ES</strong>: SIEM platform feeding notable events into SOAR as containers for automated triage</li>
+<li><strong>CrowdStrike Falcon</strong>: EDR platform integrated via SOAR for automated host isolation and threat hunting</li>
+<li><strong>ServiceNow</strong>: ITSM platform integrated for automated incident ticket creation and tracking</li>
+<li><strong>Palo Alto NGFW</strong>: Firewall integrated for automated IP/URL blocking via SOAR playbooks</li>
+</ul>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<ul>
+<li><strong>Phishing Triage</strong>: Auto-extract URLs/attachments, detonate in sandbox, block malicious, create ticket</li>
+<li><strong>Malware Alert Enrichment</strong>: Auto-enrich file hashes across VT/MalwareBazaar, isolate if confirmed malicious</li>
+<li><strong>Brute Force Response</strong>: Auto-check if attack succeeded, disable account if compromised, block source IP</li>
+<li><strong>Threat Intel IOC Processing</strong>: Auto-ingest TI feed IOCs, check against internal logs, create blocks for matches</li>
+<li><strong>Vulnerability Alert Response</strong>: Auto-query asset database for affected systems, create patching ticket with priority</li>
+</ul>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>SOAR PLAYBOOK EXECUTION REPORT
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+Playbook:     Phishing Triage Automation v2.3
+Container:    SOAR-2024-08921
+Trigger:      Notable event from Splunk ES (phishing)
+
+Actions Executed:
+  [1] URL Reputation (VirusTotal)     — 14/90 engines malicious    [2.1s]
+  [2] IP Reputation (AbuseIPDB)       — Confidence: 85%            [1.3s]
+  [3] Block URL (Palo Alto)           — Blocked on PA-5260         [0.8s]
+  [4] Block IP (Palo Alto)            — Blocked on PA-5260         [0.7s]
+  [5] Create Ticket (ServiceNow)      — INC0012345 created         [1.5s]
+  [6] Prompt Analyst (Tier 2)         — Response: &quot;Isolate Host&quot;   [4m 12s]
+  [7] Quarantine Device (CrowdStrike) — WORKSTATION-042 isolated   [3.2s]
+
+Total Duration:    4m 22s (vs 35min avg manual triage)
+Time Saved:        ~31 minutes
+Disposition:       True Positive — Escalated to IR</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/soc-operations">SOC operations</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>implementing-soar-automation-with-phantom</code></li>
+<li>MITRE ATT&amp;CK: T1078, T1685.002, T1685.005, T1566</li>
+<li>NIST CSF: DE.CM-01, DE.AE-02, RS.MA-01, DE.AE-06</li>
+<li>Tools: <a href="/wiki/security-tools#t-splunk-soar-phantom">Splunk SOAR (Phantom)</a>, <a href="/wiki/security-tools#t-splunk-es">Splunk ES</a>, <a href="/wiki/security-tools#t-crowdstrike-falcon">CrowdStrike Falcon</a>, <a href="/wiki/security-tools#t-servicenow">ServiceNow</a>, <a href="/wiki/security-tools#t-palo-alto-ngfw">Palo Alto NGFW</a></li>
+<li><a href="/skills/implementing-soar-automation-with-phantom/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/implementing-soar-playbook-with-palo-alto-xsoar">Implementing SOAR Playbook with Palo Alto XSOAR</a></li><li><a href="/wiki/guides/automating-ioc-enrichment">Automating IOC Enrichment</a></li><li><a href="/wiki/guides/building-soc-playbook-for-ransomware">Building SOC Playbook for Ransomware</a></li><li><a href="/wiki/guides/building-phishing-reporting-button-workflow">Building Phishing Reporting Button Workflow</a></li><li><a href="/wiki/guides/implementing-soar-playbook-for-phishing">Implementing SOAR Playbook for Phishing</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

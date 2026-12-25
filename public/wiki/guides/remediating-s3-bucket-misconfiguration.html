@@ -1,0 +1,330 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Remediating S3 Bucket Misconfiguration | risks.dev</title>
+<meta name="description" content="Provides step-by-step procedures for remediating Amazon S3 bucket misconfigurations that expose sensitive data: enabling S3 Block Public Access,...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/remediating-s3-bucket-misconfiguration">
+<meta property="og:title" content="Remediating S3 Bucket Misconfiguration | risks.dev">
+<meta property="og:description" content="Provides step-by-step procedures for remediating Amazon S3 bucket misconfigurations that expose sensitive data: enabling S3 Block Public Access,...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/remediating-s3-bucket-misconfiguration">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/cloud-security">Cloud security</a></nav>
+<h1>Remediating S3 Bucket Misconfiguration</h1>
+<p class="lead">Provides step-by-step procedures for remediating Amazon S3 bucket misconfigurations that expose sensitive data: enabling S3 Block Public Access, auditing bucket policies and ACLs, enforcing encryption, configuring access logging, and deploying automated remediation with AWS Config and Lambda. Use when AWS Config or Security Hub flags public or unencrypted S3 buckets, or preparing audit evidence for storage security controls.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 19, 2026: corrected AWS options that would be rejected.</p>
+</blockquote>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When AWS Config or Security Hub reports S3 buckets with public access or missing encryption</li>
+<li>When a security scan reveals S3 bucket policies granting access to Principal &quot;*&quot; (everyone)</li>
+<li>When preparing for a data protection audit requiring evidence of storage security controls</li>
+<li>When responding to a data exposure incident involving publicly accessible S3 objects</li>
+<li>When establishing preventive controls for new S3 bucket creation across an AWS Organization</li>
+</ul>
+<p><strong>Do not use</strong> for Azure Blob Storage or GCP Cloud Storage misconfigurations, for S3 data classification (see implementing-cloud-dlp-policy), or for S3 access pattern analysis unrelated to security.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>AWS account with S3 administrative permissions (s3:<em>, s3-outposts:</em>)</li>
+<li>AWS Config enabled to evaluate S3 resource compliance</li>
+<li>AWS CloudTrail logging S3 data events for access auditing</li>
+<li>Macie enabled for sensitive data discovery in S3 buckets</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-identify-all-public-and-misconfigured-buckets">Step 1: Identify All Public and Misconfigured Buckets</h3>
+<p>Use multiple detection methods to identify S3 buckets with public access. Rely on AWS Config rules, S3 Access Analyzer, and Macie rather than manual inspection.</p>
+<pre tabindex="0"><code># Enable S3 Access Analyzer for external access detection
+aws accessanalyzer create-analyzer \
+  --analyzer-name s3-analyzer \
+  --type ACCOUNT
+
+# List all S3 buckets with public access indicators
+aws s3api list-buckets --query 'Buckets[*].Name' --output text | while read bucket; do
+  public_status=$(aws s3api get-public-access-block --bucket &quot;$bucket&quot; 2&gt;/dev/null)
+  if [ $? -ne 0 ]; then
+    echo &quot;NO PUBLIC ACCESS BLOCK: $bucket&quot;
+  fi
+done
+
+# Check bucket policies for public access grants
+aws s3api list-buckets --query 'Buckets[*].Name' --output text | while read bucket; do
+  policy=$(aws s3api get-bucket-policy --bucket &quot;$bucket&quot; 2&gt;/dev/null)
+  if echo &quot;$policy&quot; | grep -q '&quot;Principal&quot;:&quot;*&quot;' 2&gt;/dev/null; then
+    echo &quot;PUBLIC POLICY DETECTED: $bucket&quot;
+  fi
+done
+
+# Use AWS Config to find non-compliant buckets
+aws configservice get-compliance-details-by-config-rule \
+  --config-rule-name s3-bucket-public-read-prohibited \
+  --compliance-types NON_COMPLIANT \
+  --query 'EvaluationResults[*].EvaluationResultIdentifier.EvaluationResultQualifier.ResourceId'</code></pre>
+<h3 id="s-step-2-enable-s3-block-public-access-at-account-level">Step 2: Enable S3 Block Public Access at Account Level</h3>
+<p>Apply the four Block Public Access settings at the AWS account level as a safety net. This prevents any bucket in the account from being made public, regardless of individual bucket policies or ACLs.</p>
+<pre tabindex="0"><code># Enable account-level Block Public Access (all four settings)
+aws s3control put-public-access-block \
+  --account-id 123456789012 \
+  --public-access-block-configuration '{
+    &quot;BlockPublicAcls&quot;: true,
+    &quot;IgnorePublicAcls&quot;: true,
+    &quot;BlockPublicPolicy&quot;: true,
+    &quot;RestrictPublicBuckets&quot;: true
+  }'
+
+# Verify account-level settings
+aws s3control get-public-access-block --account-id 123456789012
+
+# Enable at bucket level for defense in depth
+aws s3api put-public-access-block \
+  --bucket production-data-bucket \
+  --public-access-block-configuration '{
+    &quot;BlockPublicAcls&quot;: true,
+    &quot;IgnorePublicAcls&quot;: true,
+    &quot;BlockPublicPolicy&quot;: true,
+    &quot;RestrictPublicBuckets&quot;: true
+  }'</code></pre>
+<h3 id="s-step-3-audit-and-remediate-bucket-policies-and-acls">Step 3: Audit and Remediate Bucket Policies and ACLs</h3>
+<p>Review all bucket policies for overly permissive Principal statements and remove legacy ACLs. Enforce bucket ownership controls to disable ACLs entirely.</p>
+<pre tabindex="0"><code># Remove a public bucket policy
+aws s3api delete-bucket-policy --bucket exposed-bucket
+
+# Replace with a restrictive policy
+aws s3api put-bucket-policy --bucket exposed-bucket --policy '{
+  &quot;Version&quot;: &quot;2012-10-17&quot;,
+  &quot;Statement&quot;: [
+    {
+      &quot;Sid&quot;: &quot;DenyUnencryptedTransport&quot;,
+      &quot;Effect&quot;: &quot;Deny&quot;,
+      &quot;Principal&quot;: &quot;*&quot;,
+      &quot;Action&quot;: &quot;s3:*&quot;,
+      &quot;Resource&quot;: [
+        &quot;arn:aws:s3:::exposed-bucket&quot;,
+        &quot;arn:aws:s3:::exposed-bucket/*&quot;
+      ],
+      &quot;Condition&quot;: {
+        &quot;Bool&quot;: {&quot;aws:SecureTransport&quot;: &quot;false&quot;}
+      }
+    },
+    {
+      &quot;Sid&quot;: &quot;AllowOnlyVPCEndpoint&quot;,
+      &quot;Effect&quot;: &quot;Deny&quot;,
+      &quot;Principal&quot;: &quot;*&quot;,
+      &quot;Action&quot;: &quot;s3:*&quot;,
+      &quot;Resource&quot;: [
+        &quot;arn:aws:s3:::exposed-bucket&quot;,
+        &quot;arn:aws:s3:::exposed-bucket/*&quot;
+      ],
+      &quot;Condition&quot;: {
+        &quot;StringNotEquals&quot;: {&quot;aws:SourceVpce&quot;: &quot;vpce-0abc123def456&quot;}
+      }
+    }
+  ]
+}'
+
+# Enforce bucket owner for all objects (disable ACLs)
+aws s3api put-bucket-ownership-controls --bucket exposed-bucket \
+  --ownership-controls '{&quot;Rules&quot;: [{&quot;ObjectOwnership&quot;: &quot;BucketOwnerEnforced&quot;}]}'</code></pre>
+<h3 id="s-step-4-enforce-default-encryption">Step 4: Enforce Default Encryption</h3>
+<p>Enable default server-side encryption with AWS KMS or AES-256 for all buckets. Add a bucket policy denying unencrypted object uploads.</p>
+<pre tabindex="0"><code># Enable default KMS encryption
+aws s3api put-bucket-encryption --bucket production-data-bucket \
+  --server-side-encryption-configuration '{
+    &quot;Rules&quot;: [{
+      &quot;ApplyServerSideEncryptionByDefault&quot;: {
+        &quot;SSEAlgorithm&quot;: &quot;aws:kms&quot;,
+        &quot;KMSMasterKeyID&quot;: &quot;arn:aws:kms:us-east-1:123456789012:key/key-id&quot;
+      },
+      &quot;BucketKeyEnabled&quot;: true
+    }]
+  }'
+
+# Deny unencrypted uploads via bucket policy
+aws s3api put-bucket-policy --bucket production-data-bucket --policy '{
+  &quot;Version&quot;: &quot;2012-10-17&quot;,
+  &quot;Statement&quot;: [{
+    &quot;Sid&quot;: &quot;DenyUnencryptedUploads&quot;,
+    &quot;Effect&quot;: &quot;Deny&quot;,
+    &quot;Principal&quot;: &quot;*&quot;,
+    &quot;Action&quot;: &quot;s3:PutObject&quot;,
+    &quot;Resource&quot;: &quot;arn:aws:s3:::production-data-bucket/*&quot;,
+    &quot;Condition&quot;: {
+      &quot;StringNotEquals&quot;: {&quot;s3:x-amz-server-side-encryption&quot;: [&quot;aws:kms&quot;, &quot;AES256&quot;]}
+    }
+  }]
+}'</code></pre>
+<h3 id="s-step-5-enable-access-logging-and-monitoring">Step 5: Enable Access Logging and Monitoring</h3>
+<p>Configure S3 server access logging and CloudTrail data events to track all object-level operations. Set up EventBridge rules to alert on suspicious access patterns.</p>
+<pre tabindex="0"><code># Enable server access logging
+aws s3api put-bucket-logging --bucket production-data-bucket \
+  --bucket-logging-status '{
+    &quot;LoggingEnabled&quot;: {
+      &quot;TargetBucket&quot;: &quot;s3-access-logs-bucket&quot;,
+      &quot;TargetPrefix&quot;: &quot;production-data-bucket/&quot;
+    }
+  }'
+
+# Enable CloudTrail S3 data events
+aws cloudtrail put-event-selectors --trail-name management-trail \
+  --event-selectors '[{
+    &quot;ReadWriteType&quot;: &quot;All&quot;,
+    &quot;DataResources&quot;: [{
+      &quot;Type&quot;: &quot;AWS::S3::Object&quot;,
+      &quot;Values&quot;: [&quot;arn:aws:s3:::production-data-bucket/&quot;]
+    }]
+  }]'</code></pre>
+<h3 id="s-step-6-deploy-preventive-controls-with-scp-and-config">Step 6: Deploy Preventive Controls with SCP and Config</h3>
+<p>Use Service Control Policies to prevent disabling Block Public Access across the organization. Deploy AWS Config rules with auto-remediation.</p>
+<pre tabindex="0"><code># SCP preventing Block Public Access removal
+aws organizations create-policy \
+  --name PreventS3PublicAccess \
+  --description &quot;Stop accounts removing S3 Block Public Access&quot; \
+  --type SERVICE_CONTROL_POLICY \
+  --content '{
+    &quot;Version&quot;: &quot;2012-10-17&quot;,
+    &quot;Statement&quot;: [{
+      &quot;Sid&quot;: &quot;DenyRemovePublicAccessBlock&quot;,
+      &quot;Effect&quot;: &quot;Deny&quot;,
+      &quot;Action&quot;: [
+        &quot;s3:PutBucketPublicAccessBlock&quot;,
+        &quot;s3:PutAccountPublicAccessBlock&quot;
+      ],
+      &quot;Resource&quot;: &quot;*&quot;,
+      &quot;Condition&quot;: {
+        &quot;StringNotLike&quot;: {&quot;aws:PrincipalArn&quot;: &quot;arn:aws:iam::*:role/SecurityAdmin&quot;}
+      }
+    }]
+  }'</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>S3 Block Public Access</td>
+<td>Four account-level and bucket-level settings that override any policy or ACL granting public access to S3 resources</td>
+</tr>
+<tr>
+<td>Bucket Policy</td>
+<td>JSON-based resource policy attached to an S3 bucket defining who can access what objects under which conditions</td>
+</tr>
+<tr>
+<td>ACL (Access Control List)</td>
+<td>Legacy S3 access mechanism that grants permissions at the bucket or object level; should be disabled via BucketOwnerEnforced</td>
+</tr>
+<tr>
+<td>BucketOwnerEnforced</td>
+<td>Ownership control setting that disables all ACLs on a bucket, making the bucket owner the sole authority for access control</td>
+</tr>
+<tr>
+<td>Server-Side Encryption</td>
+<td>Automatic encryption of objects at rest using AES-256 (SSE-S3), AWS KMS (SSE-KMS), or customer-provided keys (SSE-C)</td>
+</tr>
+<tr>
+<td>VPC Endpoint</td>
+<td>Private connection between a VPC and S3 that restricts bucket access to traffic originating from within the VPC</td>
+</tr>
+<tr>
+<td>S3 Access Analyzer</td>
+<td>IAM Access Analyzer capability that identifies S3 buckets shared with external entities outside the account or organization</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>AWS Config</strong>: Evaluates S3 bucket compliance against managed rules and triggers auto-remediation for non-compliant resources</li>
+<li><strong>Amazon Macie</strong>: Discovers and classifies sensitive data in S3 buckets to identify which misconfigurations pose the highest data exposure risk</li>
+<li><strong>IAM Access Analyzer</strong>: Identifies S3 buckets with policies or ACLs that grant access to external principals</li>
+<li><strong>S3 Storage Lens</strong>: Provides organization-wide visibility into S3 usage patterns, access metrics, and security anomalies</li>
+<li><strong>Prowler</strong>: Open-source tool that checks S3 security configurations against CIS benchmarks and best practices</li>
+</ul>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<h3 id="s-scenario-data-breach-from-publicly-readable-s3-bucket-containing-pii">Scenario: Data Breach from Publicly Readable S3 Bucket Containing PII</h3>
+<p><strong>Context</strong>: A security researcher reports that an S3 bucket containing 273,000 bank transfer PDFs is publicly readable. The bucket was created by a developer who needed to share files with an external partner and set the ACL to public-read.</p>
+<p><strong>Approach</strong>:</p>
+<ol>
+<li>Immediately enable Block Public Access on the specific bucket to stop the exposure</li>
+<li>Revoke all public ACLs by setting BucketOwnerEnforced ownership controls</li>
+<li>Audit CloudTrail and S3 access logs to determine which IP addresses accessed the exposed objects</li>
+<li>Run Macie on the bucket to classify the types of PII exposed and assess regulatory notification requirements</li>
+<li>Enable account-level Block Public Access to prevent recurrence across all buckets</li>
+<li>Deploy an SCP preventing any principal except SecurityAdmin from modifying Block Public Access settings</li>
+<li>Create a pre-signed URL mechanism or S3 Access Point for the legitimate partner sharing use case</li>
+</ol>
+<p><strong>Pitfalls</strong>: Enabling Block Public Access without notifying the team that set up the public access breaks their workflow. Not running access log analysis before remediation loses evidence of who accessed the exposed data.</p>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>S3 Bucket Security Remediation Report
+=======================================
+Account: 123456789012
+Assessment Date: 2025-02-23
+Buckets Scanned: 156
+
+ACCOUNT-LEVEL CONTROLS:
+  Block Public Access: ENABLED (all four settings)
+  SCP Preventing Removal: DEPLOYED
+
+CRITICAL FINDINGS (Remediated):
+  [S3-001] production-uploads - Public READ via ACL
+    Status: REMEDIATED - BucketOwnerEnforced applied
+    Objects Exposed: 273,412
+    Duration of Exposure: 47 days
+    Unique External IPs Accessed: 1,247
+
+  [S3-002] analytics-export - Public bucket policy (Principal: *)
+    Status: REMEDIATED - Policy replaced with VPC endpoint restriction
+    Sensitive Data (Macie): 12,400 objects with PII detected
+
+HIGH FINDINGS:
+  [S3-003] 14 buckets missing default encryption
+    Status: REMEDIATED - KMS encryption enabled
+  [S3-004] 8 buckets without server access logging
+    Status: REMEDIATED - Logging enabled to centralized log bucket
+
+SUMMARY:
+  Buckets Remediated: 24/156
+  Encryption Coverage: 100%
+  Access Logging Coverage: 100%
+  Block Public Access: 156/156 buckets</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/cloud-security">Cloud security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>remediating-s3-bucket-misconfiguration</code></li>
+<li>MITRE ATT&amp;CK: T1078.004, T1530, T1537, T1580, T1573</li>
+<li>NIST CSF: PR.IR-01, ID.AM-08, GV.SC-06, DE.CM-01</li>
+<li>Tools: <a href="/wiki/security-tools#t-aws-config">AWS Config</a>, <a href="/wiki/security-tools#t-amazon-macie">Amazon Macie</a>, <a href="/wiki/security-tools#t-iam-access-analyzer">IAM Access Analyzer</a>, <a href="/wiki/security-tools#t-s3-storage-lens">S3 Storage Lens</a>, <a href="/wiki/security-tools#t-prowler">Prowler</a></li>
+<li><a href="/skills/remediating-s3-bucket-misconfiguration/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/exploiting-excessive-data-exposure-in-api">Exploiting Excessive Data Exposure in API</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/testing-for-sensitive-data-exposure">Testing for Sensitive Data Exposure</a> <span class="badge">Authorized testing</span></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

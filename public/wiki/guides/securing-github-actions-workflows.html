@@ -1,0 +1,275 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Securing GitHub Actions Workflows | risks.dev</title>
+<meta name="description" content="Hardens GitHub Actions workflows against supply chain attacks, credential theft, and privilege escalation: pinning actions to SHA digests, minimizing...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/securing-github-actions-workflows">
+<meta property="og:title" content="Securing GitHub Actions Workflows | risks.dev">
+<meta property="og:description" content="Hardens GitHub Actions workflows against supply chain attacks, credential theft, and privilege escalation: pinning actions to SHA digests, minimizing...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/securing-github-actions-workflows">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/devsecops">DevSecOps</a></nav>
+<h1>Securing GitHub Actions Workflows</h1>
+<p class="lead">Hardens GitHub Actions workflows against supply chain attacks, credential theft, and privilege escalation: pinning actions to SHA digests, minimizing GITHUB_TOKEN permissions, protecting secrets, preventing script injection in workflow expressions, and requiring reviewers for workflow changes. Use when hardening GitHub Actions workflows that handle secrets, deploy to production, or run with elevated permissions.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When GitHub Actions is the CI/CD platform and workflows need hardening against supply chain attacks</li>
+<li>When workflows handle secrets, deploy to production, or have elevated permissions</li>
+<li>When preventing script injection via untrusted PR titles, branch names, or commit messages</li>
+<li>When requiring audit trails and approval gates for workflow modifications</li>
+<li>When third-party actions pose supply chain risk through mutable version tags</li>
+</ul>
+<p><strong>Do not use</strong> for securing other CI/CD platforms (see platform-specific hardening guides), for application vulnerability scanning (use SAST/DAST), or for secret detection in code (use Gitleaks).</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>GitHub repository with GitHub Actions enabled</li>
+<li>GitHub organization admin access for organization-level settings</li>
+<li>Understanding of GitHub Actions workflow syntax and events</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-pin-actions-to-sha-digests">Step 1: Pin Actions to SHA Digests</h3>
+<pre tabindex="0"><code># INSECURE: Mutable tag can be overwritten by attacker
+- uses: actions/checkout@v4
+
+# SECURE: Pinned to immutable SHA digest
+- uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11  # v4.1.1
+
+# Use Dependabot to auto-update pinned SHAs
+# .github/dependabot.yml
+version: 2
+updates:
+  - package-ecosystem: &quot;github-actions&quot;
+    directory: &quot;/&quot;
+    schedule:
+      interval: &quot;weekly&quot;
+    commit-message:
+      prefix: &quot;ci&quot;</code></pre>
+<h3 id="s-step-2-minimize-github-token-permissions">Step 2: Minimize GITHUB_TOKEN Permissions</h3>
+<pre tabindex="0"><code># Set restrictive default permissions at workflow level
+name: CI Pipeline
+permissions: {}  # Start with no permissions
+
+on: [push, pull_request]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read  # Only what's needed
+    steps:
+      - uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11
+
+  deploy:
+    runs-on: ubuntu-latest
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      deployments: write
+      id-token: write  # For OIDC-based cloud auth
+    steps:
+      - name: Deploy
+        run: echo &quot;deploying&quot;</code></pre>
+<h3 id="s-step-3-prevent-script-injection">Step 3: Prevent Script Injection</h3>
+<pre tabindex="0"><code># VULNERABLE: User-controlled input in run step
+- run: echo &quot;PR title is ${{ github.event.pull_request.title }}&quot;
+
+# SECURE: Use environment variable (properly escaped by shell)
+- name: Process PR
+  env:
+    PR_TITLE: ${{ github.event.pull_request.title }}
+    PR_BODY: ${{ github.event.pull_request.body }}
+  run: |
+    echo &quot;PR title is ${PR_TITLE}&quot;
+    echo &quot;PR body is ${PR_BODY}&quot;
+
+# SECURE: Use actions/github-script for complex operations
+- uses: actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea
+  with:
+    script: |
+      const title = context.payload.pull_request.title;
+      console.log(`PR title: ${title}`);</code></pre>
+<h3 id="s-step-4-secure-fork-pull-request-handling">Step 4: Secure Fork Pull Request Handling</h3>
+<pre tabindex="0"><code># DANGEROUS: pull_request_target runs with base repo permissions
+# on: pull_request_target  # AVOID unless absolutely necessary
+
+# SAFE: pull_request runs in fork context with limited permissions
+on:
+  pull_request:
+    branches: [main]
+
+# If pull_request_target is required, never checkout PR code:
+on:
+  pull_request_target:
+    types: [labeled]
+
+jobs:
+  safe-job:
+    if: contains(github.event.pull_request.labels.*.name, 'safe-to-test')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      # NEVER do: actions/checkout with ref: ${{ github.event.pull_request.head.sha }}
+      - uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11
+        # This checks out the BASE branch, not the PR</code></pre>
+<h3 id="s-step-5-protect-secrets-and-environment-variables">Step 5: Protect Secrets and Environment Variables</h3>
+<pre tabindex="0"><code>jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: production  # Requires approval
+    steps:
+      - name: Deploy with secret
+        env:
+          # Secrets are masked in logs automatically
+          DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
+        run: |
+          # Never echo secrets
+          # echo &quot;$DEPLOY_KEY&quot;  # BAD
+          deploy-tool --key-file &lt;(echo &quot;$DEPLOY_KEY&quot;)
+
+      - name: Audit secret access
+        run: |
+          # Log that secret was used without exposing it
+          echo &quot;::notice::Deploy key accessed for production deployment&quot;</code></pre>
+<h3 id="s-step-6-implement-workflow-change-controls">Step 6: Implement Workflow Change Controls</h3>
+<pre tabindex="0"><code># Require CODEOWNERS approval for workflow changes
+# .github/CODEOWNERS
+.github/workflows/ @security-team @platform-team
+.github/actions/ @security-team @platform-team
+
+# Organization settings:
+# 1. Settings &gt; Actions &gt; General &gt; Fork PR policies
+#    - Require approval for first-time contributors
+#    - Require approval for all outside collaborators
+# 2. Settings &gt; Actions &gt; General &gt; Workflow permissions
+#    - Read repository contents and packages permissions
+#    - Do NOT allow GitHub Actions to create and approve PRs</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>SHA Pinning</td>
+<td>Referencing GitHub Actions by their immutable commit SHA instead of mutable version tags</td>
+</tr>
+<tr>
+<td>Script Injection</td>
+<td>Attack where untrusted input (PR title, branch name) is interpolated into shell commands</td>
+</tr>
+<tr>
+<td>GITHUB_TOKEN</td>
+<td>Automatically generated token with configurable permissions scoped to the current repository</td>
+</tr>
+<tr>
+<td>pull_request_target</td>
+<td>Dangerous event trigger that runs in the base repo context with full permissions on fork PRs</td>
+</tr>
+<tr>
+<td>Environment Protection</td>
+<td>GitHub feature requiring manual approval before jobs accessing an environment can run</td>
+</tr>
+<tr>
+<td>CODEOWNERS</td>
+<td>File defining required reviewers for specific paths including workflow files</td>
+</tr>
+<tr>
+<td>OIDC Federation</td>
+<td>Using GitHub&#39;s OIDC token to authenticate to cloud providers without storing long-lived credentials</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>Dependabot</strong>: Automated dependency updater that keeps pinned action SHAs current</li>
+<li><strong>StepSecurity Harden Runner</strong>: GitHub Action that monitors and restricts outbound network calls from workflows</li>
+<li><strong>actionlint</strong>: Linter for GitHub Actions workflow files that detects security issues</li>
+<li><strong>allstar</strong>: GitHub App by OpenSSF that enforces security policies on repositories</li>
+<li><strong>scorecard</strong>: OpenSSF tool that evaluates supply chain security practices including CI/CD</li>
+</ul>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<h3 id="s-scenario-preventing-supply-chain-attack-via-compromised-third-party-action">Scenario: Preventing Supply Chain Attack via Compromised Third-Party Action</h3>
+<p><strong>Context</strong>: A widely-used GitHub Action is compromised and its v3 tag is updated to include credential-stealing code. Repositories using <code>@v3</code> automatically pull the malicious version.</p>
+<p><strong>Approach</strong>:</p>
+<ol>
+<li>Pin all actions to SHA digests immediately across all repositories</li>
+<li>Configure Dependabot for github-actions ecosystem to manage SHA updates</li>
+<li>Restrict GITHUB_TOKEN permissions so even compromised actions have minimal access</li>
+<li>Add StepSecurity harden-runner to detect anomalous outbound network calls</li>
+<li>Review all third-party actions and replace unnecessary ones with inline scripts</li>
+<li>Require CODEOWNERS approval for any changes to .github/workflows/</li>
+</ol>
+<p><strong>Pitfalls</strong>: SHA pinning without Dependabot means missing legitimate security updates to actions. Overly restrictive permissions can break legitimate workflows. Using <code>pull_request_target</code> for label-based gating still exposes secrets if the workflow checks out PR code.</p>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>GitHub Actions Security Audit
+================================
+Repository: org/web-application
+Date: 2026-02-23
+
+WORKFLOW ANALYSIS:
+  Total workflows: 8
+  Total action references: 34
+
+SHA PINNING:
+  [FAIL] 12/34 actions use mutable tags instead of SHA digests
+  - .github/workflows/ci.yml: actions/setup-node@v4
+  - .github/workflows/deploy.yml: aws-actions/configure-aws-credentials@v4
+
+PERMISSIONS:
+  [FAIL] 3/8 workflows have no explicit permissions (inherit default)
+  [WARN] 1/8 workflows request write-all permissions
+
+SCRIPT INJECTION:
+  [FAIL] 2 workflow steps interpolate user input directly
+  - .github/workflows/pr-check.yml:23: ${{ github.event.pull_request.title }}
+
+SECRETS:
+  [PASS] No secrets exposed in workflow logs
+  [PASS] All production deployments use environment protection
+
+SCORE: 6/10 (Remediate 5 HIGH findings)</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/devsecops">DevSecOps</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>securing-github-actions-workflows</code></li>
+<li>MITRE ATT&amp;CK: T1195, T1554, T1059.004, T1068, T1548</li>
+<li>NIST CSF: PR.PS-01, GV.SC-07, ID.IM-04, PR.PS-04</li>
+<li>Tools: <a href="/wiki/security-tools#t-dependabot">Dependabot</a>, <a href="/wiki/security-tools#t-stepsecurity-harden-runner">StepSecurity Harden Runner</a>, <a href="/wiki/security-tools#t-actionlint">actionlint</a>, <a href="/wiki/security-tools#t-allstar">allstar</a>, <a href="/wiki/security-tools#t-scorecard">scorecard</a></li>
+<li><a href="/skills/securing-github-actions-workflows/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/detecting-supply-chain-attacks-in-ci-cd">Detecting Supply Chain Attacks in CI/CD</a></li><li><a href="/wiki/guides/implementing-code-signing-for-artifacts">Implementing Code Signing for Artifacts</a></li><li><a href="/wiki/guides/implementing-infrastructure-as-code-security-scanning">Implementing Infrastructure as Code Security Scanning</a></li><li><a href="/wiki/guides/implementing-policy-as-code-with-open-policy-agent">Implementing Policy as Code with Open Policy Agent</a></li><li><a href="/wiki/guides/implementing-secret-scanning-with-gitleaks">Implementing Secret Scanning with Gitleaks</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

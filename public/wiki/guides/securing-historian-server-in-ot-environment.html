@@ -1,0 +1,409 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Securing Historian Server in OT Environment | risks.dev</title>
+<meta name="description" content="Audits and hardens process historian servers (OSIsoft PI, Honeywell PHD, GE Proficy, AVEVA Historian) in OT environments: Purdue-level network...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/securing-historian-server-in-ot-environment">
+<meta property="og:title" content="Securing Historian Server in OT Environment | risks.dev">
+<meta property="og:description" content="Audits and hardens process historian servers (OSIsoft PI, Honeywell PHD, GE Proficy, AVEVA Historian) in OT environments: Purdue-level network...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/securing-historian-server-in-ot-environment">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/ot-ics-security">OT and ICS security</a></nav>
+<h1>Securing Historian Server in OT Environment</h1>
+<p class="lead">Audits and hardens process historian servers (OSIsoft PI, Honeywell PHD, GE Proficy, AVEVA Historian) in OT environments: Purdue-level network placement, interface access control, secure DMZ replication via data diodes or PI-to-PI connectors, SQL injection prevention, and process data integrity. Use when auditing or hardening a historian server, or designing secure OT-to-IT data replication through a DMZ.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When deploying a new historian server in an OT environment and configuring it securely from the start</li>
+<li>When hardening an existing historian after a security assessment identified it as a high-risk target</li>
+<li>When designing historian data replication architecture through a DMZ for IT access to process data</li>
+<li>When implementing access controls to prevent unauthorized modification of historical process data</li>
+<li>When investigating suspected historian compromise or data integrity issues</li>
+</ul>
+<p><strong>Do not use</strong> for IT-only database security without OT data (see general database hardening), for real-time SCADA data transmission security (see detecting-attacks-on-scada-systems), or for historian selection and sizing decisions.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Historian platform (OSIsoft PI, Honeywell PHD, GE Proficy, AVEVA Historian) installed and operational</li>
+<li>Network segmentation with historian placed in Level 3 (Site Operations) per Purdue Model</li>
+<li>Understanding of data flows: field devices -&gt; PLCs -&gt; OPC servers -&gt; historian</li>
+<li>Access to historian administration credentials</li>
+<li>DMZ infrastructure for IT-facing data replication</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-audit-current-historian-security-configuration">Step 1: Audit Current Historian Security Configuration</h3>
+<p>Evaluate the current security posture of the historian server including network exposure, authentication, and access controls.</p>
+<pre tabindex="0"><code>#!/usr/bin/env python3
+&quot;&quot;&quot;Historian Security Audit Tool.
+
+Evaluates the security configuration of process historian servers
+including network exposure, authentication, access controls,
+and data integrity protections.
+&quot;&quot;&quot;
+
+import json
+import socket
+import ssl
+import subprocess
+import sys
+from dataclasses import dataclass, field, asdict
+from datetime import datetime
+
+
+@dataclass
+class AuditFinding:
+    finding_id: str
+    severity: str
+    category: str
+    title: str
+    detail: str
+    remediation: str
+
+
+class HistorianSecurityAudit:
+    &quot;&quot;&quot;Security audit for OT historian servers.&quot;&quot;&quot;
+
+    def __init__(self, historian_ip, historian_type=&quot;PI&quot;):
+        self.ip = historian_ip
+        self.type = historian_type
+        self.findings = []
+        self.counter = 1
+
+    def check_network_exposure(self):
+        &quot;&quot;&quot;Check which network services are exposed by the historian.&quot;&quot;&quot;
+        print(f&quot;[*] Checking network exposure: {self.ip}&quot;)
+
+        # Common historian ports
+        ports_to_check = {
+            5450: (&quot;PI Data Archive&quot;, &quot;PI SDK/API connections&quot;),
+            5457: (&quot;PI AF Server&quot;, &quot;PI Asset Framework&quot;),
+            5459: (&quot;PI Notifications&quot;, &quot;PI Notification Service&quot;),
+            443: (&quot;HTTPS&quot;, &quot;PI Vision / Web API&quot;),
+            80: (&quot;HTTP&quot;, &quot;Unsecured web interface&quot;),
+            1433: (&quot;MS SQL Server&quot;, &quot;Direct database access&quot;),
+            5432: (&quot;PostgreSQL&quot;, &quot;Direct database access&quot;),
+            3389: (&quot;RDP&quot;, &quot;Remote Desktop&quot;),
+            135: (&quot;RPC&quot;, &quot;Windows RPC&quot;),
+            445: (&quot;SMB&quot;, &quot;Windows File Sharing&quot;),
+            8080: (&quot;HTTP Alt&quot;, &quot;Alternative web interface&quot;),
+        }
+
+        exposed = []
+        for port, (service, desc) in ports_to_check.items():
+            try:
+                sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                sock.settimeout(3)
+                result = sock.connect_ex((self.ip, port))
+                sock.close()
+                if result == 0:
+                    exposed.append({&quot;port&quot;: port, &quot;service&quot;: service, &quot;description&quot;: desc})
+            except Exception:
+                pass
+
+        # Flag unnecessary exposed services
+        for svc in exposed:
+            if svc[&quot;port&quot;] in (80, 135, 445, 3389):
+                self.findings.append(AuditFinding(
+                    finding_id=f&quot;HIST-{self.counter:03d}&quot;,
+                    severity=&quot;high&quot;,
+                    category=&quot;Network Exposure&quot;,
+                    title=f&quot;Unnecessary service exposed: {svc['service']} (port {svc['port']})&quot;,
+                    detail=f&quot;Port {svc['port']} ({svc['description']}) is accessible on historian&quot;,
+                    remediation=f&quot;Disable {svc['service']} or restrict via host firewall&quot;,
+                ))
+                self.counter += 1
+
+        if any(s[&quot;port&quot;] == 80 for s in exposed):
+            self.findings.append(AuditFinding(
+                finding_id=f&quot;HIST-{self.counter:03d}&quot;,
+                severity=&quot;high&quot;,
+                category=&quot;Encryption&quot;,
+                title=&quot;Historian web interface on unencrypted HTTP&quot;,
+                detail=&quot;Port 80 (HTTP) is open, exposing credentials and data in cleartext&quot;,
+                remediation=&quot;Redirect HTTP to HTTPS; disable port 80&quot;,
+            ))
+            self.counter += 1
+
+        return exposed
+
+    def check_authentication(self):
+        &quot;&quot;&quot;Check historian authentication configuration.&quot;&quot;&quot;
+        print(f&quot;[*] Checking authentication configuration&quot;)
+
+        # Check if PI Trust authentication is still enabled (legacy, insecure)
+        # PI Trust allows IP-based authentication without credentials
+        checks = [
+            {
+                &quot;check&quot;: &quot;PI Trust Authentication&quot;,
+                &quot;risk&quot;: &quot;PI Trust allows connections based on IP address alone without credentials&quot;,
+                &quot;severity&quot;: &quot;critical&quot;,
+                &quot;remediation&quot;: &quot;Migrate all PI Trust connections to Windows Integrated Security&quot;,
+            },
+            {
+                &quot;check&quot;: &quot;Default piadmin account&quot;,
+                &quot;risk&quot;: &quot;Default PI administrator account may have default or weak password&quot;,
+                &quot;severity&quot;: &quot;critical&quot;,
+                &quot;remediation&quot;: &quot;Disable piadmin; use named Windows accounts with PI mappings&quot;,
+            },
+            {
+                &quot;check&quot;: &quot;PI SDK anonymous access&quot;,
+                &quot;risk&quot;: &quot;Anonymous PI SDK connections may be permitted&quot;,
+                &quot;severity&quot;: &quot;high&quot;,
+                &quot;remediation&quot;: &quot;Require authentication for all PI SDK connections&quot;,
+            },
+        ]
+
+        for check in checks:
+            self.findings.append(AuditFinding(
+                finding_id=f&quot;HIST-{self.counter:03d}&quot;,
+                severity=check[&quot;severity&quot;],
+                category=&quot;Authentication&quot;,
+                title=f&quot;Check: {check['check']}&quot;,
+                detail=check[&quot;risk&quot;],
+                remediation=check[&quot;remediation&quot;],
+            ))
+            self.counter += 1
+
+    def check_data_integrity(self):
+        &quot;&quot;&quot;Check data integrity protections.&quot;&quot;&quot;
+        print(f&quot;[*] Checking data integrity protections&quot;)
+
+        integrity_checks = [
+            AuditFinding(
+                finding_id=f&quot;HIST-{self.counter:03d}&quot;,
+                severity=&quot;high&quot;,
+                category=&quot;Data Integrity&quot;,
+                title=&quot;Verify historical data modification audit trail&quot;,
+                detail=&quot;Modifications to historical process data should be logged with before/after values&quot;,
+                remediation=&quot;Enable PI audit trail for all data modifications; restrict edit permissions&quot;,
+            ),
+            AuditFinding(
+                finding_id=f&quot;HIST-{self.counter + 1:03d}&quot;,
+                severity=&quot;medium&quot;,
+                category=&quot;Data Integrity&quot;,
+                title=&quot;Verify backup integrity and recovery testing&quot;,
+                detail=&quot;Historian backups should be tested regularly for recovery capability&quot;,
+                remediation=&quot;Implement automated backup verification with quarterly recovery testing&quot;,
+            ),
+        ]
+        self.findings.extend(integrity_checks)
+        self.counter += len(integrity_checks)
+
+    def generate_report(self):
+        &quot;&quot;&quot;Generate historian security audit report.&quot;&quot;&quot;
+        report = []
+        report.append(&quot;=&quot; * 70)
+        report.append(&quot;HISTORIAN SECURITY AUDIT REPORT&quot;)
+        report.append(f&quot;Target: {self.ip} ({self.type})&quot;)
+        report.append(f&quot;Date: {datetime.now().isoformat()}&quot;)
+        report.append(&quot;=&quot; * 70)
+
+        for sev in [&quot;critical&quot;, &quot;high&quot;, &quot;medium&quot;, &quot;low&quot;]:
+            findings = [f for f in self.findings if f.severity == sev]
+            if findings:
+                report.append(f&quot;\n--- {sev.upper()} ({len(findings)}) ---&quot;)
+                for f in findings:
+                    report.append(f&quot;  [{f.finding_id}] {f.title}&quot;)
+                    report.append(f&quot;    {f.detail}&quot;)
+                    report.append(f&quot;    Fix: {f.remediation}&quot;)
+
+        return &quot;\n&quot;.join(report)
+
+
+if __name__ == &quot;__main__&quot;:
+    target = sys.argv[1] if len(sys.argv) &gt; 1 else &quot;10.30.1.50&quot;
+    audit = HistorianSecurityAudit(target, &quot;PI&quot;)
+    audit.check_network_exposure()
+    audit.check_authentication()
+    audit.check_data_integrity()
+    print(audit.generate_report())</code></pre>
+<h3 id="s-step-2-harden-historian-server">Step 2: Harden Historian Server</h3>
+<p>Apply security hardening based on vendor security guides and IEC 62443 requirements.</p>
+<pre tabindex="0"><code># OSIsoft PI Server Hardening Script (Windows)
+# Based on OSIsoft Security Best Practices Guide
+
+# 1. Disable PI Trust authentication - migrate to Windows Integrated Security
+# In PI SMT (System Management Tools):
+# Security &gt; Mappings &amp; Trusts &gt; Delete all Trust entries
+# Create PI Mappings for Windows groups instead
+
+# 2. Disable the default piadmin account
+# In PI SMT: Security &gt; Identities, Users &amp; Groups
+# Set piadmin account to disabled
+
+# 3. Configure Windows Firewall for PI Server
+New-NetFirewallRule -DisplayName &quot;PI Data Archive&quot; -Direction Inbound `
+    -Protocol TCP -LocalPort 5450 -Action Allow `
+    -RemoteAddress &quot;10.30.0.0/16&quot;,&quot;10.20.0.0/16&quot; `
+    -Description &quot;Allow PI SDK connections from OT zones only&quot;
+
+New-NetFirewallRule -DisplayName &quot;PI AF Server&quot; -Direction Inbound `
+    -Protocol TCP -LocalPort 5457 -Action Allow `
+    -RemoteAddress &quot;10.30.0.0/16&quot; `
+    -Description &quot;Allow PI AF connections from Operations zone&quot;
+
+New-NetFirewallRule -DisplayName &quot;PI Vision HTTPS&quot; -Direction Inbound `
+    -Protocol TCP -LocalPort 443 -Action Allow `
+    -RemoteAddress &quot;172.16.0.0/16&quot; `
+    -Description &quot;Allow PI Vision HTTPS from DMZ only&quot;
+
+# Block HTTP (force HTTPS)
+New-NetFirewallRule -DisplayName &quot;Block HTTP&quot; -Direction Inbound `
+    -Protocol TCP -LocalPort 80 -Action Block
+
+# Block RDP from non-authorized sources
+New-NetFirewallRule -DisplayName &quot;RDP Restrict&quot; -Direction Inbound `
+    -Protocol TCP -LocalPort 3389 -Action Allow `
+    -RemoteAddress &quot;10.30.1.100&quot; `
+    -Description &quot;Allow RDP from admin jump server only&quot;
+
+# 4. Enable Windows audit policies for CIP-007 compliance
+auditpol /set /subcategory:&quot;Logon&quot; /success:enable /failure:enable
+auditpol /set /subcategory:&quot;Account Lockout&quot; /success:enable /failure:enable
+auditpol /set /subcategory:&quot;File System&quot; /success:enable /failure:enable
+auditpol /set /subcategory:&quot;Registry&quot; /success:enable /failure:enable
+
+# 5. Configure PI audit trail for data integrity
+# In PI SMT: Audit &gt; Enable auditing for security changes
+# Enable auditing for: point creation/deletion, data edits, security changes</code></pre>
+<h3 id="s-step-3-implement-secure-data-replication-to-dmz">Step 3: Implement Secure Data Replication to DMZ</h3>
+<p>Configure historian data replication through the DMZ using PI-to-PI interfaces or data diodes to provide IT access to process data without exposing the OT historian.</p>
+<pre tabindex="0"><code># Historian DMZ Replication Architecture
+#
+# OT Historian (Level 3) --&gt; Data Diode --&gt; DMZ Historian (Level 3.5) &lt;-- Enterprise (Level 4)
+#
+# Key principle: Enterprise users NEVER connect directly to the OT historian.
+# Data flows unidirectionally from OT to DMZ.
+
+architecture:
+  ot_historian:
+    location: &quot;Level 3 - Site Operations&quot;
+    server: &quot;PI-OT-01 (10.30.1.50)&quot;
+    role: &quot;Primary data collection from OPC servers and PLCs&quot;
+    access: &quot;OT operators and engineers only&quot;
+
+  data_diode:
+    location: &quot;Between Level 3 and Level 3.5&quot;
+    device: &quot;Waterfall Security Unidirectional Gateway&quot;
+    direction: &quot;OT -&gt; DMZ (physically enforced one-way)&quot;
+    protocol: &quot;PI-to-PI replication protocol&quot;
+
+  dmz_historian:
+    location: &quot;Level 3.5 - DMZ&quot;
+    server: &quot;PI-DMZ-01 (172.16.1.50)&quot;
+    role: &quot;Read-only mirror of OT historian for enterprise access&quot;
+    access: &quot;Enterprise users via PI Vision (HTTPS)&quot;
+    data_delay: &quot;Near real-time (typically 5-30 second delay)&quot;
+
+  enterprise_access:
+    method: &quot;PI Vision web application on DMZ historian&quot;
+    authentication: &quot;Windows Integrated Security with MFA&quot;
+    protocol: &quot;HTTPS (TLS 1.2+)&quot;
+    restrictions:
+      - &quot;Read-only access to process data&quot;
+      - &quot;No write-back capability to OT historian&quot;
+      - &quot;No direct database queries - PI Vision API only&quot;
+      - &quot;Session timeout after 30 minutes of inactivity&quot;</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Process Historian</td>
+<td>Server that collects, stores, and serves time-series process data from industrial control systems at high frequency (sub-second to seconds)</td>
+</tr>
+<tr>
+<td>PI Trust</td>
+<td>Legacy OSIsoft PI authentication method based on IP address/hostname; insecure and should be migrated to Windows Integrated Security</td>
+</tr>
+<tr>
+<td>Data Diode</td>
+<td>Hardware-enforced unidirectional gateway ensuring historian data flows only from OT to DMZ, preventing reverse access</td>
+</tr>
+<tr>
+<td>PI-to-PI Interface</td>
+<td>OSIsoft replication mechanism that synchronizes PI data between servers, used for DMZ data mirroring</td>
+</tr>
+<tr>
+<td>Audit Trail</td>
+<td>Historian feature logging all modifications to historical data with before/after values, user identity, and timestamp</td>
+</tr>
+<tr>
+<td>Tag Security</td>
+<td>Per-tag access control in PI determining which users/applications can read or write specific process data points</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>OSIsoft PI Server</strong>: Industry-leading process historian by AVEVA (formerly OSIsoft) used in 90%+ of large industrial facilities</li>
+<li><strong>AVEVA Historian</strong>: Time-series database for process data with SQL-like query interface</li>
+<li><strong>Waterfall Security</strong>: Hardware data diode for unidirectional historian replication</li>
+<li><strong>PI Vision</strong>: Web-based visualization tool for PI data, deployed in DMZ for enterprise access</li>
+</ul>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>Historian Security Assessment Report
+=====================================
+Historian: [Type and Version]
+Server: [Hostname/IP]
+Network Zone: [Purdue Level]
+
+AUTHENTICATION:
+  PI Trust entries: [N] (should be 0)
+  Default accounts: [enabled/disabled]
+  Windows auth: [enabled/disabled]
+
+NETWORK EXPOSURE:
+  Open ports: [list]
+  Unnecessary services: [list]
+
+DATA INTEGRITY:
+  Audit trail: [enabled/disabled]
+  Backup tested: [date]
+
+DMZ REPLICATION:
+  Method: [PI-to-PI / Data Diode / VPN]
+  Direction: [Unidirectional / Bidirectional]</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/ot-ics-security">OT and ICS security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>securing-historian-server-in-ot-environment</code></li>
+<li>MITRE ATT&amp;CK: T1078, T1190, T1059, T1055, T0816</li>
+<li>NIST CSF: PR.IR-01, DE.CM-01, ID.AM-05, GV.OC-02</li>
+<li>Tools: <a href="/wiki/security-tools#t-osisoft-pi-server">OSIsoft PI Server</a>, <a href="/wiki/security-tools#t-aveva-historian">AVEVA Historian</a>, <a href="/wiki/security-tools#t-waterfall-security">Waterfall Security</a>, <a href="/wiki/security-tools#t-pi-vision">PI Vision</a></li>
+<li><a href="/skills/securing-historian-server-in-ot-environment/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/detecting-attacks-on-historian-servers">Detecting Attacks on Historian Servers</a></li><li><a href="/wiki/guides/detecting-anomalies-in-industrial-control-systems">Detecting Anomalies in Industrial Control Systems</a></li><li><a href="/wiki/guides/detecting-attacks-on-scada-systems">Detecting Attacks on SCADA Systems</a></li><li><a href="/wiki/guides/detecting-modbus-protocol-anomalies">Detecting Modbus Protocol Anomalies</a></li><li><a href="/wiki/guides/detecting-stuxnet-style-attacks">Detecting Stuxnet-Style Attacks</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

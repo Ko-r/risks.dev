@@ -1,0 +1,356 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Implementing OPA Gatekeeper for Policy Enforcement | risks.dev</title>
+<meta name="description" content="Deploys OPA Gatekeeper via Helm as a Kubernetes admission controller and writes ConstraintTemplates with Rego plus instantiated Constraints to...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/implementing-opa-gatekeeper-for-policy-enforcement">
+<meta property="og:title" content="Implementing OPA Gatekeeper for Policy Enforcement | risks.dev">
+<meta property="og:description" content="Deploys OPA Gatekeeper via Helm as a Kubernetes admission controller and writes ConstraintTemplates with Rego plus instantiated Constraints to...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/implementing-opa-gatekeeper-for-policy-enforcement">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/container-security">Container security</a></nav>
+<h1>Implementing OPA Gatekeeper for Policy Enforcement</h1>
+<p class="lead">Deploys OPA Gatekeeper via Helm as a Kubernetes admission controller and writes ConstraintTemplates with Rego plus instantiated Constraints to validate, mutate, or deny resource requests at admission time. Use when enforcing custom policy-as-code at admission on Kubernetes v1.24+, blocking non-compliant workloads before scheduling, or expressing a rule that built-in controls cannot. Keywords: Gatekeeper, ConstraintTemplate, Constraint, Rego, admission webhook, audit, mutation. Do not use for the standard pod security profiles that Pod Security Admission already covers - use implementing-pod-security-admission-controller.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-installing-gatekeeper">Installing Gatekeeper</a></li><li><a href="#s-constrainttemplate-examples">ConstraintTemplate Examples</a></li><li><a href="#s-audit-and-enforcement-modes">Audit and Enforcement Modes</a></li><li><a href="#s-gatekeeper-config-exempt-namespaces">Gatekeeper Config (Exempt Namespaces)</a></li><li><a href="#s-monitoring">Monitoring</a></li><li><a href="#s-best-practices">Best Practices</a></li></ul></details>
+<h2 id="s-overview">Overview</h2>
+<p>OPA Gatekeeper is a Kubernetes admission controller that enforces policies written in Rego. It uses ConstraintTemplates (policy blueprints with Rego logic) and Constraints (instantiated policies with parameters) to validate, mutate, or deny Kubernetes resource requests at admission time.</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When deploying or configuring implementing opa gatekeeper for policy enforcement capabilities in your environment</li>
+<li>When establishing security controls aligned to compliance requirements</li>
+<li>When building or improving security architecture for this domain</li>
+<li>When conducting security assessments that require this implementation</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Kubernetes cluster v1.24+</li>
+<li>Helm 3</li>
+<li>kubectl with cluster-admin access</li>
+<li>Familiarity with Rego policy language</li>
+</ul>
+<h2 id="s-installing-gatekeeper">Installing Gatekeeper</h2>
+<pre tabindex="0"><code># Install via Helm
+helm repo add gatekeeper https://open-policy-agent.github.io/gatekeeper/charts
+helm repo update
+
+helm install gatekeeper gatekeeper/gatekeeper \
+  --namespace gatekeeper-system --create-namespace \
+  --set replicas=3 \
+  --set audit.replicas=1 \
+  --set audit.logLevel=INFO
+
+# Verify
+kubectl get pods -n gatekeeper-system
+kubectl get crd | grep gatekeeper</code></pre>
+<h3 id="s-verify-installation">Verify Installation</h3>
+<pre tabindex="0"><code># Check webhook
+kubectl get validatingwebhookconfigurations gatekeeper-validating-webhook-configuration
+
+# Check CRDs
+kubectl get crd constrainttemplates.templates.gatekeeper.sh
+kubectl get crd configs.config.gatekeeper.sh</code></pre>
+<h2 id="s-constrainttemplate-examples">ConstraintTemplate Examples</h2>
+<h3 id="s-1-require-labels-on-resources">1. Require Labels on Resources</h3>
+<pre tabindex="0"><code># template-required-labels.yaml
+apiVersion: templates.gatekeeper.sh/v1
+kind: ConstraintTemplate
+metadata:
+  name: k8srequiredlabels
+spec:
+  crd:
+    spec:
+      names:
+        kind: K8sRequiredLabels
+      validation:
+        openAPIV3Schema:
+          type: object
+          properties:
+            labels:
+              type: array
+              items:
+                type: string
+  targets:
+    - target: admission.k8s.gatekeeper.sh
+      rego: |
+        package k8srequiredlabels
+
+        violation[{&quot;msg&quot;: msg, &quot;details&quot;: {&quot;missing_labels&quot;: missing}}] {
+          provided := {label | input.review.object.metadata.labels[label]}
+          required := {label | label := input.parameters.labels[_]}
+          missing := required - provided
+          count(missing) &gt; 0
+          msg := sprintf(&quot;Missing required labels: %v&quot;, [missing])
+        }</code></pre>
+<pre tabindex="0"><code># constraint-require-team-label.yaml
+apiVersion: constraints.gatekeeper.sh/v1beta1
+kind: K8sRequiredLabels
+metadata:
+  name: require-team-label
+spec:
+  match:
+    kinds:
+      - apiGroups: [&quot;&quot;]
+        kinds: [&quot;Namespace&quot;]
+      - apiGroups: [&quot;apps&quot;]
+        kinds: [&quot;Deployment&quot;]
+  parameters:
+    labels:
+      - &quot;team&quot;
+      - &quot;environment&quot;</code></pre>
+<h3 id="s-2-block-privileged-containers">2. Block Privileged Containers</h3>
+<pre tabindex="0"><code># template-block-privileged.yaml
+apiVersion: templates.gatekeeper.sh/v1
+kind: ConstraintTemplate
+metadata:
+  name: k8sblockprivileged
+spec:
+  crd:
+    spec:
+      names:
+        kind: K8sBlockPrivileged
+  targets:
+    - target: admission.k8s.gatekeeper.sh
+      rego: |
+        package k8sblockprivileged
+
+        violation[{&quot;msg&quot;: msg}] {
+          container := input.review.object.spec.containers[_]
+          container.securityContext.privileged == true
+          msg := sprintf(&quot;Privileged container not allowed: %v&quot;, [container.name])
+        }
+
+        violation[{&quot;msg&quot;: msg}] {
+          container := input.review.object.spec.initContainers[_]
+          container.securityContext.privileged == true
+          msg := sprintf(&quot;Privileged init container not allowed: %v&quot;, [container.name])
+        }</code></pre>
+<pre tabindex="0"><code># constraint-block-privileged.yaml
+apiVersion: constraints.gatekeeper.sh/v1beta1
+kind: K8sBlockPrivileged
+metadata:
+  name: block-privileged-containers
+spec:
+  match:
+    kinds:
+      - apiGroups: [&quot;&quot;]
+        kinds: [&quot;Pod&quot;]
+    namespaces:
+      - &quot;production&quot;
+      - &quot;staging&quot;</code></pre>
+<h3 id="s-3-restrict-container-image-registries">3. Restrict Container Image Registries</h3>
+<pre tabindex="0"><code># template-allowed-repos.yaml
+apiVersion: templates.gatekeeper.sh/v1
+kind: ConstraintTemplate
+metadata:
+  name: k8sallowedrepos
+spec:
+  crd:
+    spec:
+      names:
+        kind: K8sAllowedRepos
+      validation:
+        openAPIV3Schema:
+          type: object
+          properties:
+            repos:
+              type: array
+              items:
+                type: string
+  targets:
+    - target: admission.k8s.gatekeeper.sh
+      rego: |
+        package k8sallowedrepos
+
+        violation[{&quot;msg&quot;: msg}] {
+          container := input.review.object.spec.containers[_]
+          not image_matches(container.image)
+          msg := sprintf(&quot;Container image %v is not from an allowed registry. Allowed: %v&quot;, [container.image, input.parameters.repos])
+        }
+
+        violation[{&quot;msg&quot;: msg}] {
+          container := input.review.object.spec.initContainers[_]
+          not image_matches(container.image)
+          msg := sprintf(&quot;Init container image %v is not from an allowed registry. Allowed: %v&quot;, [container.image, input.parameters.repos])
+        }
+
+        image_matches(image) {
+          repo := input.parameters.repos[_]
+          startswith(image, repo)
+        }</code></pre>
+<pre tabindex="0"><code># constraint-allowed-repos.yaml
+apiVersion: constraints.gatekeeper.sh/v1beta1
+kind: K8sAllowedRepos
+metadata:
+  name: restrict-image-repos
+spec:
+  match:
+    kinds:
+      - apiGroups: [&quot;&quot;]
+        kinds: [&quot;Pod&quot;]
+  parameters:
+    repos:
+      - &quot;gcr.io/my-project/&quot;
+      - &quot;ghcr.io/my-org/&quot;
+      - &quot;registry.k8s.io/&quot;</code></pre>
+<h3 id="s-4-enforce-resource-limits">4. Enforce Resource Limits</h3>
+<pre tabindex="0"><code># template-require-limits.yaml
+apiVersion: templates.gatekeeper.sh/v1
+kind: ConstraintTemplate
+metadata:
+  name: k8srequirelimits
+spec:
+  crd:
+    spec:
+      names:
+        kind: K8sRequireLimits
+  targets:
+    - target: admission.k8s.gatekeeper.sh
+      rego: |
+        package k8srequirelimits
+
+        violation[{&quot;msg&quot;: msg}] {
+          container := input.review.object.spec.containers[_]
+          not container.resources.limits.cpu
+          msg := sprintf(&quot;Container %v has no CPU limit&quot;, [container.name])
+        }
+
+        violation[{&quot;msg&quot;: msg}] {
+          container := input.review.object.spec.containers[_]
+          not container.resources.limits.memory
+          msg := sprintf(&quot;Container %v has no memory limit&quot;, [container.name])
+        }</code></pre>
+<h3 id="s-5-block-latest-image-tag">5. Block Latest Image Tag</h3>
+<pre tabindex="0"><code># template-block-latest-tag.yaml
+apiVersion: templates.gatekeeper.sh/v1
+kind: ConstraintTemplate
+metadata:
+  name: k8sblocklatesttag
+spec:
+  crd:
+    spec:
+      names:
+        kind: K8sBlockLatestTag
+  targets:
+    - target: admission.k8s.gatekeeper.sh
+      rego: |
+        package k8sblocklatesttag
+
+        violation[{&quot;msg&quot;: msg}] {
+          container := input.review.object.spec.containers[_]
+          endswith(container.image, &quot;:latest&quot;)
+          msg := sprintf(&quot;Container %v uses ':latest' tag. Use specific version tags.&quot;, [container.name])
+        }
+
+        violation[{&quot;msg&quot;: msg}] {
+          container := input.review.object.spec.containers[_]
+          not contains(container.image, &quot;:&quot;)
+          msg := sprintf(&quot;Container %v has no tag (defaults to latest). Use specific version tags.&quot;, [container.name])
+        }</code></pre>
+<h3 id="s-6-enforce-read-only-root-filesystem">6. Enforce Read-Only Root Filesystem</h3>
+<pre tabindex="0"><code>apiVersion: templates.gatekeeper.sh/v1
+kind: ConstraintTemplate
+metadata:
+  name: k8sreadonlyroot
+spec:
+  crd:
+    spec:
+      names:
+        kind: K8sReadOnlyRoot
+  targets:
+    - target: admission.k8s.gatekeeper.sh
+      rego: |
+        package k8sreadonlyroot
+
+        violation[{&quot;msg&quot;: msg}] {
+          container := input.review.object.spec.containers[_]
+          not container.securityContext.readOnlyRootFilesystem
+          msg := sprintf(&quot;Container %v must have readOnlyRootFilesystem set to true&quot;, [container.name])
+        }</code></pre>
+<h2 id="s-audit-and-enforcement-modes">Audit and Enforcement Modes</h2>
+<pre tabindex="0"><code># Dry-run mode (audit only, don't block)
+apiVersion: constraints.gatekeeper.sh/v1beta1
+kind: K8sBlockPrivileged
+metadata:
+  name: block-privileged-dryrun
+spec:
+  enforcementAction: dryrun   # dryrun | deny | warn
+  match:
+    kinds:
+      - apiGroups: [&quot;&quot;]
+        kinds: [&quot;Pod&quot;]</code></pre>
+<h3 id="s-check-audit-violations">Check Audit Violations</h3>
+<pre tabindex="0"><code># List all constraint violations
+kubectl get k8sblockprivileged block-privileged-containers -o yaml | grep -A 20 violations
+
+# Check all constraints audit status
+kubectl get constraints -o json | jq '.items[] | {name: .metadata.name, violations: (.status.violations // [] | length)}'</code></pre>
+<h2 id="s-gatekeeper-config-exempt-namespaces">Gatekeeper Config (Exempt Namespaces)</h2>
+<pre tabindex="0"><code>apiVersion: config.gatekeeper.sh/v1alpha1
+kind: Config
+metadata:
+  name: config
+  namespace: gatekeeper-system
+spec:
+  match:
+    - excludedNamespaces:
+        - kube-system
+        - gatekeeper-system
+        - calico-system
+      processes:
+        - &quot;*&quot;</code></pre>
+<h2 id="s-monitoring">Monitoring</h2>
+<pre tabindex="0"><code># Check Gatekeeper metrics
+kubectl port-forward -n gatekeeper-system svc/gatekeeper-webhook-service 8443:443
+
+# Prometheus metrics
+kubectl get --raw /metrics | grep gatekeeper</code></pre>
+<h2 id="s-best-practices">Best Practices</h2>
+<ol>
+<li><strong>Start with dryrun</strong> - Deploy constraints in <code>dryrun</code> mode first, review violations, then switch to <code>deny</code></li>
+<li><strong>Use the policy library</strong> - Leverage <a href="https://github.com/open-policy-agent/gatekeeper-library" rel="nofollow noopener">https://github.com/open-policy-agent/gatekeeper-library</a> for pre-built templates</li>
+<li><strong>Exempt system namespaces</strong> - Always exclude kube-system and gatekeeper-system</li>
+<li><strong>Version control policies</strong> - Store ConstraintTemplates and Constraints in Git</li>
+<li><strong>Monitor audit results</strong> - Check constraint <code>.status.violations</code> regularly</li>
+<li><strong>Test Rego policies</strong> - Use <code>opa test</code> or Rego Playground before deploying</li>
+<li><strong>Combine with admission webhooks</strong> - Layer Gatekeeper with Pod Security Admission for defense in depth</li>
+</ol>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/container-security">Container security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>implementing-opa-gatekeeper-for-policy-enforcement</code></li>
+<li>MITRE ATT&amp;CK: T1610, T1611, T1609, T1525</li>
+<li>NIST CSF: PR.PS-01, PR.IR-01, ID.AM-08, DE.CM-01</li>
+<li><a href="/skills/implementing-opa-gatekeeper-for-policy-enforcement/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/implementing-policy-as-code-with-open-policy-agent">Implementing Policy as Code with Open Policy Agent</a></li><li><a href="/wiki/guides/auditing-terraform-infrastructure-for-security">Auditing Terraform Infrastructure for Security</a></li><li><a href="/wiki/guides/auditing-kubernetes-rbac-privilege-escalation">Auditing Kubernetes RBAC Privilege Escalation</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/benchmarking-kubernetes-with-kube-bench">Benchmarking Kubernetes with kube-bench</a></li><li><a href="/wiki/guides/detecting-container-drift-at-runtime">Detecting Container Drift at Runtime</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

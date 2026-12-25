@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Deploying Osquery for Endpoint Monitoring | risks.dev</title>
+<meta name="description" content="Deploys and configures osquery for real-time endpoint monitoring using SQL-based queries to inspect running processes, open ports, installed software,...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/deploying-osquery-for-endpoint-monitoring">
+<meta property="og:title" content="Deploying Osquery for Endpoint Monitoring | risks.dev">
+<meta property="og:description" content="Deploys and configures osquery for real-time endpoint monitoring using SQL-based queries to inspect running processes, open ports, installed software,...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/deploying-osquery-for-endpoint-monitoring">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/endpoint-security">Endpoint security</a></nav>
+<h1>Deploying Osquery for Endpoint Monitoring</h1>
+<p class="lead">Deploys and configures osquery for real-time endpoint monitoring using SQL-based queries to inspect running processes, open ports, installed software, and system configuration. Use when building visibility into endpoint state, threat hunting across fleet, or implementing compliance monitoring. Activates for requests involving osquery deployment, endpoint visibility, fleet management, or SQL-based endpoint querying.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-pitfalls">Common Pitfalls</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 20, 2026: replaced apt-key, which current Debian and Ubuntu no longer have, and a dead download link; corrected a query that only checked one user&#39;s SSH keys.</p>
+</blockquote>
+<h2 id="s-when-to-use">When to Use</h2>
+<p>Use this skill when:</p>
+<ul>
+<li>Deploying osquery across Windows, macOS, and Linux endpoints for fleet-wide visibility</li>
+<li>Building threat hunting queries using osquery&#39;s SQL interface</li>
+<li>Monitoring endpoint compliance (installed software, open ports, running services)</li>
+<li>Integrating osquery data with SIEM or Kolide/Fleet for centralized management</li>
+</ul>
+<p><strong>Do not use</strong> for real-time alerting (osquery is periodic/on-demand; use EDR for real-time).</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Osquery package for target OS (<a href="https://github.com/osquery/osquery/releases" rel="nofollow noopener">https://github.com/osquery/osquery/releases</a>)</li>
+<li>Fleet management server (Kolide Fleet or FleetDM) for enterprise deployment</li>
+<li>TLS certificates for secure agent-to-server communication</li>
+<li>Log aggregation pipeline (Filebeat, Fluentd) for osquery result logs</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-install-osquery">Step 1: Install Osquery</h3>
+<pre tabindex="0"><code># Ubuntu/Debian
+sudo install -d -m 0755 /etc/apt/keyrings
+curl -fsSL https://pkg.osquery.io/deb/pubkey.gpg | sudo tee /etc/apt/keyrings/osquery.asc &gt; /dev/null
+# Stop unless this shows 1484120AC4E9F8A1A577AEEE97A80C63C9D8B80B
+gpg --show-keys --with-fingerprint /etc/apt/keyrings/osquery.asc
+echo &quot;deb [arch=amd64 signed-by=/etc/apt/keyrings/osquery.asc] https://pkg.osquery.io/deb deb main&quot; | sudo tee /etc/apt/sources.list.d/osquery.list
+sudo apt-get update &amp;&amp; sudo apt-get install -y osquery
+
+# Windows (MSI)
+# Download from https://github.com/osquery/osquery/releases
+msiexec /i osquery-5.12.1.msi /quiet
+
+# macOS
+brew install osquery</code></pre>
+<h3 id="s-step-2-configure-osquery">Step 2: Configure Osquery</h3>
+<pre tabindex="0"><code>// /etc/osquery/osquery.conf (Linux/macOS) or C:\ProgramData\osquery\osquery.conf
+{
+  &quot;options&quot;: {
+    &quot;config_plugin&quot;: &quot;filesystem&quot;,
+    &quot;logger_plugin&quot;: &quot;filesystem&quot;,
+    &quot;logger_path&quot;: &quot;/var/log/osquery&quot;,
+    &quot;disable_logging&quot;: &quot;false&quot;,
+    &quot;schedule_splay_percent&quot;: &quot;10&quot;,
+    &quot;events_expiry&quot;: &quot;3600&quot;,
+    &quot;verbose&quot;: &quot;false&quot;,
+    &quot;worker_threads&quot;: &quot;2&quot;,
+    &quot;enable_monitor&quot;: &quot;true&quot;,
+    &quot;disable_events&quot;: &quot;false&quot;,
+    &quot;disable_audit&quot;: &quot;false&quot;,
+    &quot;audit_allow_config&quot;: &quot;true&quot;,
+    &quot;host_identifier&quot;: &quot;hostname&quot;,
+    &quot;enable_syslog&quot;: &quot;true&quot;
+  },
+  &quot;schedule&quot;: {
+    &quot;process_monitor&quot;: {
+      &quot;query&quot;: &quot;SELECT pid, name, path, cmdline, uid, parent FROM processes WHERE on_disk = 0;&quot;,
+      &quot;interval&quot;: 300,
+      &quot;description&quot;: &quot;Detect processes running without on-disk binary (fileless)&quot;
+    },
+    &quot;listening_ports&quot;: {
+      &quot;query&quot;: &quot;SELECT DISTINCT p.name, p.path, lp.port, lp.protocol, lp.address FROM listening_ports lp JOIN processes p ON lp.pid = p.pid WHERE lp.port != 0;&quot;,
+      &quot;interval&quot;: 600,
+      &quot;description&quot;: &quot;Monitor listening network ports&quot;
+    },
+    &quot;persistence_check&quot;: {
+      &quot;query&quot;: &quot;SELECT name, path, source FROM startup_items;&quot;,
+      &quot;interval&quot;: 3600,
+      &quot;description&quot;: &quot;Monitor persistence mechanisms&quot;
+    },
+    &quot;installed_packages&quot;: {
+      &quot;query&quot;: &quot;SELECT name, version, source FROM deb_packages;&quot;,
+      &quot;interval&quot;: 86400,
+      &quot;description&quot;: &quot;Daily software inventory&quot;
+    },
+    &quot;users_and_groups&quot;: {
+      &quot;query&quot;: &quot;SELECT u.username, u.uid, u.gid, u.shell, u.directory FROM users u WHERE u.uid &gt;= 1000;&quot;,
+      &quot;interval&quot;: 3600
+    },
+    &quot;crontab_monitor&quot;: {
+      &quot;query&quot;: &quot;SELECT * FROM crontab;&quot;,
+      &quot;interval&quot;: 3600,
+      &quot;description&quot;: &quot;Monitor scheduled tasks&quot;
+    },
+    &quot;suid_binaries&quot;: {
+      &quot;query&quot;: &quot;SELECT path, username, permissions FROM suid_bin;&quot;,
+      &quot;interval&quot;: 86400,
+      &quot;description&quot;: &quot;Detect SUID binaries&quot;
+    }
+  },
+  &quot;packs&quot;: {
+    &quot;incident-response&quot;: &quot;/usr/share/osquery/packs/incident-response.conf&quot;,
+    &quot;ossec-rootkit&quot;: &quot;/usr/share/osquery/packs/ossec-rootkit.conf&quot;,
+    &quot;vuln-management&quot;: &quot;/usr/share/osquery/packs/vuln-management.conf&quot;
+  }
+}</code></pre>
+<h3 id="s-step-3-threat-hunting-queries">Step 3: Threat Hunting Queries</h3>
+<pre tabindex="0"><code>-- Detect processes with no on-disk binary (potential fileless malware)
+SELECT pid, name, path, cmdline FROM processes WHERE on_disk = 0;
+
+-- Find listening ports not associated with known services
+SELECT lp.port, lp.protocol, p.name, p.path
+FROM listening_ports lp JOIN processes p ON lp.pid = p.pid
+WHERE lp.port NOT IN (22, 80, 443, 3306, 5432);
+
+-- Detect unauthorized SSH keys
+SELECT u.username, ak.* FROM users u CROSS JOIN authorized_keys ak USING (uid)
+WHERE ak.comment NOT LIKE '%admin-team%';
+
+-- Find recently modified system binaries
+SELECT path, mtime, size FROM file
+WHERE path LIKE '/usr/bin/%' AND mtime &gt; (strftime('%s', 'now') - 86400);
+
+-- Detect processes connecting to external IPs
+SELECT DISTINCT p.name, p.path, pn.remote_address, pn.remote_port
+FROM process_open_sockets pn JOIN processes p ON pn.pid = p.pid
+WHERE pn.remote_address NOT LIKE '10.%'
+  AND pn.remote_address NOT LIKE '172.16.%'
+  AND pn.remote_address NOT LIKE '192.168.%'
+  AND pn.remote_address != '127.0.0.1'
+  AND pn.remote_address != '0.0.0.0';
+
+-- Windows: Detect unsigned running executables
+SELECT p.name, p.path, a.result AS signature_status
+FROM processes p JOIN authenticode a ON p.path = a.path
+WHERE a.result != 'trusted';</code></pre>
+<h3 id="s-step-4-deploy-fleetdm-for-centralized-management">Step 4: Deploy FleetDM for Centralized Management</h3>
+<pre tabindex="0"><code># FleetDM provides centralized osquery management
+# Deploy FleetDM server, configure agents to report to it
+# Agents use TLS enrollment and config from Fleet
+
+# Agent configuration for Fleet:
+# --tls_hostname=fleet.corp.com
+# --tls_server_certs=/etc/osquery/fleet.pem
+# --enroll_secret_path=/etc/osquery/enroll_secret</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>Osquery</strong></td>
+<td>Open-source endpoint agent that exposes OS state as SQL tables for querying</td>
+</tr>
+<tr>
+<td><strong>Schedule</strong></td>
+<td>Periodic queries that run at defined intervals and log results</td>
+</tr>
+<tr>
+<td><strong>Pack</strong></td>
+<td>Collection of related queries grouped for specific use cases (IR, compliance)</td>
+</tr>
+<tr>
+<td><strong>FleetDM</strong></td>
+<td>Open-source osquery fleet management platform</td>
+</tr>
+<tr>
+<td><strong>Differential Results</strong></td>
+<td>Osquery logs only changes between query executions, reducing data volume</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>Osquery</strong>: <a href="https://osquery.io/" rel="nofollow noopener">https://osquery.io/</a> - endpoint visibility agent</li>
+<li><strong>FleetDM</strong>: <a href="https://fleetdm.com/" rel="nofollow noopener">https://fleetdm.com/</a> - centralized fleet management</li>
+<li><strong>Kolide</strong>: Cloud-based osquery management with Slack integration</li>
+<li><strong>osquery-go</strong>: Go client library for osquery extensions</li>
+</ul>
+<h2 id="s-common-pitfalls">Common Pitfalls</h2>
+<ul>
+<li><strong>Query performance</strong>: Complex queries with large table scans impact endpoint performance. Use WHERE clauses and test query cost with <code>EXPLAIN</code>.</li>
+<li><strong>Schedule intervals too aggressive</strong>: Running heavy queries every 60 seconds causes CPU spikes. Use 300-3600 second intervals for most queries.</li>
+<li><strong>Not using differential mode</strong>: Without differential logging, osquery logs all results every interval. Differential mode logs only changes.</li>
+<li><strong>Missing event tables</strong>: Some osquery tables require events framework enabled (process_events, socket_events). Enable with <code>--disable_events=false</code>.</li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/endpoint-security">Endpoint security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>deploying-osquery-for-endpoint-monitoring</code></li>
+<li>MITRE ATT&amp;CK: T1547.001, T1053.005, T1543.003, T1057, T1071.001</li>
+<li>NIST CSF: PR.PS-01, PR.PS-02, DE.CM-01, PR.IR-01</li>
+<li>Tools: <a href="/wiki/security-tools#t-osquery">osquery</a>, <a href="/wiki/security-tools#t-fleetdm">FleetDM</a>, <a href="/wiki/security-tools#t-kolide">Kolide</a>, <a href="/wiki/security-tools#t-osquery-go">osquery-go</a></li>
+<li><a href="/skills/deploying-osquery-for-endpoint-monitoring/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/hunting-advanced-persistent-threats">Hunting Advanced Persistent Threats</a></li><li><a href="/wiki/guides/detecting-evasion-techniques-in-endpoint-logs">Detecting Evasion Techniques in Endpoint Logs</a></li><li><a href="/wiki/guides/configuring-host-based-intrusion-detection">Configuring Host-Based Intrusion Detection</a></li><li><a href="/wiki/guides/configuring-windows-defender-advanced-settings">Configuring Windows Defender Advanced Settings</a></li><li><a href="/wiki/guides/configuring-windows-event-logging-for-detection">Configuring Windows Event Logging for Detection</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

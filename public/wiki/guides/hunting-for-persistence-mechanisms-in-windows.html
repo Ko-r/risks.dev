@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hunting for Persistence Mechanisms in Windows | risks.dev</title>
+<meta name="description" content="Systematically hunts for adversary persistence mechanisms across Windows endpoints, covering registry Run/RunOnce keys, services, startup folders,...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/hunting-for-persistence-mechanisms-in-windows">
+<meta property="og:title" content="Hunting for Persistence Mechanisms in Windows | risks.dev">
+<meta property="og:description" content="Systematically hunts for adversary persistence mechanisms across Windows endpoints, covering registry Run/RunOnce keys, services, startup folders,...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/hunting-for-persistence-mechanisms-in-windows">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/threat-hunting">Threat hunting</a></nav>
+<h1>Hunting for Persistence Mechanisms in Windows</h1>
+<p class="lead">Systematically hunts for adversary persistence mechanisms across Windows endpoints, covering registry Run/RunOnce keys, services, startup folders, scheduled tasks, and WMI event subscriptions. Use when performing a broad persistence sweep during incident response or building SIEM detections that cover the full range of Windows persistence techniques (MITRE T1547).</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>During periodic proactive threat hunts for dormant backdoors</li>
+<li>After an incident to identify all persistence mechanisms an attacker planted</li>
+<li>When investigating unusual services, scheduled tasks, or startup entries</li>
+<li>When threat intel reports describe new persistence techniques in the wild</li>
+<li>During security posture assessments to identify unauthorized persistent software</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Sysmon deployed with Event IDs 12/13/14 (Registry), 19/20/21 (WMI), 1 (Process Creation)</li>
+<li>Windows Security Event forwarding for 4697 (Service Install), 4698 (Scheduled Task)</li>
+<li>EDR with registry and file monitoring capabilities</li>
+<li>PowerShell script block logging enabled (Event ID 4104)</li>
+<li>Autoruns or equivalent baseline of legitimate persistent entries</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<ol>
+<li><strong>Enumerate Known Persistence Locations</strong>: Build a comprehensive list of Windows persistence points (Run keys, services, scheduled tasks, WMI, startup folder, DLL search order, COM hijacks, AppInit DLLs, Image File Execution Options).</li>
+<li><strong>Collect Endpoint Data</strong>: Use EDR, Sysmon, or Velociraptor to collect current persistence artifacts from endpoints across the environment.</li>
+<li><strong>Baseline Legitimate Persistence</strong>: Compare collected data against known-good baselines (Autoruns snapshots, GPO-deployed entries, SCCM configurations).</li>
+<li><strong>Identify Anomalies</strong>: Flag new, unsigned, or unknown entries in persistence locations that deviate from the baseline.</li>
+<li><strong>Investigate Suspicious Entries</strong>: For each anomaly, examine the binary it points to, its digital signature, file hash, and creation timestamp.</li>
+<li><strong>Correlate with Process Activity</strong>: Link persistence entries to process execution, network activity, and user login events.</li>
+<li><strong>Document and Remediate</strong>: Record findings, remove malicious persistence, and update detection rules.</li>
+</ol>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Concept</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>T1547.001</td>
+<td>Registry Run Keys / Startup Folder</td>
+</tr>
+<tr>
+<td>T1543.003</td>
+<td>Windows Service (Create or Modify)</td>
+</tr>
+<tr>
+<td>T1053.005</td>
+<td>Scheduled Task</td>
+</tr>
+<tr>
+<td>T1546.003</td>
+<td>WMI Event Subscription</td>
+</tr>
+<tr>
+<td>T1546.015</td>
+<td>Component Object Model (COM) Hijacking</td>
+</tr>
+<tr>
+<td>T1546.012</td>
+<td>Image File Execution Options Injection</td>
+</tr>
+<tr>
+<td>T1546.010</td>
+<td>AppInit DLLs</td>
+</tr>
+<tr>
+<td>T1547.004</td>
+<td>Winlogon Helper DLL</td>
+</tr>
+<tr>
+<td>T1547.005</td>
+<td>Security Support Provider</td>
+</tr>
+<tr>
+<td>T1574.001</td>
+<td>DLL Search Order Hijacking</td>
+</tr>
+<tr>
+<td>TA0003</td>
+<td>Persistence Tactic</td>
+</tr>
+<tr>
+<td>Autoruns</td>
+<td>Sysinternals tool showing persistent entries</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Tool</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Sysinternals Autoruns</td>
+<td>Comprehensive persistence enumeration</td>
+</tr>
+<tr>
+<td>Velociraptor</td>
+<td>Endpoint-wide persistence artifact collection</td>
+</tr>
+<tr>
+<td>CrowdStrike Falcon</td>
+<td>Real-time persistence monitoring</td>
+</tr>
+<tr>
+<td>Sysmon</td>
+<td>Registry and WMI event monitoring</td>
+</tr>
+<tr>
+<td>OSQuery</td>
+<td>SQL-based persistence queries</td>
+</tr>
+<tr>
+<td>RECmd</td>
+<td>Registry Explorer for forensic analysis</td>
+</tr>
+<tr>
+<td>Splunk</td>
+<td>SIEM correlation of persistence events</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<ol>
+<li><strong>Registry Run Key Backdoor</strong>: Malware adds <code>HKCU\Software\Microsoft\Windows\CurrentVersion\Run</code> entry pointing to payload in <code>%APPDATA%</code>.</li>
+<li><strong>WMI Event Subscription</strong>: Adversary creates WMI consumer/filter pair that executes PowerShell on system boot.</li>
+<li><strong>Malicious Service</strong>: Attacker creates Windows service with <code>sc create</code> pointing to a backdoor binary.</li>
+<li><strong>COM Object Hijack</strong>: Legitimate COM CLSID InprocServer32 path replaced with malicious DLL.</li>
+<li><strong>IFEO Debugger Injection</strong>: Image File Execution Options key set with debugger pointing to implant for common utilities.</li>
+</ol>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>Hunt ID: TH-PERSIST-[DATE]-[SEQ]
+Persistence Type: [Registry/Service/Task/WMI/COM/Other]
+MITRE Technique: T1547.xxx / T1543.xxx / T1053.xxx
+Location: [Full registry key / service name / task path]
+Value: [Binary path / command line]
+Host(s): [Affected endpoints]
+Signed: [Yes/No]
+Hash: [SHA256]
+Creation Time: [Timestamp]
+Risk Level: [Critical/High/Medium/Low]
+Verdict: [Malicious/Suspicious/Benign]</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/threat-hunting">Threat hunting</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>hunting-for-persistence-mechanisms-in-windows</code></li>
+<li>MITRE ATT&amp;CK: T1046, T1057, T1082, T1083, T1547</li>
+<li>NIST CSF: DE.CM-01, DE.AE-02, DE.AE-07, ID.RA-05</li>
+<li>Tools: <a href="/wiki/security-tools#t-sysinternals-autoruns">Sysinternals Autoruns</a>, <a href="/wiki/security-tools#t-velociraptor">Velociraptor</a>, <a href="/wiki/security-tools#t-crowdstrike-falcon">CrowdStrike Falcon</a>, <a href="/wiki/security-tools#t-sysmon">Sysmon</a>, <a href="/wiki/security-tools#t-osquery">osquery</a>, <a href="/wiki/security-tools#t-recmd">RECmd</a>, <a href="/wiki/security-tools#t-splunk">Splunk</a></li>
+<li><a href="/skills/hunting-for-persistence-mechanisms-in-windows/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/hunting-for-registry-persistence-mechanisms">Hunting For Registry Persistence Mechanisms</a></li><li><a href="/wiki/guides/analyzing-malware-persistence-with-autoruns">Analyzing Malware Persistence with Autoruns</a></li><li><a href="/wiki/guides/detecting-wmi-persistence">Detecting WMI Persistence</a></li><li><a href="/wiki/guides/hunting-for-suspicious-scheduled-tasks">Hunting for Suspicious Scheduled Tasks</a></li><li><a href="/wiki/guides/performing-malware-persistence-investigation">Performing Malware Persistence Investigation</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

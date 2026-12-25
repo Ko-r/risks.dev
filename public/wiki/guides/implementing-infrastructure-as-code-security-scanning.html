@@ -1,0 +1,282 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Implementing Infrastructure as Code Security Scanning | risks.dev</title>
+<meta name="description" content="Implements automated security scanning for Infrastructure as Code using Checkov, tfsec, and KICS to detect misconfigurations in Terraform,...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/implementing-infrastructure-as-code-security-scanning">
+<meta property="og:title" content="Implementing Infrastructure as Code Security Scanning | risks.dev">
+<meta property="og:description" content="Implements automated security scanning for Infrastructure as Code using Checkov, tfsec, and KICS to detect misconfigurations in Terraform,...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/implementing-infrastructure-as-code-security-scanning">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/devsecops">DevSecOps</a></nav>
+<h1>Implementing Infrastructure as Code Security Scanning</h1>
+<p class="lead">Implements automated security scanning for Infrastructure as Code using Checkov, tfsec, and KICS to detect misconfigurations in Terraform, CloudFormation, Kubernetes manifests, and Helm charts, plus policy-based governance and CI/CD integration. Use when validating cloud infrastructure before deployment or blocking insecure changes (public S3 buckets, open security groups) in pull requests.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When provisioning cloud infrastructure with Terraform, CloudFormation, or Pulumi and needing automated security validation</li>
+<li>When compliance frameworks require evidence of infrastructure configuration review before deployment</li>
+<li>When preventing common cloud misconfigurations like public S3 buckets, open security groups, or unencrypted storage</li>
+<li>When establishing guardrails that block insecure infrastructure changes in pull requests</li>
+<li>When managing multi-cloud environments requiring consistent security policies across AWS, Azure, and GCP</li>
+</ul>
+<p><strong>Do not use</strong> for scanning application source code (use SAST), for monitoring already-deployed infrastructure drift (use cloud security posture management tools), or for container image vulnerability scanning (use Trivy).</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Checkov v3.x installed (<code>pip install checkov</code>) or tfsec installed</li>
+<li>Terraform, CloudFormation, or Kubernetes IaC files in the repository</li>
+<li>CI/CD pipeline with access to IaC directories</li>
+<li>Bridgecrew API key (optional, for Checkov platform integration)</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-run-checkov-against-terraform-files">Step 1: Run Checkov Against Terraform Files</h3>
+<pre tabindex="0"><code># Scan all Terraform files in a directory
+checkov -d ./terraform/ --framework terraform --output cli --output json --output-file-path ./results
+
+# Scan specific file
+checkov -f main.tf --output json
+
+# Scan Terraform plan (more accurate for dynamic values)
+terraform init &amp;&amp; terraform plan -out=tfplan
+terraform show -json tfplan &gt; tfplan.json
+checkov -f tfplan.json --framework terraform_plan
+
+# Scan with specific checks only
+checkov -d ./terraform/ --check CKV_AWS_18,CKV_AWS_19,CKV_AWS_20
+
+# Skip specific checks
+checkov -d ./terraform/ --skip-check CKV_AWS_145,CKV2_AWS_6</code></pre>
+<h3 id="s-step-2-integrate-iac-scanning-into-github-actions">Step 2: Integrate IaC Scanning into GitHub Actions</h3>
+<pre tabindex="0"><code># .github/workflows/iac-security.yml
+name: IaC Security Scan
+
+on:
+  pull_request:
+    paths:
+      - 'terraform/**'
+      - 'cloudformation/**'
+      - 'k8s/**'
+
+jobs:
+  checkov:
+    name: Checkov IaC Scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run Checkov
+        uses: bridgecrewio/checkov-action@v12
+        with:
+          directory: terraform/
+          framework: terraform
+          output_format: cli,sarif
+          output_file_path: console,checkov.sarif
+          soft_fail: false
+          skip_check: CKV_AWS_145
+
+      - name: Upload SARIF
+        if: always()
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: checkov.sarif
+          category: checkov-iac
+
+  tfsec:
+    name: tfsec Scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run tfsec
+        uses: aquasecurity/tfsec-action@v1.0.3
+        with:
+          working_directory: terraform/
+          sarif_file: tfsec.sarif
+          soft_fail: false
+
+      - name: Upload SARIF
+        if: always()
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: tfsec.sarif
+          category: tfsec</code></pre>
+<h3 id="s-step-3-create-custom-checkov-policies">Step 3: Create Custom Checkov Policies</h3>
+<pre tabindex="0"><code># custom_checks/s3_versioning.py
+from checkov.terraform.checks.resource.base_resource_check import BaseResourceCheck
+from checkov.common.models.enums import CheckResult, CheckCategories
+
+
+class S3BucketVersioning(BaseResourceCheck):
+    def __init__(self):
+        name = &quot;Ensure S3 bucket has versioning enabled&quot;
+        id = &quot;CKV_CUSTOM_1&quot;
+        supported_resources = [&quot;aws_s3_bucket&quot;]
+        categories = [CheckCategories.GENERAL_SECURITY]
+        super().__init__(name=name, id=id, categories=categories,
+                         supported_resources=supported_resources)
+
+    def scan_resource_conf(self, conf):
+        versioning = conf.get(&quot;versioning&quot;, [{}])
+        if isinstance(versioning, list) and len(versioning) &gt; 0:
+            if versioning[0].get(&quot;enabled&quot;, [False])[0]:
+                return CheckResult.PASSED
+        return CheckResult.FAILED
+
+
+check = S3BucketVersioning()</code></pre>
+<h3 id="s-step-4-configure-baseline-and-suppressions">Step 4: Configure Baseline and Suppressions</h3>
+<pre tabindex="0"><code># .checkov.yaml
+branch: main
+compact: true
+directory:
+  - terraform/
+  - cloudformation/
+framework:
+  - terraform
+  - cloudformation
+  - kubernetes
+output:
+  - cli
+  - sarif
+skip-check:
+  - CKV_AWS_145    # S3 default encryption with CMK (using SSE-S3 is acceptable)
+  - CKV2_AWS_6     # S3 bucket request logging (handled at CloudTrail level)
+soft-fail: false</code></pre>
+<h3 id="s-step-5-scan-kubernetes-manifests-and-helm-charts">Step 5: Scan Kubernetes Manifests and Helm Charts</h3>
+<pre tabindex="0"><code># Scan Kubernetes manifests
+checkov -d ./k8s/ --framework kubernetes
+
+# Scan Helm charts (renders templates first)
+checkov -d ./charts/myapp/ --framework helm
+
+# Scan with KICS (Keeping Infrastructure as Code Secure)
+docker run -v $(pwd)/k8s:/path checkmarx/kics:latest scan \
+  --path /path \
+  --output-path /path/results \
+  --type Kubernetes \
+  --report-formats json,sarif</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>IaC Scanning</td>
+<td>Automated analysis of infrastructure code templates to detect security misconfigurations before deployment</td>
+</tr>
+<tr>
+<td>Policy as Code</td>
+<td>Security policies defined as executable code that can be version-controlled, tested, and enforced automatically</td>
+</tr>
+<tr>
+<td>CKV Check ID</td>
+<td>Checkov&#39;s unique identifier for each security check (e.g., CKV_AWS_18 for S3 public access)</td>
+</tr>
+<tr>
+<td>Terraform Plan Scanning</td>
+<td>Scanning the resolved Terraform plan JSON which includes computed values and module expansions</td>
+</tr>
+<tr>
+<td>Graph-based Scanning</td>
+<td>Checkov&#39;s ability to analyze relationships between resources, not just individual resource configs</td>
+</tr>
+<tr>
+<td>Drift Detection</td>
+<td>Identifying differences between IaC definitions and actual deployed infrastructure state</td>
+</tr>
+<tr>
+<td>Custom Policy</td>
+<td>Organization-specific security checks authored in Python or YAML to enforce internal standards</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>Checkov</strong>: Open-source IaC scanner by Bridgecrew with 2500+ built-in policies covering major cloud providers</li>
+<li><strong>tfsec</strong>: Terraform-focused static analysis tool by Aqua Security with deep HCL understanding</li>
+<li><strong>KICS</strong>: Open-source IaC scanner by Checkmarx supporting 15+ IaC frameworks</li>
+<li><strong>Terrascan</strong>: IaC scanner with OPA Rego policy support for custom policy authoring</li>
+<li><strong>Snyk IaC</strong>: Commercial IaC scanner integrated with the Snyk platform</li>
+</ul>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<h3 id="s-scenario-preventing-public-s3-buckets-in-terraform">Scenario: Preventing Public S3 Buckets in Terraform</h3>
+<p><strong>Context</strong>: A development team repeatedly creates S3 buckets without proper access controls. A recent incident exposed customer data through a public bucket.</p>
+<p><strong>Approach</strong>:</p>
+<ol>
+<li>Enable Checkov in the CI/CD pipeline for all Terraform changes</li>
+<li>Enforce CKV_AWS_18 (no public read ACL), CKV_AWS_19 (encryption), CKV_AWS_20 (no public access block disabled)</li>
+<li>Create a custom policy requiring the <code>aws_s3_bucket_public_access_block</code> resource for every S3 bucket</li>
+<li>Set <code>soft_fail: false</code> to block PR merges when S3 security checks fail</li>
+<li>Provide Terraform modules with security defaults that teams can reuse</li>
+</ol>
+<p><strong>Pitfalls</strong>: Scanning only <code>.tf</code> files misses dynamically computed values. Use Terraform plan scanning for higher accuracy. Checkov&#39;s resource-relationship checks (CKV2 prefix) require graph analysis mode.</p>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>IaC Security Scan Report
+==========================
+Framework: Terraform
+Directory: terraform/
+Scan Date: 2026-02-23
+
+Checkov Results:
+  Passed: 187
+  Failed: 12
+  Skipped: 3
+  Unknown: 0
+
+FAILED CHECKS:
+  CKV_AWS_18  [HIGH]   S3 Bucket has public read ACL
+              Resource: aws_s3_bucket.data_lake
+              File:     terraform/storage.tf:15-28
+
+  CKV_AWS_24  [HIGH]   CloudWatch log group not encrypted
+              Resource: aws_cloudwatch_log_group.app
+              File:     terraform/monitoring.tf:3-8
+
+  CKV_AWS_79  [MEDIUM] Instance metadata service v1 enabled
+              Resource: aws_instance.web
+              File:     terraform/compute.tf:12-30
+
+QUALITY GATE: FAILED (2 HIGH severity findings)</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/devsecops">DevSecOps</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>implementing-infrastructure-as-code-security-scanning</code></li>
+<li>MITRE ATT&amp;CK: T1195, T1554, T1059.004, T1078.004, T1530</li>
+<li>NIST CSF: PR.PS-01, GV.SC-07, ID.IM-04, PR.PS-04</li>
+<li>Tools: <a href="/wiki/security-tools#t-checkov">Checkov</a>, <a href="/wiki/security-tools#t-tfsec">tfsec</a>, <a href="/wiki/security-tools#t-kics">KICS</a>, <a href="/wiki/security-tools#t-terrascan">Terrascan</a>, <a href="/wiki/security-tools#t-snyk-iac">Snyk IaC</a></li>
+<li><a href="/skills/implementing-infrastructure-as-code-security-scanning/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/auditing-terraform-infrastructure-for-security">Auditing Terraform Infrastructure for Security</a></li><li><a href="/wiki/guides/scanning-iac-and-images-with-trivy">Scanning IaC and Images with Trivy</a></li><li><a href="/wiki/guides/implementing-code-signing-for-artifacts">Implementing Code Signing for Artifacts</a></li><li><a href="/wiki/guides/implementing-policy-as-code-with-open-policy-agent">Implementing Policy as Code with Open Policy Agent</a></li><li><a href="/wiki/guides/implementing-secret-scanning-with-gitleaks">Implementing Secret Scanning with Gitleaks</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

@@ -1,0 +1,369 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Implementing Network Intrusion Prevention with Suricata | risks.dev</title>
+<meta name="description" content="Deploys and configures Suricata as an inline network intrusion prevention system, covering IPS mode setup (NFQueue), custom rule writing, Emerging...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/implementing-network-intrusion-prevention-with-suricata">
+<meta property="og:title" content="Implementing Network Intrusion Prevention with Suricata | risks.dev">
+<meta property="og:description" content="Deploys and configures Suricata as an inline network intrusion prevention system, covering IPS mode setup (NFQueue), custom rule writing, Emerging...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/implementing-network-intrusion-prevention-with-suricata">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/network-security">Network security</a></nav>
+<h1>Implementing Network Intrusion Prevention with Suricata</h1>
+<p class="lead">Deploys and configures Suricata as an inline network intrusion prevention system, covering IPS mode setup (NFQueue), custom rule writing, Emerging Threats ruleset management, performance tuning, and logging integration. Use when deploying real-time inline traffic inspection to actively block malicious traffic, or when tuning Suricata rules and performance for production IDS/IPS deployment.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-core-concepts">Core Concepts</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-monitoring-and-tuning">Monitoring and Tuning</a></li><li><a href="#s-best-practices">Best Practices</a></li><li><a href="#s-references">References</a></li></ul></details>
+<h2 id="s-overview">Overview</h2>
+<p>Suricata is a high-performance, open-source network threat detection engine developed by the Open Information Security Foundation (OISF). It functions as an IDS (Intrusion Detection System), IPS (Intrusion Prevention System), and network security monitoring tool. Suricata performs deep packet inspection using extensive rule sets, protocol analysis, and file extraction capabilities. In IPS mode, Suricata inspects packets inline and can actively block malicious traffic. This skill covers deploying Suricata in IPS mode, configuring rulesets, writing custom rules, performance tuning, and integration with logging infrastructure.</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When deploying or configuring implementing network intrusion prevention with suricata capabilities in your environment</li>
+<li>When establishing security controls aligned to compliance requirements</li>
+<li>When building or improving security architecture for this domain</li>
+<li>When conducting security assessments that require this implementation</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Linux server (Ubuntu 22.04+ or CentOS 8+) with 4+ CPU cores and 8GB+ RAM</li>
+<li>Suricata 7.0+ installed</li>
+<li>Network position for inline deployment (bridge mode or NFQUEUE)</li>
+<li>Emerging Threats Open or ET Pro ruleset subscription</li>
+<li>Suricata-update tool for rule management</li>
+<li>Logging infrastructure (ELK Stack, Splunk, or Wazuh)</li>
+</ul>
+<h2 id="s-core-concepts">Core Concepts</h2>
+<h3 id="s-operating-modes">Operating Modes</h3>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Mode</th>
+<th>Function</th>
+<th>Network Position</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>IDS (AF_PACKET)</td>
+<td>Passive monitoring, alert-only</td>
+<td>TAP/SPAN mirror</td>
+</tr>
+<tr>
+<td>IPS (NFQUEUE)</td>
+<td>Inline blocking via netfilter</td>
+<td>In traffic path</td>
+</tr>
+<tr>
+<td>IPS (AF_PACKET)</td>
+<td>Inline blocking via AF_PACKET</td>
+<td>Bridge between interfaces</td>
+</tr>
+<tr>
+<td>Offline (PCAP)</td>
+<td>Analyze captured traffic files</td>
+<td>N/A</td>
+</tr>
+</tbody></table></div>
+<h3 id="s-rule-anatomy">Rule Anatomy</h3>
+<p>Suricata rules follow a structured format:</p>
+<pre tabindex="0"><code>action protocol src_ip src_port -&gt; dst_ip dst_port (rule_options;)</code></pre>
+<ul>
+<li><strong>Action</strong>: <code>alert</code>, <code>pass</code>, <code>drop</code>, <code>reject</code>, <code>rejectsrc</code>, <code>rejectdst</code>, <code>rejectboth</code></li>
+<li><strong>Protocol</strong>: <code>tcp</code>, <code>udp</code>, <code>icmp</code>, <code>ip</code>, <code>http</code>, <code>tls</code>, <code>dns</code>, <code>smtp</code>, <code>ftp</code></li>
+<li><strong>Direction</strong>: <code>-&gt;</code> (unidirectional), <code>&lt;&gt;</code> (bidirectional)</li>
+</ul>
+<h3 id="s-rule-categories">Rule Categories</h3>
+<ul>
+<li><strong>Emerging Threats Open</strong> - Community-maintained, free ruleset with broad coverage</li>
+<li><strong>ET Pro</strong> - Commercial ruleset from Proofpoint with enhanced coverage</li>
+<li><strong>Suricata Traffic ID</strong> - Application identification rules</li>
+<li><strong>Custom Rules</strong> - Organization-specific detections</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-install-suricata">Step 1: Install Suricata</h3>
+<pre tabindex="0"><code># Add Suricata PPA (Ubuntu)
+sudo add-apt-repository ppa:oisf/suricata-stable
+sudo apt-get update
+sudo apt-get install -y suricata suricata-update
+
+# Verify installation
+suricata --build-info
+suricata -V</code></pre>
+<h3 id="s-step-2-configure-suricata-for-ips-mode">Step 2: Configure Suricata for IPS Mode</h3>
+<p>Edit <code>/etc/suricata/suricata.yaml</code>:</p>
+<pre tabindex="0"><code>%YAML 1.1
+---
+
+vars:
+  address-groups:
+    HOME_NET: &quot;[10.0.0.0/8,172.16.0.0/12,192.168.0.0/16]&quot;
+    EXTERNAL_NET: &quot;!$HOME_NET&quot;
+    HTTP_SERVERS: &quot;$HOME_NET&quot;
+    DNS_SERVERS: &quot;[10.0.1.10/32,10.0.1.11/32]&quot;
+    SMTP_SERVERS: &quot;$HOME_NET&quot;
+
+  port-groups:
+    HTTP_PORTS: &quot;80&quot;
+    SHELLCODE_PORTS: &quot;!80&quot;
+    SSH_PORTS: &quot;22&quot;
+    DNS_PORTS: &quot;53&quot;
+
+# IPS mode with NFQUEUE
+nfq:
+  mode: accept
+  repeat-mark: 1
+  repeat-mask: 1
+  route-queue: 2
+  fail-open: yes
+
+# Threading configuration
+threading:
+  set-cpu-affinity: yes
+  cpu-affinity:
+    - management-cpu-set:
+        cpu: [0]
+    - receive-cpu-set:
+        cpu: [1,2]
+    - worker-cpu-set:
+        cpu: [3,4,5,6,7]
+        mode: exclusive
+
+# Detection engine
+detect-engine:
+  - profile: high
+  - custom-values:
+      toclient-groups: 50
+      toserver-groups: 50
+  - sgh-mpm-context: auto
+  - inspection-recursion-limit: 3000
+
+# Stream engine
+stream:
+  memcap: 512mb
+  checksum-validation: yes
+  inline: auto
+  reassembly:
+    memcap: 1gb
+    depth: 1mb
+    toserver-chunk-size: 2560
+    toclient-chunk-size: 2560
+
+# Logging configuration
+outputs:
+  - eve-log:
+      enabled: yes
+      filetype: regular
+      filename: /var/log/suricata/eve.json
+      types:
+        - alert:
+            payload: yes
+            payload-buffer-size: 4kb
+            payload-printable: yes
+            packet: yes
+            metadata: yes
+            tagged-packets: yes
+        - http:
+            extended: yes
+        - dns:
+            query: yes
+            answer: yes
+        - tls:
+            extended: yes
+        - files:
+            force-magic: yes
+            force-hash: [md5, sha256]
+        - flow
+        - netflow
+        - stats:
+            totals: yes
+            threads: no
+            deltas: yes
+
+  - fast:
+      enabled: yes
+      filename: /var/log/suricata/fast.log
+
+  - stats:
+      enabled: yes
+      filename: /var/log/suricata/stats.log
+      interval: 30
+
+# Rule files
+default-rule-path: /var/lib/suricata/rules
+rule-files:
+  - suricata.rules</code></pre>
+<h3 id="s-step-3-configure-nfqueue-for-inline-ips">Step 3: Configure NFQUEUE for Inline IPS</h3>
+<p>Set up iptables to redirect traffic through Suricata:</p>
+<pre tabindex="0"><code># Enable IP forwarding
+echo 1 &gt; /proc/sys/net/ipv4/ip_forward
+
+# Redirect FORWARD chain to NFQUEUE
+sudo iptables -I FORWARD -j NFQUEUE --queue-num 0 --queue-bypass
+
+# For multi-queue (better performance)
+sudo iptables -I FORWARD -j NFQUEUE --queue-balance 0:3 --queue-bypass
+
+# Save iptables rules
+sudo iptables-save &gt; /etc/iptables/rules.v4</code></pre>
+<p>Alternative: AF_PACKET inline mode between two interfaces:</p>
+<pre tabindex="0"><code># In suricata.yaml
+af-packet:
+  - interface: eth0
+    cluster-id: 98
+    cluster-type: cluster_flow
+    defrag: yes
+    use-mmap: yes
+    copy-mode: ips
+    copy-iface: eth1
+  - interface: eth1
+    cluster-id: 97
+    cluster-type: cluster_flow
+    defrag: yes
+    use-mmap: yes
+    copy-mode: ips
+    copy-iface: eth0</code></pre>
+<h3 id="s-step-4-manage-rules-with-suricata-update">Step 4: Manage Rules with Suricata-Update</h3>
+<pre tabindex="0"><code># Update rules from default sources (ET Open)
+sudo suricata-update
+
+# List available rule sources
+sudo suricata-update list-sources
+
+# Enable ET Pro (requires license key)
+sudo suricata-update enable-source et/pro secret-code=YOUR_OINKCODE
+
+# Enable additional sources
+sudo suricata-update enable-source oisf/trafficid
+sudo suricata-update enable-source ptresearch/attackdetection
+sudo suricata-update enable-source sslbl/ssl-fp-blacklist
+
+# Disable specific rules that generate false positives
+echo &quot;2100498&quot; &gt;&gt; /etc/suricata/disable.conf
+echo &quot;group:emerging-policy.rules&quot; &gt;&gt; /etc/suricata/disable.conf
+
+# Modify rule actions (change alert to drop)
+echo 're:ET MALWARE' &gt;&gt; /etc/suricata/modify.conf
+
+# Apply updates
+sudo suricata-update --reload-command=&quot;suricatasc -c reload-rules&quot;</code></pre>
+<h3 id="s-step-5-write-custom-rules">Step 5: Write Custom Rules</h3>
+<p>Create <code>/var/lib/suricata/rules/local.rules</code>:</p>
+<pre tabindex="0"><code># Detect potential reverse shell over TCP
+drop tcp $HOME_NET any -&gt; $EXTERNAL_NET any (msg:&quot;LOCAL Potential Reverse Shell - /bin/bash in payload&quot;; flow:to_server,established; content:&quot;/bin/bash&quot;; content:&quot;-i&quot;; within:20; classtype:trojan-activity; sid:1000001; rev:1;)
+
+# Block known malicious user agent
+drop http $HOME_NET any -&gt; $EXTERNAL_NET any (msg:&quot;LOCAL Malicious User-Agent - Cobalt Strike&quot;; http.user_agent; content:&quot;Mozilla/5.0 (compatible|3b| MSIE 9.0|3b| Windows NT 6.1|3b| WOW64|3b| Trident/5.0)&quot;; classtype:trojan-activity; sid:1000002; rev:1;)
+
+# Detect DNS query for known DGA domain pattern
+alert dns $HOME_NET any -&gt; any 53 (msg:&quot;LOCAL Suspicious DGA Domain Query&quot;; dns.query; content:&quot;.top&quot;; pcre:&quot;/^[a-z0-9]{12,30}\.(top|xyz|club|online|site)$/&quot;; classtype:bad-unknown; sid:1000003; rev:1;)
+
+# Detect large DNS TXT response (potential C2)
+alert dns any 53 -&gt; $HOME_NET any (msg:&quot;LOCAL Large DNS TXT Response - Potential C2&quot;; dns.opcode:0; content:&quot;|00 10|&quot;; byte_test:2,&gt;,500,0,relative; classtype:bad-unknown; sid:1000004; rev:1;)
+
+# Block outbound traffic to Tor exit nodes
+drop tcp $HOME_NET any -&gt; [100.2.18.10,104.244.76.13,109.70.100.1] any (msg:&quot;LOCAL Outbound Connection to Known Tor Exit Node&quot;; classtype:policy-violation; sid:1000005; rev:1;)
+
+# Detect SMB lateral movement attempts
+alert tcp $HOME_NET any -&gt; $HOME_NET 445 (msg:&quot;LOCAL Internal SMB Connection - Possible Lateral Movement&quot;; flow:to_server,established; content:&quot;|ff|SMB&quot;; offset:4; depth:4; threshold:type both,track by_src,count 5,seconds 60; classtype:attempted-admin; sid:1000006; rev:1;)
+
+# Detect PowerShell download cradle
+drop http $HOME_NET any -&gt; $EXTERNAL_NET any (msg:&quot;LOCAL PowerShell Download Cradle Detected&quot;; http.user_agent; content:&quot;PowerShell&quot;; nocase; http.method; content:&quot;GET&quot;; classtype:trojan-activity; sid:1000007; rev:1;)
+
+# Detect ICMP tunneling (large ICMP packets)
+alert icmp $HOME_NET any -&gt; $EXTERNAL_NET any (msg:&quot;LOCAL Oversized ICMP Packet - Possible Tunneling&quot;; dsize:&gt;800; threshold:type both,track by_src,count 10,seconds 60; classtype:bad-unknown; sid:1000008; rev:1;)</code></pre>
+<h3 id="s-step-6-start-suricata-in-ips-mode">Step 6: Start Suricata in IPS Mode</h3>
+<pre tabindex="0"><code># Test configuration
+sudo suricata -T -c /etc/suricata/suricata.yaml
+
+# Start in NFQUEUE IPS mode
+sudo suricata -c /etc/suricata/suricata.yaml -q 0
+
+# Start with AF_PACKET inline mode
+sudo suricata -c /etc/suricata/suricata.yaml --af-packet
+
+# Start as systemd service
+sudo systemctl enable suricata
+sudo systemctl start suricata
+
+# Monitor performance stats
+tail -f /var/log/suricata/stats.log
+
+# Reload rules without restart
+sudo suricatasc -c reload-rules</code></pre>
+<h2 id="s-monitoring-and-tuning">Monitoring and Tuning</h2>
+<h3 id="s-performance-metrics">Performance Metrics</h3>
+<pre tabindex="0"><code># Check kernel drops
+sudo suricatasc -c dump-counters | grep -E &quot;capture.kernel_drops|decoder.pkts&quot;
+
+# Monitor EVE JSON alerts
+tail -f /var/log/suricata/eve.json | jq 'select(.event_type==&quot;alert&quot;)'
+
+# Check rule loading
+grep -c &quot;rules loaded&quot; /var/log/suricata/suricata.log
+
+# Memory usage
+sudo suricatasc -c dump-counters | grep memuse</code></pre>
+<h3 id="s-tuning-for-false-positives">Tuning for False Positives</h3>
+<pre tabindex="0"><code># Identify noisy rules
+cat /var/log/suricata/eve.json | jq -r 'select(.event_type==&quot;alert&quot;) | .alert.signature_id' | sort | uniq -c | sort -rn | head -20
+
+# Suppress specific rules per source
+echo &quot;suppress gen_id 1, sig_id 2100498, track by_src, ip 10.0.5.0/24&quot; &gt;&gt; /etc/suricata/threshold.config
+
+# Rate-limit alerts
+echo &quot;rate_filter gen_id 1, sig_id 2100366, track by_src, count 10, seconds 60, new_action alert, timeout 300&quot; &gt;&gt; /etc/suricata/threshold.config</code></pre>
+<h2 id="s-best-practices">Best Practices</h2>
+<ul>
+<li><strong>Start in IDS Mode</strong> - Deploy in IDS (alert-only) mode first, tune for 2-4 weeks, then switch to IPS</li>
+<li><strong>Fail-Open</strong> - Configure fail-open mode so network traffic continues if Suricata crashes</li>
+<li><strong>Rule Tuning</strong> - Use threshold and suppress directives to reduce false positives before enabling drop actions</li>
+<li><strong>CPU Affinity</strong> - Pin Suricata worker threads to dedicated CPU cores for consistent performance</li>
+<li><strong>Bypass for Trusted Traffic</strong> - Use <code>pass</code> rules for known-good traffic to reduce processing load</li>
+<li><strong>Regular Updates</strong> - Run <code>suricata-update</code> daily via cron to keep signatures current</li>
+<li><strong>Monitor Drops</strong> - Track kernel packet drops and increase ring buffer size if needed</li>
+</ul>
+<h2 id="s-references">References</h2>
+<ul>
+<li><a href="https://docs.suricata.io/en/latest/" rel="nofollow noopener">Suricata Documentation</a></li>
+<li><a href="https://docs.suricata.io/en/latest/rules/index.html" rel="nofollow noopener">Suricata Rules Format</a></li>
+<li><a href="https://rules.emergingthreats.net/" rel="nofollow noopener">Emerging Threats Rulesets</a></li>
+<li><a href="https://github.com/OISF/suricata" rel="nofollow noopener">OISF Suricata GitHub</a></li>
+<li><a href="https://suricata-update.readthedocs.io/" rel="nofollow noopener">Suricata-Update Documentation</a></li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/network-security">Network security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>implementing-network-intrusion-prevention-with-suricata</code></li>
+<li>MITRE ATT&amp;CK: T1046, T1040, T1557, T1071</li>
+<li>NIST CSF: PR.IR-01, DE.CM-01, ID.AM-03, PR.DS-02</li>
+<li><a href="/skills/implementing-network-intrusion-prevention-with-suricata/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/configuring-suricata-for-network-monitoring">Configuring Suricata for Network Monitoring</a></li><li><a href="/wiki/guides/detecting-port-scanning-with-fail2ban">Detecting Port Scanning with Fail2ban</a></li><li><a href="/wiki/guides/detecting-network-scanning-with-ids-signatures">Detecting Network Scanning with IDS Signatures</a></li><li><a href="/wiki/guides/hunting-for-cobalt-strike-beacons">Hunting for Cobalt Strike Beacons</a></li><li><a href="/wiki/guides/operationalizing-misp-threat-feeds">Operationalizing MISP Threat Feeds</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

@@ -1,0 +1,355 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Performing Memory Forensics with Volatility 3 | risks.dev</title>
+<meta name="description" content="Analyze volatile memory (RAM) dumps using the Volatility 3 framework to extract running processes, network connections, loaded modules, credentials,...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/performing-memory-forensics-with-volatility3">
+<meta property="og:title" content="Performing Memory Forensics with Volatility 3 | risks.dev">
+<meta property="og:description" content="Analyze volatile memory (RAM) dumps using the Volatility 3 framework to extract running processes, network connections, loaded modules, credentials,...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/performing-memory-forensics-with-volatility3">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/digital-forensics">Digital forensics</a></nav>
+<h1>Performing Memory Forensics with Volatility 3</h1>
+<p class="lead">Analyze volatile memory (RAM) dumps using the Volatility 3 framework to extract running processes, network connections, loaded modules, credentials, and encryption keys, and to detect process hollowing, DLL injection, or hidden processes/rootkits. Use during incident response on a compromised or suspect system when disk-based forensics alone is insufficient and volatile evidence of malware or intrusion must be recovered from memory.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 20, 2026: replaced Volatility plugins that don&#39;t exist in Volatility 3; moved options to where Volatility accepts them.</p>
+</blockquote>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When analyzing a RAM dump from a compromised or suspect system</li>
+<li>During incident response to identify running malware, injected code, or rootkits</li>
+<li>When you need to extract credentials, encryption keys, or network connections from memory</li>
+<li>For detecting process hollowing, DLL injection, or hidden processes</li>
+<li>When disk-based forensics alone is insufficient and volatile data is critical</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Python 3.7+ installed</li>
+<li>Volatility 3 framework installed (<code>pip install volatility3</code>)</li>
+<li>Memory dump in raw, ELF, or crash dump format</li>
+<li>Appropriate symbol tables (ISF files) for the target OS version</li>
+<li>Sufficient disk space for analysis output (2-3x memory dump size)</li>
+<li>Optional: YARA rules for malware scanning in memory</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-acquire-memory-dump-and-install-volatility-3">Step 1: Acquire Memory Dump and Install Volatility 3</h3>
+<pre tabindex="0"><code># Install Volatility 3
+pip install volatility3
+
+# Or install from source for latest features
+git clone https://github.com/volatilityfoundation/volatility3.git
+cd volatility3
+pip install -e .
+
+# Download Windows symbol tables (ISF packs)
+# Place in volatility3/symbols/ directory
+wget https://downloads.volatilityfoundation.org/volatility3/symbols/windows.zip
+unzip windows.zip -d /opt/volatility3/volatility3/symbols/
+
+# Download Linux and Mac symbol packs
+wget https://downloads.volatilityfoundation.org/volatility3/symbols/linux.zip
+wget https://downloads.volatilityfoundation.org/volatility3/symbols/mac.zip
+
+# Memory acquisition tools (for live systems):
+# Windows: winpmem, DumpIt, FTK Imager
+# Linux: LiME (Linux Memory Extractor)
+sudo insmod lime-$(uname -r).ko &quot;path=/cases/memory/linux_mem.lime format=lime&quot;
+
+# Verify the memory dump
+file /cases/case-2024-001/memory/memory.raw
+ls -lh /cases/case-2024-001/memory/memory.raw</code></pre>
+<h3 id="s-step-2-identify-the-operating-system-profile">Step 2: Identify the Operating System Profile</h3>
+<pre tabindex="0"><code># Run banners plugin to identify the OS
+vol -f /cases/case-2024-001/memory/memory.raw banners
+
+# For Windows, identify the OS version
+vol -f /cases/case-2024-001/memory/memory.raw windows.info
+
+# Output example:
+# Variable        Value
+# Kernel Base     0xf8047e200000
+# DTB             0x1ad000
+# Symbols         ntkrnlmp.pdb/GUID
+# Is64Bit         True
+# IsPAE           False
+# primary layer   Intel32e
+# KdVersionBlock  0xf8047ee232c0
+# Major/Minor     15.19041
+# Machine Type    34404
+# KeNumberProcessors 4
+# SystemTime      2024-01-18 14:32:15 UTC
+# NtBuildLab      19041.1.amd64fre.vb_release.191206-1406
+# NtProductType   NtProductWinNt
+# NtSystemRoot    C:\WINDOWS
+# PE MajorOperatingSystemVersion 10
+# PE MinorOperatingSystemVersion 0
+
+# For Linux memory dumps
+vol -f /cases/case-2024-001/memory/linux_mem.lime banners.Banners</code></pre>
+<h3 id="s-step-3-enumerate-processes-and-detect-anomalies">Step 3: Enumerate Processes and Detect Anomalies</h3>
+<pre tabindex="0"><code># List all running processes
+vol -f /cases/case-2024-001/memory/memory.raw windows.pslist | tee /cases/case-2024-001/analysis/pslist.txt
+
+# Show process tree (parent-child relationships)
+vol -f /cases/case-2024-001/memory/memory.raw windows.pstree | tee /cases/case-2024-001/analysis/pstree.txt
+
+# Detect hidden processes using cross-view analysis
+vol -f /cases/case-2024-001/memory/memory.raw windows.psscan | tee /cases/case-2024-001/analysis/psscan.txt
+
+# Compare pslist vs psscan to find hidden processes
+diff &lt;(vol -f memory.raw windows.pslist | awk '{print $1}' | sort) \
+     &lt;(vol -f memory.raw windows.psscan | awk '{print $1}' | sort)
+
+# List DLLs loaded by a suspicious process (PID 4532)
+vol -f /cases/case-2024-001/memory/memory.raw windows.dlllist --pid 4532
+
+# Check for process hollowing and injection
+vol -f /cases/case-2024-001/memory/memory.raw windows.malfind | tee /cases/case-2024-001/analysis/malfind.txt
+
+# Dump suspicious process memory for further analysis
+mkdir -p /cases/case-2024-001/analysis/dumps
+vol -f /cases/case-2024-001/memory/memory.raw \
+   -o /cases/case-2024-001/analysis/dumps/ windows.memmap --pid 4532 --dump</code></pre>
+<h3 id="s-step-4-analyze-network-connections-and-registry">Step 4: Analyze Network Connections and Registry</h3>
+<pre tabindex="0"><code># List active network connections
+vol -f /cases/case-2024-001/memory/memory.raw windows.netscan | tee /cases/case-2024-001/analysis/netscan.txt
+
+# Filter for established connections
+vol -f /cases/case-2024-001/memory/memory.raw windows.netscan | grep ESTABLISHED
+
+# Filter for listening ports
+vol -f /cases/case-2024-001/memory/memory.raw windows.netscan | grep LISTENING
+
+# Extract network connections with process mapping
+vol -f /cases/case-2024-001/memory/memory.raw windows.netstat | tee /cases/case-2024-001/analysis/netstat.txt
+
+# Dump registry hives from memory
+vol -f /cases/case-2024-001/memory/memory.raw windows.registry.hivelist
+
+# Extract specific registry keys
+vol -f /cases/case-2024-001/memory/memory.raw windows.registry.printkey \
+   --key &quot;Software\Microsoft\Windows\CurrentVersion\Run&quot;
+
+# Check services
+vol -f /cases/case-2024-001/memory/memory.raw windows.svcscan | tee /cases/case-2024-001/analysis/services.txt</code></pre>
+<h3 id="s-step-5-extract-credentials-and-sensitive-data">Step 5: Extract Credentials and Sensitive Data</h3>
+<pre tabindex="0"><code># Dump cached credentials (hashdump)
+vol -f /cases/case-2024-001/memory/memory.raw windows.hashdump | tee /cases/case-2024-001/analysis/hashes.txt
+
+# Extract LSA secrets
+vol -f /cases/case-2024-001/memory/memory.raw windows.lsadump
+
+# Dump cached domain credentials
+vol -f /cases/case-2024-001/memory/memory.raw windows.cachedump
+
+# Search for plaintext strings in process memory (list every string first, then match them to the process)
+strings -a -t d /cases/case-2024-001/memory/memory.raw &gt; /cases/case-2024-001/analysis/strings.txt
+strings -a -t d -e l /cases/case-2024-001/memory/memory.raw &gt;&gt; /cases/case-2024-001/analysis/strings.txt
+vol -f /cases/case-2024-001/memory/memory.raw windows.strings --pid 4532 \
+   --strings-file /cases/case-2024-001/analysis/strings.txt \
+   | grep -iE '(password|credential|token|api.key)'
+
+# Extract command history from cmd.exe/powershell
+vol -f /cases/case-2024-001/memory/memory.raw windows.cmdline | tee /cases/case-2024-001/analysis/cmdline.txt
+
+# Extract environment variables
+vol -f /cases/case-2024-001/memory/memory.raw windows.envars --pid 4532</code></pre>
+<h3 id="s-step-6-scan-for-malware-with-yara-rules">Step 6: Scan for Malware with YARA Rules</h3>
+<pre tabindex="0"><code># Scan memory with YARA rules
+vol -f /cases/case-2024-001/memory/memory.raw yarascan.YaraScan \
+   --yara-file /opt/yara-rules/malware_index.yar | tee /cases/case-2024-001/analysis/yara_hits.txt
+
+# Scan specific process memory
+vol -f /cases/case-2024-001/memory/memory.raw windows.vadyarascan \
+   --yara-file /opt/yara-rules/apt_rules.yar --pid 4532
+
+# Check loaded kernel modules for rootkits
+vol -f /cases/case-2024-001/memory/memory.raw windows.modules | tee /cases/case-2024-001/analysis/modules.txt
+
+# Detect unlinked/hidden modules
+vol -f /cases/case-2024-001/memory/memory.raw windows.modscan | tee /cases/case-2024-001/analysis/modscan.txt
+
+# Check for SSDT hooks (System Service Descriptor Table)
+vol -f /cases/case-2024-001/memory/memory.raw windows.ssdt | grep -v &quot;ntoskrnl\|win32k&quot;
+
+# Dump a suspicious executable from memory
+mkdir -p /cases/case-2024-001/analysis/extracted
+vol -f /cases/case-2024-001/memory/memory.raw \
+   -o /cases/case-2024-001/analysis/extracted/ windows.dumpfiles --pid 4532</code></pre>
+<h3 id="s-step-7-compile-findings-into-a-report">Step 7: Compile Findings into a Report</h3>
+<pre tabindex="0"><code># Generate comprehensive analysis summary
+echo &quot;=== MEMORY FORENSICS REPORT ===&quot; &gt; /cases/case-2024-001/analysis/memory_report.txt
+echo &quot;Image: memory.raw&quot; &gt;&gt; /cases/case-2024-001/analysis/memory_report.txt
+echo &quot;OS: Windows 10 Build 19041&quot; &gt;&gt; /cases/case-2024-001/analysis/memory_report.txt
+echo &quot;&quot; &gt;&gt; /cases/case-2024-001/analysis/memory_report.txt
+
+echo &quot;--- Suspicious Processes ---&quot; &gt;&gt; /cases/case-2024-001/analysis/memory_report.txt
+cat /cases/case-2024-001/analysis/malfind.txt &gt;&gt; /cases/case-2024-001/analysis/memory_report.txt
+
+echo &quot;--- Network Connections ---&quot; &gt;&gt; /cases/case-2024-001/analysis/memory_report.txt
+cat /cases/case-2024-001/analysis/netscan.txt &gt;&gt; /cases/case-2024-001/analysis/memory_report.txt
+
+echo &quot;--- YARA Matches ---&quot; &gt;&gt; /cases/case-2024-001/analysis/memory_report.txt
+cat /cases/case-2024-001/analysis/yara_hits.txt &gt;&gt; /cases/case-2024-001/analysis/memory_report.txt
+
+# Calculate hash of the memory dump for integrity
+sha256sum /cases/case-2024-001/memory/memory.raw &gt;&gt; /cases/case-2024-001/analysis/memory_report.txt</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Concept</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Volatile data</td>
+<td>Information that exists only in RAM and is lost when power is removed</td>
+</tr>
+<tr>
+<td>Process hollowing</td>
+<td>Technique where malware replaces legitimate process memory with malicious code</td>
+</tr>
+<tr>
+<td>DLL injection</td>
+<td>Loading unauthorized DLLs into a running process address space</td>
+</tr>
+<tr>
+<td>EPROCESS</td>
+<td>Windows kernel structure representing a process; basis for process listing</td>
+</tr>
+<tr>
+<td>Pool scanning</td>
+<td>Searching memory for kernel object signatures to find hidden artifacts</td>
+</tr>
+<tr>
+<td>VAD (Virtual Address Descriptor)</td>
+<td>Memory management structure tracking process virtual memory regions</td>
+</tr>
+<tr>
+<td>ISF (Intermediate Symbol Format)</td>
+<td>Volatility 3 symbol table format for OS-specific structure definitions</td>
+</tr>
+<tr>
+<td>Malfind</td>
+<td>Plugin detecting injected code by examining VAD permissions and content</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Tool</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Volatility 3</td>
+<td>Primary open-source memory forensics framework</td>
+</tr>
+<tr>
+<td>LiME</td>
+<td>Linux Memory Extractor for acquiring Linux RAM dumps</td>
+</tr>
+<tr>
+<td>WinPmem</td>
+<td>Windows physical memory acquisition driver</td>
+</tr>
+<tr>
+<td>DumpIt</td>
+<td>Comae one-click Windows memory dump utility</td>
+</tr>
+<tr>
+<td>YARA</td>
+<td>Pattern matching engine for malware signature scanning</td>
+</tr>
+<tr>
+<td>Rekall</td>
+<td>Alternative memory forensics framework (Google)</td>
+</tr>
+<tr>
+<td>MemProcFS</td>
+<td>Memory process file system for memory analysis</td>
+</tr>
+<tr>
+<td>strings</td>
+<td>Extract printable strings from binary memory dumps</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<p><strong>Scenario 1: Active Malware Investigation</strong>
+Acquire memory with DumpIt, run pslist/pstree to identify suspicious processes, use malfind to detect injected code in svchost.exe, dump the injected memory segment, scan with YARA rules identifying Cobalt Strike beacon, extract C2 IP from netscan, correlate with network logs.</p>
+<p><strong>Scenario 2: Credential Theft After Breach</strong>
+Run hashdump and lsadump to extract cached credentials, identify mimikatz execution in cmdline output, check for lsass.exe memory dumps in filesystem artifacts, correlate with lateral movement evidence in network connections.</p>
+<p><strong>Scenario 3: Rootkit Detection</strong>
+Compare pslist (uses EPROCESS linked list) with psscan (pool scanning) to find unlinked processes, check modules vs modscan for hidden kernel drivers, examine SSDT for hooks redirecting system calls, dump suspicious modules for static analysis.</p>
+<p><strong>Scenario 4: Ransomware Incident Recovery</strong>
+Extract encryption keys from ransomware process memory before system shutdown, identify the ransomware variant using YARA, find the initial execution point through command line artifacts, map lateral movement via network connections.</p>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>Memory Forensics Analysis:
+  Image:            memory.raw (16 GB)
+  OS Identified:    Windows 10 x64 Build 19041
+  Capture Time:     2024-01-18 14:32:15 UTC
+
+  Process Analysis:
+    Total Processes:    87
+    Hidden Processes:   2 (PIDs: 4532, 6128)
+    Injected Processes: 3 (malfind detections)
+    Suspicious:         svchost.exe (PID 4532) - injected code at 0x7FFE0000
+
+  Network Connections:
+    Total:        45
+    Established:  12
+    Suspicious:   3 (C2 connections to 185.xx.xx.xx:443)
+
+  Credentials Found:
+    NTLM Hashes:      4 accounts
+    Cached Creds:      2 domain accounts
+
+  YARA Matches:
+    CobaltStrike_Beacon:  PID 4532 (3 hits)
+    Mimikatz_Memory:      PID 6128 (1 hit)
+
+  Extracted Artifacts:   15 files dumped to /analysis/extracted/</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/digital-forensics">Digital forensics</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>performing-memory-forensics-with-volatility3</code></li>
+<li>MITRE ATT&amp;CK: T1005, T1074, T1119, T1070, T1059</li>
+<li>NIST CSF: RS.AN-03, DE.AE-02, RS.MA-01</li>
+<li>Tools: <a href="/wiki/security-tools#t-volatility-3">Volatility 3</a>, <a href="/wiki/security-tools#t-lime">LiME</a>, <a href="/wiki/security-tools#t-winpmem">WinPmem</a>, <a href="/wiki/security-tools#t-dumpit">DumpIt</a>, <a href="/wiki/security-tools#t-yara">YARA</a>, <a href="/wiki/security-tools#t-rekall">Rekall</a>, <a href="/wiki/security-tools#t-memprocfs">MemProcFS</a>, <a href="/wiki/security-tools#t-strings">strings</a></li>
+<li><a href="/skills/performing-memory-forensics-with-volatility3/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/analyzing-memory-dumps-with-volatility">Analyzing Memory Dumps with Volatility</a></li><li><a href="/wiki/guides/conducting-memory-forensics-with-volatility">Conducting Memory Forensics with Volatility</a></li><li><a href="/wiki/guides/performing-threat-hunting-with-yara-rules">Performing Threat Hunting with YARA Rules</a></li><li><a href="/wiki/guides/performing-yara-rule-development-for-detection">Performing YARA Rule Development for Detection</a></li><li><a href="/wiki/guides/extracting-credentials-from-memory-dump">Extracting Credentials from Memory Dump</a> <span class="badge">Authorized testing</span></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

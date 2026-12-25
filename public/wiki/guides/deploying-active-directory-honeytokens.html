@@ -1,0 +1,268 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Deploying Active Directory Honeytokens | risks.dev</title>
+<meta name="description" content="Deploys deception-based honeytokens in Active Directory including fake privileged accounts with AdminCount=1, fake SPNs for Kerberoasting detection...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/deploying-active-directory-honeytokens">
+<meta property="og:title" content="Deploying Active Directory Honeytokens | risks.dev">
+<meta property="og:description" content="Deploys deception-based honeytokens in Active Directory including fake privileged accounts with AdminCount=1, fake SPNs for Kerberoasting detection...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/deploying-active-directory-honeytokens">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/deception-technology">Deception technology</a></nav>
+<h1>Deploying Active Directory Honeytokens</h1>
+<p class="lead">Deploys deception-based honeytokens in Active Directory including fake privileged accounts with AdminCount=1, fake SPNs for Kerberoasting detection (honeyroasting), decoy GPOs with cpassword traps, and fake BloodHound paths. Monitors Windows Security Event IDs 4769, 4625, 4662, 5136 for honeytoken interaction. Use when implementing AD deception defenses for detecting lateral movement, credential theft, and reconnaissance.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-background">Background</a></li><li><a href="#s-instructions">Instructions</a></li><li><a href="#s-examples">Examples</a></li><li><a href="#s-references">References</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 20, 2026: corrected Sentinel column names. It mentions helper files that aren&#39;t included here. Get them from the <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills/tree/87435c9b130524649ac81fbc06a886d074600ba5/skills/deploying-active-directory-honeytokens" rel="nofollow noopener">original library</a>, and review any script before you run it.</p>
+</blockquote>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When deploying deception-based detection in Active Directory environments</li>
+<li>When detecting Kerberoasting attacks via fake SPN honeytokens (honeyroasting)</li>
+<li>When creating tripwire accounts to detect credential theft and lateral movement</li>
+<li>When building decoy GPOs to detect Group Policy Preference password harvesting</li>
+<li>When creating deceptive BloodHound paths to misdirect and detect attackers</li>
+<li>When supplementing existing AD monitoring with high-fidelity detection signals</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Domain Admin or delegated AD administration privileges</li>
+<li>Active Directory domain (Windows Server 2016+ recommended)</li>
+<li>Windows Event Log forwarding to SIEM (Splunk, Sentinel, Elastic)</li>
+<li>PowerShell 5.1+ with ActiveDirectory module</li>
+<li>Group Policy Management Console (GPMC)</li>
+<li>Understanding of AD security, Kerberos, and BloodHound attack paths</li>
+</ul>
+<h2 id="s-background">Background</h2>
+<h3 id="s-why-ad-honeytokens">Why AD Honeytokens</h3>
+<p>Traditional signature-based detection misses novel attack techniques. Honeytokens
+provide high-fidelity detection with near-zero false positives because any interaction
+with a decoy object is inherently suspicious. In Active Directory:</p>
+<ul>
+<li><strong>Fake privileged accounts</strong> detect credential dumping (DCSync, NTDS.dit extraction)</li>
+<li><strong>Fake SPNs</strong> detect Kerberoasting reconnaissance (TGS requests for nonexistent services)</li>
+<li><strong>Decoy GPOs</strong> detect Group Policy Preference password harvesting</li>
+<li><strong>Fake BloodHound paths</strong> mislead attackers using graph-based AD analysis</li>
+</ul>
+<h3 id="s-key-detection-event-ids">Key Detection Event IDs</h3>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Event ID</th>
+<th>Description</th>
+<th>Honeytoken Use</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>4769</td>
+<td>Kerberos TGS ticket requested</td>
+<td>Detect Kerberoast against honey SPN</td>
+</tr>
+<tr>
+<td>4625</td>
+<td>Failed logon attempt</td>
+<td>Detect use of fake credentials from decoy GPO</td>
+</tr>
+<tr>
+<td>4662</td>
+<td>Directory service object accessed</td>
+<td>Detect DACL read on honeytoken user</td>
+</tr>
+<tr>
+<td>5136</td>
+<td>Directory service object modified</td>
+<td>Detect modification of decoy GPO</td>
+</tr>
+<tr>
+<td>5137</td>
+<td>Directory service object created</td>
+<td>Detect GPO creation mimicking decoy</td>
+</tr>
+<tr>
+<td>4768</td>
+<td>Kerberos TGT requested</td>
+<td>Detect AS-REP roasting of honey account</td>
+</tr>
+</tbody></table></div>
+<h3 id="s-making-honeytokens-realistic">Making Honeytokens Realistic</h3>
+<p>Per Trimarc Security research, effective honeytokens must appear legitimate:</p>
+<ul>
+<li><strong>Age the account</strong>: Repurpose old inactive accounts (10-15 year old accounts in
+similarly aged domains appear authentic)</li>
+<li><strong>Set AdminCount=1</strong>: Flags the account as having elevated AD rights, making it
+an attractive Kerberoasting target</li>
+<li><strong>Use realistic naming</strong>: Match organizational naming conventions (svc_sqlbackup,
+admin.maintenance, svc_exchange_legacy)</li>
+<li><strong>Set old password date</strong>: Password age of 10+ years with an SPN looks like a
+high-value, neglected service account to attackers</li>
+<li><strong>Add group memberships</strong>: Place in visible groups like &quot;Remote Desktop Users&quot; or
+a custom &quot;Backup Operators&quot; to increase attacker interest</li>
+<li><strong>Avoid detection tells</strong>: Attackers check creation date vs. last logon vs.
+password change date for consistency</li>
+</ul>
+<h2 id="s-instructions">Instructions</h2>
+<h3 id="s-step-1-deploy-fake-privileged-admin-account">Step 1: Deploy Fake Privileged Admin Account</h3>
+<p>Create a honeytoken account that mimics a legacy privileged service account.</p>
+<pre tabindex="0"><code># Import the deployment module
+Import-Module .\scripts\Deploy-ADHoneytokens.ps1
+
+# Create a honeytoken admin account
+$honeyAdmin = New-HoneytokenAdmin `
+    -SamAccountName &quot;svc_sqlbackup_legacy&quot; `
+    -DisplayName &quot;SQL Backup Service (Legacy)&quot; `
+    -Description &quot;Legacy SQL Server backup service account - DO NOT DELETE&quot; `
+    -OU &quot;OU=Service Accounts,DC=corp,DC=example,DC=com&quot; `
+    -PasswordLength 128 `
+    -SetAdminCount $true
+
+Write-Host &quot;Honeytoken admin created: $($honeyAdmin.DistinguishedName)&quot;</code></pre>
+<h3 id="s-step-2-deploy-fake-spn-for-kerberoasting-detection">Step 2: Deploy Fake SPN for Kerberoasting Detection</h3>
+<p>Assign a realistic but fake SPN to the honeytoken account. Any TGS request
+for this SPN is definitively malicious (honeyroasting).</p>
+<pre tabindex="0"><code># Add fake SPN to honeytoken account
+$honeySPN = Add-HoneytokenSPN `
+    -SamAccountName &quot;svc_sqlbackup_legacy&quot; `
+    -ServiceClass &quot;MSSQLSvc&quot; `
+    -Hostname &quot;sql-legacy-bak01.corp.example.com&quot; `
+    -Port 1433
+
+Write-Host &quot;Honey SPN registered: $($honeySPN.SPN)&quot;
+Write-Host &quot;Monitor Event ID 4769 for TGS requests targeting this SPN&quot;</code></pre>
+<h3 id="s-step-3-deploy-decoy-gpo-with-credential-trap">Step 3: Deploy Decoy GPO with Credential Trap</h3>
+<p>Create a fake GPO in SYSVOL with an embedded cpassword (Group Policy Preference
+password). Attackers using tools like Get-GPPPassword or gpp-decrypt will find
+and attempt to use these credentials, triggering detection.</p>
+<pre tabindex="0"><code># Create decoy GPO with cpassword trap
+$decoyGPO = New-DecoyGPO `
+    -GPOName &quot;Server Maintenance Policy (Legacy)&quot; `
+    -DecoyUsername &quot;admin_maintenance&quot; `
+    -DecoyDomain &quot;CORP&quot; `
+    -SYSVOLPath &quot;\\corp.example.com\SYSVOL\corp.example.com\Policies&quot; `
+    -EnableAuditSACL $true
+
+Write-Host &quot;Decoy GPO created: $($decoyGPO.GPOGuid)&quot;
+Write-Host &quot;SACL audit enabled - any read attempt will generate Event ID 4663&quot;</code></pre>
+<h3 id="s-step-4-create-deceptive-bloodhound-paths">Step 4: Create Deceptive BloodHound Paths</h3>
+<p>Set ACL permissions that create fake attack paths visible to BloodHound/SharpHound
+reconnaissance, leading attackers toward monitored honeytokens.</p>
+<pre tabindex="0"><code># Create fake BloodHound attack path
+$deceptivePath = New-DeceptiveBloodHoundPath `
+    -HoneytokenSamAccount &quot;svc_sqlbackup_legacy&quot; `
+    -TargetHighValueGroup &quot;Domain Admins&quot; `
+    -IntermediateOU &quot;OU=Service Accounts,DC=corp,DC=example,DC=com&quot;
+
+Write-Host &quot;Deceptive path created: $($deceptivePath.PathDescription)&quot;</code></pre>
+<h3 id="s-step-5-configure-detection-rules">Step 5: Configure Detection Rules</h3>
+<p>Set up SIEM detection rules to alert on any honeytoken interaction.</p>
+<pre tabindex="0"><code># Using the Python detection agent
+from agent import ADHoneytokenMonitor
+
+monitor = ADHoneytokenMonitor(config_path=&quot;honeytoken_config.json&quot;)
+
+# Register all honeytokens for monitoring
+monitor.register_honeytoken(&quot;svc_sqlbackup_legacy&quot;, token_type=&quot;admin_account&quot;)
+monitor.register_honeytoken(&quot;MSSQLSvc/sql-legacy-bak01.corp.example.com:1433&quot;, token_type=&quot;spn&quot;)
+monitor.register_honeytoken(&quot;admin_maintenance&quot;, token_type=&quot;gpo_credential&quot;)
+
+# Generate SIEM detection rules
+splunk_rules = monitor.generate_detection_rules(siem=&quot;splunk&quot;)
+sentinel_rules = monitor.generate_detection_rules(siem=&quot;sentinel&quot;)
+sigma_rules = monitor.generate_detection_rules(siem=&quot;sigma&quot;)
+
+for rule in sigma_rules:
+    print(f&quot;Rule: {rule['title']}&quot;)
+    print(f&quot;  Detection: {rule['detection_logic']}&quot;)</code></pre>
+<h3 id="s-step-6-validate-deployment">Step 6: Validate Deployment</h3>
+<p>Test the honeytokens to ensure detection fires correctly.</p>
+<pre tabindex="0"><code># Validate honeytoken deployment
+$validation = Test-HoneytokenDeployment `
+    -SamAccountName &quot;svc_sqlbackup_legacy&quot; `
+    -ValidateAdminCount `
+    -ValidateSPN `
+    -ValidateGPODecoy `
+    -ValidateAuditPolicy
+
+$validation | Format-Table Check, Status, Details -AutoSize</code></pre>
+<h2 id="s-examples">Examples</h2>
+<h3 id="s-full-deployment-pipeline">Full Deployment Pipeline</h3>
+<pre tabindex="0"><code>Import-Module .\scripts\Deploy-ADHoneytokens.ps1
+
+# Deploy complete honeytoken suite
+$deployment = Deploy-FullHoneytokenSuite `
+    -Environment &quot;Production&quot; `
+    -ServiceAccountOU &quot;OU=Service Accounts,DC=corp,DC=example,DC=com&quot; `
+    -SYSVOLPath &quot;\\corp.example.com\SYSVOL\corp.example.com\Policies&quot; `
+    -TokenCount 3 `
+    -IncludeSPN $true `
+    -IncludeGPODecoy $true `
+    -IncludeBloodHoundPath $true `
+    -SIEMType &quot;Splunk&quot;
+
+# Output deployment report
+$deployment.Tokens | Format-Table Name, Type, SPN, DetectionRule -AutoSize
+$deployment | Export-Csv &quot;honeytoken_deployment_report.csv&quot; -NoTypeInformation</code></pre>
+<h3 id="s-kerberoasting-detection-query-splunk">Kerberoasting Detection Query (Splunk)</h3>
+<pre tabindex="0"><code>index=wineventlog EventCode=4769 ServiceName=&quot;svc_sqlbackup_legacy&quot;
+| eval alert_severity=&quot;critical&quot;
+| eval alert_type=&quot;honeytoken_kerberoast&quot;
+| table _time, src_ip, Account_Name, ServiceName, Ticket_Encryption_Type
+| sort - _time</code></pre>
+<h3 id="s-microsoft-sentinel-kql-detection">Microsoft Sentinel KQL Detection</h3>
+<pre tabindex="0"><code>SecurityEvent
+| where EventID == 4769
+| parse EventData with * 'TargetUserName&quot;&gt;' TargetUserName &quot;&lt;&quot; *
+| parse EventData with * 'ServiceName&quot;&gt;' ServiceName &quot;&lt;&quot; *
+| parse EventData with * 'TicketEncryptionType&quot;&gt;' TicketEncryptionType &quot;&lt;&quot; *
+| parse EventData with * 'IpAddress&quot;&gt;' IpAddress &quot;&lt;&quot; *
+| where ServiceName in (&quot;svc_sqlbackup_legacy&quot;, &quot;svc_exchange_legacy&quot;)
+| extend AlertType = &quot;Honeytoken Kerberoast Detected&quot;
+| project TimeGenerated, Computer, TargetUserName, ServiceName, IpAddress, TicketEncryptionType</code></pre>
+<h2 id="s-references">References</h2>
+<ul>
+<li>Trimarc Security - The Art of the Honeypot Account: <a href="https://www.hub.trimarcsecurity.com/post/the-art-of-the-honeypot-account-making-the-unusual-look-normal" rel="nofollow noopener">https://www.hub.trimarcsecurity.com/post/the-art-of-the-honeypot-account-making-the-unusual-look-normal</a></li>
+<li>ADSecurity.org - Detecting Kerberoasting Activity Part 2 (Honeypot): <a href="https://adsecurity.org/?p=3513" rel="nofollow noopener">https://adsecurity.org/?p=3513</a></li>
+<li>Microsoft Defender for Identity Honeytokens: <a href="https://techcommunity.microsoft.com/blog/microsoftthreatprotectionblog/deceptive-defense-best-practices-for-identity-based-honeytokens-in-microsoft-def/3851641" rel="nofollow noopener">https://techcommunity.microsoft.com/blog/microsoftthreatprotectionblog/deceptive-defense-best-practices-for-identity-based-honeytokens-in-microsoft-def/3851641</a></li>
+<li>SpecterOps - Kerberoasting and AES-256: <a href="https://specterops.io/blog/2025/10/21/is-kerberoasting-still-a-risk-when-aes-256-kerberos-encryption-is-enabled/" rel="nofollow noopener">https://specterops.io/blog/2025/10/21/is-kerberoasting-still-a-risk-when-aes-256-kerberos-encryption-is-enabled/</a></li>
+<li>APT29a Blog - Deploying Honeytokens in AD: <a href="https://apt29a.blogspot.com/2019/11/deploying-honeytokens-in-active.html" rel="nofollow noopener">https://apt29a.blogspot.com/2019/11/deploying-honeytokens-in-active.html</a></li>
+<li>ADSecurity.org - Detecting Kerberoasting Activity: <a href="https://adsecurity.org/?p=3458" rel="nofollow noopener">https://adsecurity.org/?p=3458</a></li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/deception-technology">Deception technology</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>deploying-active-directory-honeytokens</code></li>
+<li>MITRE ATT&amp;CK: T1558.003, T1558.004, T1110.003, T1003.006, T1552.006</li>
+<li>NIST CSF: DE.CM-01, DE.AE-06, PR.IR-01</li>
+<li><a href="/skills/deploying-active-directory-honeytokens/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/hardening-windows-endpoint-with-cis-benchmark">Hardening Windows Endpoint with CIS Benchmark</a></li><li><a href="/wiki/guides/executing-active-directory-attack-simulation">Executing Active Directory Attack Simulation</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/performing-active-directory-penetration-test">Performing Active Directory Penetration Test</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/deploying-decoy-files-for-ransomware-detection">Deploying Decoy Files for Ransomware Detection</a></li><li><a href="/wiki/guides/implementing-deception-based-detection-with-canarytoken">Implementing Deception-Based Detection with Canarytoken</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

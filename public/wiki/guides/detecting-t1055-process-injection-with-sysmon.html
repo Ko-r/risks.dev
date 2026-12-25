@@ -1,0 +1,243 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Detecting T1055 Process Injection with Sysmon | risks.dev</title>
+<meta name="description" content="Detect process injection techniques (T1055) - including DLL injection, process hollowing, and APC injection - by analyzing Sysmon Event IDs 1, 7, 8,...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/detecting-t1055-process-injection-with-sysmon">
+<meta property="og:title" content="Detecting T1055 Process Injection with Sysmon | risks.dev">
+<meta property="og:description" content="Detect process injection techniques (T1055) - including DLL injection, process hollowing, and APC injection - by analyzing Sysmon Event IDs 1, 7, 8,...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/detecting-t1055-process-injection-with-sysmon">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/threat-hunting">Threat hunting</a></nav>
+<h1>Detecting T1055 Process Injection with Sysmon</h1>
+<p class="lead">Detect process injection techniques (T1055) - including DLL injection, process hollowing, and APC injection - by analyzing Sysmon Event IDs 1, 7, 8, 10, and 25 for cross-process memory operations, remote thread creation, and anomalous DLL loads. Use when hunting defense-evasion activity that hides code inside legitimate processes, investigating an EDR alert on suspicious cross-process access, or validating Sysmon coverage for injection detection.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-detection-queries">Detection Queries</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When hunting for defense evasion techniques that hide malicious code inside legitimate processes</li>
+<li>After EDR alerts for suspicious cross-process memory access or remote thread creation</li>
+<li>When investigating malware that injects into svchost.exe, explorer.exe, or other system processes</li>
+<li>During purple team exercises testing detection of process injection variants</li>
+<li>When validating Sysmon configuration coverage for injection detection</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Sysmon deployed with comprehensive configuration capturing Events 1, 7, 8, 10, 25</li>
+<li>Event ID 8 (CreateRemoteThread) enabled for remote thread detection</li>
+<li>Event ID 10 (ProcessAccess) configured with appropriate access mask filters</li>
+<li>Event ID 7 (ImageLoaded) for DLL injection detection</li>
+<li>Event ID 25 (ProcessTampering) for process hollowing on Sysmon 13+</li>
+<li>SIEM platform for correlation and alerting</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<ol>
+<li><strong>Monitor CreateRemoteThread (Event 8)</strong>: Detect when one process creates a thread in another process&#39;s address space. This is the primary indicator of classic DLL injection and shellcode injection.</li>
+<li><strong>Analyze ProcessAccess (Event 10)</strong>: Track cross-process handle requests with PROCESS_VM_WRITE (0x0020), PROCESS_VM_OPERATION (0x0008), and PROCESS_CREATE_THREAD (0x0002) access rights. Legitimate processes rarely need these on other processes.</li>
+<li><strong>Detect Anomalous DLL Loading (Event 7)</strong>: Identify DLLs loaded from unusual paths (user temp directories, download folders) into system processes.</li>
+<li><strong>Hunt Process Hollowing (Event 25)</strong>: Sysmon 13+ generates ProcessTampering events when the executable image in memory diverges from what was mapped from disk -- a hallmark of process hollowing (T1055.012).</li>
+<li><strong>Correlate with Process Creation</strong>: Link injection events to the originating process creation (Event 1) to build the full attack chain from initial execution to injection.</li>
+<li><strong>Filter Known-Good Cross-Process Activity</strong>: Exclude legitimate software that performs cross-process operations (debuggers, AV products, accessibility tools, RMM agents).</li>
+<li><strong>Map to ATT&amp;CK Sub-Techniques</strong>: Classify detected injection as classic injection (T1055.001), PE injection (T1055.002), thread execution hijacking (T1055.003), APC injection (T1055.004), thread local storage (T1055.005), process hollowing (T1055.012), or process doppelganging (T1055.013).</li>
+</ol>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Concept</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>T1055.001</td>
+<td>Dynamic-link Library Injection</td>
+</tr>
+<tr>
+<td>T1055.002</td>
+<td>Portable Executable Injection</td>
+</tr>
+<tr>
+<td>T1055.003</td>
+<td>Thread Execution Hijacking</td>
+</tr>
+<tr>
+<td>T1055.004</td>
+<td>Asynchronous Procedure Call (APC) Injection</td>
+</tr>
+<tr>
+<td>T1055.005</td>
+<td>Thread Local Storage</td>
+</tr>
+<tr>
+<td>T1055.012</td>
+<td>Process Hollowing</td>
+</tr>
+<tr>
+<td>T1055.013</td>
+<td>Process Doppelganging</td>
+</tr>
+<tr>
+<td>T1055.015</td>
+<td>ListPlanting</td>
+</tr>
+<tr>
+<td>Sysmon Event 8</td>
+<td>CreateRemoteThread detected</td>
+</tr>
+<tr>
+<td>Sysmon Event 10</td>
+<td>ProcessAccess with memory write permissions</td>
+</tr>
+<tr>
+<td>Sysmon Event 25</td>
+<td>ProcessTampering (image mismatch)</td>
+</tr>
+<tr>
+<td>Access Mask 0x1FFFFF</td>
+<td>PROCESS_ALL_ACCESS -- full cross-process control</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Tool</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Sysmon</td>
+<td>Primary telemetry source for injection detection</td>
+</tr>
+<tr>
+<td>Process Hacker</td>
+<td>Manual investigation of process memory regions</td>
+</tr>
+<tr>
+<td>PE-sieve</td>
+<td>Scan running processes for hollowed/injected code</td>
+</tr>
+<tr>
+<td>Moneta</td>
+<td>Detect anomalous memory regions in processes</td>
+</tr>
+<tr>
+<td>Splunk / Elastic</td>
+<td>SIEM correlation of Sysmon events</td>
+</tr>
+<tr>
+<td>Volatility</td>
+<td>Memory forensics for injection artifacts</td>
+</tr>
+<tr>
+<td>Hollows Hunter</td>
+<td>Automated scan for hollowed processes</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-detection-queries">Detection Queries</h2>
+<h3 id="s-splunk-remote-thread-creation">Splunk -- Remote Thread Creation</h3>
+<pre tabindex="0"><code>index=sysmon EventCode=8
+| where SourceImage!=TargetImage
+| where NOT match(SourceImage, &quot;(?i)(csrss|lsass|services|svchost|MsMpEng|SecurityHealthService|vmtoolsd)\.exe$&quot;)
+| eval suspicious=if(match(TargetImage, &quot;(?i)(svchost|explorer|lsass|winlogon|csrss|services)\.exe$&quot;), &quot;high_value_target&quot;, &quot;normal_target&quot;)
+| where suspicious=&quot;high_value_target&quot;
+| table _time Computer SourceImage SourceProcessId TargetImage TargetProcessId StartFunction NewThreadId</code></pre>
+<h3 id="s-splunk-suspicious-processaccess-patterns">Splunk -- Suspicious ProcessAccess Patterns</h3>
+<pre tabindex="0"><code>index=sysmon EventCode=10
+| where SourceImage!=TargetImage
+| where match(GrantedAccess, &quot;(0x1FFFFF|0x1F3FFF|0x143A|0x0040)&quot;)
+| where match(TargetImage, &quot;(?i)(lsass|svchost|explorer|winlogon)\.exe$&quot;)
+| where NOT match(SourceImage, &quot;(?i)(MsMpEng|csrss|services|svchost|taskmgr|procexp)\.exe$&quot;)
+| table _time Computer SourceImage TargetImage GrantedAccess CallTrace</code></pre>
+<h3 id="s-kql-process-injection-via-remote-thread">KQL -- Process Injection via Remote Thread</h3>
+<pre tabindex="0"><code>DeviceEvents
+| where Timestamp &gt; ago(7d)
+| where ActionType == &quot;CreateRemoteThreadApiCall&quot;
+| where InitiatingProcessFileName !in~ (&quot;csrss.exe&quot;, &quot;lsass.exe&quot;, &quot;services.exe&quot;, &quot;svchost.exe&quot;)
+| where FileName in~ (&quot;svchost.exe&quot;, &quot;explorer.exe&quot;, &quot;lsass.exe&quot;, &quot;winlogon.exe&quot;)
+| project Timestamp, DeviceName, InitiatingProcessFileName, InitiatingProcessCommandLine,
+    FileName, ProcessCommandLine</code></pre>
+<h3 id="s-sigma-rule-process-injection-detection">Sigma Rule -- Process Injection Detection</h3>
+<pre tabindex="0"><code>title: Process Injection via CreateRemoteThread into System Process
+status: stable
+logsource:
+    product: windows
+    category: create_remote_thread
+detection:
+    selection:
+        TargetImage|endswith:
+            - '\svchost.exe'
+            - '\explorer.exe'
+            - '\lsass.exe'
+            - '\winlogon.exe'
+    filter_legitimate:
+        SourceImage|endswith:
+            - '\csrss.exe'
+            - '\lsass.exe'
+            - '\services.exe'
+            - '\MsMpEng.exe'
+    condition: selection and not filter_legitimate
+level: high
+tags:
+    - attack.defense_evasion
+    - attack.t1055</code></pre>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<ol>
+<li><strong>Classic DLL Injection</strong>: Malware uses VirtualAllocEx + WriteProcessMemory + CreateRemoteThread to load a malicious DLL into a target process. Detected via Sysmon Event 8.</li>
+<li><strong>Process Hollowing (RunPE)</strong>: Attacker creates a suspended process, unmaps its image, writes malicious PE, and resumes execution. Detected via Sysmon Event 25.</li>
+<li><strong>APC Injection</strong>: Malware queues an Asynchronous Procedure Call to threads of a target process using QueueUserAPC. Harder to detect, requires Event 10 monitoring.</li>
+<li><strong>Reflective DLL Injection</strong>: DLL is loaded directly from memory without touching disk, bypassing ImageLoaded detection. Requires memory-level analysis.</li>
+<li><strong>Process Doppelganging</strong>: Leverages NTFS transactions to replace a legitimate process image. Detected via process integrity checking.</li>
+</ol>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>Hunt ID: TH-INJECT-[DATE]-[SEQ]
+Host: [Hostname]
+Source Process: [Injecting process path]
+Source PID: [Process ID]
+Target Process: [Target process path]
+Target PID: [Process ID]
+Injection Type: [DLL/Shellcode/Hollowing/APC]
+Sysmon Events: [Event IDs triggered]
+Access Mask: [Granted access value]
+Risk Level: [Critical/High/Medium/Low]
+ATT&amp;CK Sub-Technique: [T1055.xxx]</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/threat-hunting">Threat hunting</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>detecting-t1055-process-injection-with-sysmon</code></li>
+<li>MITRE ATT&amp;CK: T1055.001, T1055.002, T1055.003, T1055.012</li>
+<li>NIST CSF: DE.CM-01, DE.AE-02, DE.AE-07, ID.RA-05</li>
+<li>Tools: <a href="/wiki/security-tools#t-sysmon">Sysmon</a>, <a href="/wiki/security-tools#t-process-hacker">Process Hacker</a>, <a href="/wiki/security-tools#t-pe-sieve">pe-sieve</a>, <a href="/wiki/security-tools#t-moneta">Moneta</a>, <a href="/wiki/security-tools#t-splunk-elastic">Splunk / Elastic</a>, <a href="/wiki/security-tools#t-volatility">Volatility</a>, <a href="/wiki/security-tools#t-hollows-hunter">Hollows Hunter</a></li>
+<li><a href="/skills/detecting-t1055-process-injection-with-sysmon/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/hunting-for-process-injection-techniques">Hunting for Process Injection Techniques</a></li><li><a href="/wiki/guides/detecting-process-hollowing-technique">Detecting Process Hollowing Technique</a></li><li><a href="/wiki/guides/extracting-memory-artifacts-with-rekall">Extracting Memory Artifacts with Rekall</a></li><li><a href="/wiki/guides/detecting-process-injection-techniques">Detecting Process Injection Techniques</a></li><li><a href="/wiki/guides/detecting-credential-dumping-techniques">Detecting Credential Dumping Techniques</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

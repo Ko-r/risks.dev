@@ -1,0 +1,276 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Performing Container Image Hardening | risks.dev</title>
+<meta name="description" content="Harden container images by minimizing attack surface, stripping unnecessary packages, implementing multi-stage builds, configuring non-root users, and...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/performing-container-image-hardening">
+<meta property="og:title" content="Performing Container Image Hardening | risks.dev">
+<meta property="og:description" content="Harden container images by minimizing attack surface, stripping unnecessary packages, implementing multi-stage builds, configuring non-root users, and...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/performing-container-image-hardening">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/devsecops">DevSecOps</a></nav>
+<h1>Performing Container Image Hardening</h1>
+<p class="lead">Harden container images by minimizing attack surface, stripping unnecessary packages, implementing multi-stage builds, configuring non-root users, and applying CIS Docker Benchmark recommendations to produce secure, production-ready images. Use when building production container images, when compliance requires CIS Docker Benchmark adherence, or when shrinking image size to reduce vulnerability exposure from unused packages.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When building production container images that need minimal attack surface</li>
+<li>When compliance requires CIS Docker Benchmark adherence for container configurations</li>
+<li>When reducing image size to minimize vulnerability exposure from unused packages</li>
+<li>When implementing defense-in-depth for containerized workloads</li>
+<li>When migrating from fat base images to distroless or minimal images</li>
+</ul>
+<p><strong>Do not use</strong> for runtime container security monitoring (use Falco), for host-level Docker daemon hardening (use CIS Docker Benchmark host checks), or for container orchestration security (use Kubernetes security scanning).</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Docker or BuildKit for multi-stage builds</li>
+<li>Base image options: distroless, Alpine, slim, or scratch</li>
+<li>Container scanning tool (Trivy) for validation</li>
+<li>CIS Docker Benchmark reference</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-use-multi-stage-builds-to-minimize-image-size">Step 1: Use Multi-Stage Builds to Minimize Image Size</h3>
+<pre tabindex="0"><code># Build stage with all dependencies
+FROM python:3.12-bookworm AS builder
+WORKDIR /build
+COPY requirements.txt .
+RUN pip install --no-cache-dir --prefix=/install -r requirements.txt
+COPY src/ ./src/
+RUN python -m compileall src/
+
+# Production stage with minimal base
+FROM python:3.12-slim-bookworm AS production
+RUN apt-get update &amp;&amp; \
+    apt-get install -y --no-install-recommends libpq5 &amp;&amp; \
+    rm -rf /var/lib/apt/lists/* &amp;&amp; \
+    apt-get purge -y --auto-remove -o APT::AutoRemove::RecommendsImportant=false
+
+COPY --from=builder /install /usr/local
+COPY --from=builder /build/src /app/src
+
+RUN groupadd -r appuser &amp;&amp; useradd -r -g appuser -d /app -s /sbin/nologin appuser
+RUN chown -R appuser:appuser /app
+
+USER appuser
+WORKDIR /app
+
+HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
+  CMD python -c &quot;import urllib.request; urllib.request.urlopen('http://localhost:8080/health')&quot; || exit 1
+
+EXPOSE 8080
+ENTRYPOINT [&quot;python&quot;, &quot;-m&quot;, &quot;src.main&quot;]</code></pre>
+<h3 id="s-step-2-use-distroless-base-images">Step 2: Use Distroless Base Images</h3>
+<pre tabindex="0"><code># Go application with distroless
+FROM golang:1.22 AS builder
+WORKDIR /app
+COPY go.* ./
+RUN go mod download
+COPY . .
+RUN CGO_ENABLED=0 GOOS=linux go build -ldflags=&quot;-w -s&quot; -o /server .
+
+FROM gcr.io/distroless/static-debian12:nonroot
+COPY --from=builder /server /server
+USER nonroot:nonroot
+ENTRYPOINT [&quot;/server&quot;]</code></pre>
+<h3 id="s-step-3-remove-unnecessary-components">Step 3: Remove Unnecessary Components</h3>
+<pre tabindex="0"><code># Hardened image checklist
+FROM ubuntu:24.04 AS base
+
+RUN apt-get update &amp;&amp; \
+    apt-get install -y --no-install-recommends \
+      ca-certificates \
+      libssl3 &amp;&amp; \
+    # Remove package manager to prevent runtime package installation
+    apt-get purge -y --auto-remove apt dpkg &amp;&amp; \
+    rm -rf /var/lib/apt/lists/* \
+           /var/cache/apt/* \
+           /tmp/* \
+           /var/tmp/* \
+           /usr/share/doc/* \
+           /usr/share/man/* \
+           /usr/share/info/* \
+           /root/.cache
+
+# Remove shells if not needed
+RUN rm -f /bin/sh /bin/bash /usr/bin/sh 2&gt;/dev/null || true
+
+# Remove setuid/setgid binaries
+RUN find / -perm /6000 -type f -exec chmod a-s {} + 2&gt;/dev/null || true</code></pre>
+<h3 id="s-step-4-configure-read-only-filesystem">Step 4: Configure Read-Only Filesystem</h3>
+<pre tabindex="0"><code># Kubernetes deployment with read-only root filesystem
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: hardened-app
+spec:
+  template:
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        fsGroup: 65534
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: app
+          image: app:hardened
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [&quot;ALL&quot;]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            - name: cache
+              mountPath: /app/cache
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 100Mi
+        - name: cache
+          emptyDir:
+            sizeLimit: 50Mi</code></pre>
+<h3 id="s-step-5-pin-base-image-by-digest">Step 5: Pin Base Image by Digest</h3>
+<pre tabindex="0"><code># Pin to exact image digest for reproducibility
+FROM python:3.12-slim-bookworm@sha256:abcdef1234567890 AS production
+# This ensures the exact same base image is used every time</code></pre>
+<h3 id="s-step-6-validate-hardening-with-automated-scanning">Step 6: Validate Hardening with Automated Scanning</h3>
+<pre tabindex="0"><code># Scan hardened image with Trivy
+trivy image --severity HIGH,CRITICAL hardened-app:latest
+
+# Check CIS Docker Benchmark compliance
+docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
+  aquasec/docker-bench-security
+
+# Verify no root processes
+docker run --rm hardened-app:latest whoami
+# Expected: appuser (NOT root)
+
+# Verify read-only filesystem
+docker run --rm hardened-app:latest touch /test 2&gt;&amp;1
+# Expected: Read-only file system error</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Multi-Stage Build</td>
+<td>Docker build technique using multiple FROM stages to separate build and runtime, reducing final image size</td>
+</tr>
+<tr>
+<td>Distroless</td>
+<td>Google-maintained minimal container images containing only the application and runtime dependencies</td>
+</tr>
+<tr>
+<td>Non-Root User</td>
+<td>Running container processes as unprivileged user to limit impact of container escape exploits</td>
+</tr>
+<tr>
+<td>Read-Only Root</td>
+<td>Mounting the container root filesystem as read-only to prevent runtime modification</td>
+</tr>
+<tr>
+<td>Image Digest</td>
+<td>SHA256 hash uniquely identifying an exact image version, more precise than mutable tags</td>
+</tr>
+<tr>
+<td>Scratch Image</td>
+<td>Empty Docker base image used for statically compiled binaries requiring no OS</td>
+</tr>
+<tr>
+<td>Security Context</td>
+<td>Kubernetes pod/container-level security settings controlling privileges, filesystem, and capabilities</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>Docker BuildKit</strong>: Advanced Docker build engine supporting multi-stage builds and build secrets</li>
+<li><strong>Distroless Images</strong>: Google&#39;s minimal container base images (static, base, java, python, nodejs)</li>
+<li><strong>docker-bench-security</strong>: Script checking CIS Docker Benchmark compliance</li>
+<li><strong>Trivy</strong>: Container image vulnerability and misconfiguration scanner</li>
+<li><strong>Hadolint</strong>: Dockerfile linter enforcing best practices</li>
+</ul>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<h3 id="s-scenario-reducing-a-1-2gb-python-image-to-under-150mb">Scenario: Reducing a 1.2GB Python Image to Under 150MB</h3>
+<p><strong>Context</strong>: A data science team uses <code>python:3.12</code> as base image (1.2GB) with scientific computing packages. The image has 200+ known CVEs from unnecessary system packages.</p>
+<p><strong>Approach</strong>:</p>
+<ol>
+<li>Switch to <code>python:3.12-slim-bookworm</code> as base (150MB) and install only required system libraries</li>
+<li>Use multi-stage build: compile C extensions in builder stage, copy wheels to production</li>
+<li>Pin numpy, pandas, and scipy to pre-built wheels to avoid build dependencies in production</li>
+<li>Remove pip, setuptools, and wheel from the final image</li>
+<li>Create non-root user and set filesystem permissions</li>
+<li>Validate with Trivy: expect CVE count to drop from 200+ to under 20</li>
+</ol>
+<p><strong>Pitfalls</strong>: Some Python packages require shared libraries at runtime (libgomp, libstdc++). Test the application thoroughly after removing system packages. Alpine-based images use musl libc which can cause compatibility issues with numpy and pandas.</p>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>Container Image Hardening Report
+==================================
+Image: app:hardened
+Base: python:3.12-slim-bookworm
+Date: 2026-02-23
+
+SIZE COMPARISON:
+  Before hardening: 1,247 MB (python:3.12)
+  After hardening:  143 MB  (python:3.12-slim + multi-stage)
+  Reduction: 88.5%
+
+SECURITY CHECKS:
+  [PASS] Non-root user configured (appuser:1000)
+  [PASS] HEALTHCHECK instruction present
+  [PASS] No setuid/setgid binaries found
+  [PASS] Package manager removed
+  [PASS] Base image pinned by digest
+  [PASS] No shell access (/bin/sh removed)
+  [WARN] /tmp writable (emptyDir mounted)
+
+VULNERABILITY COMPARISON:
+  Before: 234 CVEs (12 Critical, 45 High)
+  After:  18 CVEs (0 Critical, 3 High)
+  Reduction: 92.3%</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/devsecops">DevSecOps</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>performing-container-image-hardening</code></li>
+<li>MITRE ATT&amp;CK: T1195, T1554, T1059.004, T1610, T1611</li>
+<li>NIST CSF: PR.PS-01, GV.SC-07, ID.IM-04, PR.PS-04</li>
+<li>Tools: <a href="/wiki/security-tools#t-docker-buildkit">Docker BuildKit</a>, <a href="/wiki/security-tools#t-distroless-images">Distroless Images</a>, <a href="/wiki/security-tools#t-docker-bench-security">docker-bench-security</a>, <a href="/wiki/security-tools#t-trivy">Trivy</a>, <a href="/wiki/security-tools#t-hadolint">Hadolint</a></li>
+<li><a href="/skills/performing-container-image-hardening/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/implementing-code-signing-for-artifacts">Implementing Code Signing for Artifacts</a></li><li><a href="/wiki/guides/implementing-infrastructure-as-code-security-scanning">Implementing Infrastructure as Code Security Scanning</a></li><li><a href="/wiki/guides/implementing-policy-as-code-with-open-policy-agent">Implementing Policy as Code with Open Policy Agent</a></li><li><a href="/wiki/guides/implementing-secret-scanning-with-gitleaks">Implementing Secret Scanning with Gitleaks</a></li><li><a href="/wiki/guides/integrating-dast-with-owasp-zap-in-pipeline">Integrating DAST with OWASP ZAP in Pipeline</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

@@ -1,0 +1,429 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Implementing API Key Security Controls | risks.dev</title>
+<meta name="description" content="Implements secure API key generation with sufficient entropy, server-side hashing (SHA-256/bcrypt) instead of plaintext storage, per-key scoping to...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/implementing-api-key-security-controls">
+<meta property="og:title" content="Implementing API Key Security Controls | risks.dev">
+<meta property="og:description" content="Implements secure API key generation with sufficient entropy, server-side hashing (SHA-256/bcrypt) instead of plaintext storage, per-key scoping to...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/implementing-api-key-security-controls">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/api-security">API security</a></nav>
+<h1>Implementing API Key Security Controls</h1>
+<p class="lead">Implements secure API key generation with sufficient entropy, server-side hashing (SHA-256/bcrypt) instead of plaintext storage, per-key scoping to endpoints/IPs/rate limits, zero-downtime rotation, and automated leak monitoring across GitHub repos, logs, and client-side code. Use when designing API key formats, building key rotation or revocation workflows, or protecting server-to-server API credentials from leakage, brute force, and abuse.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>Designing secure API key generation with sufficient entropy and identifiable prefixes for leak detection</li>
+<li>Implementing server-side API key hashing (never storing keys in plaintext) with SHA-256 or bcrypt</li>
+<li>Building key rotation workflows that allow zero-downtime key replacement for API consumers</li>
+<li>Configuring per-key scoping to limit each API key to specific endpoints, IP ranges, and rate limits</li>
+<li>Setting up automated monitoring for API key leakage in GitHub repos, logs, and client-side code</li>
+</ul>
+<p><strong>Do not use</strong> API keys as the sole authentication mechanism for user-facing applications. API keys are best suited for server-to-server communication and developer access.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Secure random number generator (os.urandom, secrets module) for key generation</li>
+<li>Database with proper encryption at rest for storing hashed API keys</li>
+<li>Redis or similar store for key-to-metadata caching and rate limiting</li>
+<li>Secret scanning tools (GitHub secret scanning, truffleHog, gitleaks)</li>
+<li>Monitoring and alerting infrastructure for key usage anomalies</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-secure-api-key-generation">Step 1: Secure API Key Generation</h3>
+<pre tabindex="0"><code>import secrets
+import hashlib
+import hmac
+import time
+import json
+from datetime import datetime, timedelta
+
+class APIKeyManager:
+    &quot;&quot;&quot;Manages secure API key lifecycle: generation, storage, validation, rotation.&quot;&quot;&quot;
+
+    # Key format: prefix_base64random (e.g., sk_live_a1b2c3d4e5f6...)
+    # Prefix identifies the key type and environment for leak detection
+    KEY_PREFIXES = {
+        &quot;live_secret&quot;: &quot;sk_live_&quot;,
+        &quot;test_secret&quot;: &quot;sk_test_&quot;,
+        &quot;live_public&quot;: &quot;pk_live_&quot;,
+        &quot;test_public&quot;: &quot;pk_test_&quot;,
+    }
+
+    def __init__(self, db_connection, redis_connection):
+        self.db = db_connection
+        self.redis = redis_connection
+
+    def generate_key(self, key_type=&quot;live_secret&quot;, owner_id=None, scopes=None,
+                     rate_limit=None, ip_allowlist=None, expires_days=365):
+        &quot;&quot;&quot;Generate a new API key with metadata.&quot;&quot;&quot;
+        prefix = self.KEY_PREFIXES.get(key_type, &quot;sk_live_&quot;)
+
+        # Generate 32 bytes (256 bits) of randomness
+        random_bytes = secrets.token_bytes(32)
+        key_body = secrets.token_urlsafe(32)  # Base64url-encoded
+
+        # Full API key that the client receives (shown only once)
+        full_key = f&quot;{prefix}{key_body}&quot;
+
+        # Hash the key for storage (never store the raw key)
+        key_hash = hashlib.sha256(full_key.encode()).hexdigest()
+
+        # Create a short key ID for reference (first 8 chars)
+        key_id = f&quot;{prefix}{key_body[:8]}...&quot;
+
+        # Store the hashed key with metadata
+        key_metadata = {
+            &quot;key_hash&quot;: key_hash,
+            &quot;key_id&quot;: key_id,
+            &quot;key_type&quot;: key_type,
+            &quot;owner_id&quot;: owner_id,
+            &quot;scopes&quot;: scopes or [&quot;read&quot;],
+            &quot;rate_limit&quot;: rate_limit or {&quot;requests&quot;: 1000, &quot;window&quot;: 3600},
+            &quot;ip_allowlist&quot;: ip_allowlist or [],
+            &quot;created_at&quot;: datetime.utcnow().isoformat(),
+            &quot;expires_at&quot;: (datetime.utcnow() + timedelta(days=expires_days)).isoformat(),
+            &quot;last_used&quot;: None,
+            &quot;is_active&quot;: True,
+            &quot;usage_count&quot;: 0,
+        }
+
+        # Store in database
+        self.db.execute(
+            &quot;INSERT INTO api_keys (key_hash, key_id, metadata) VALUES (?, ?, ?)&quot;,
+            (key_hash, key_id, json.dumps(key_metadata))
+        )
+
+        # Cache in Redis for fast validation
+        self.redis.setex(
+            f&quot;apikey:{key_hash}&quot;,
+            86400,  # 24-hour cache TTL
+            json.dumps(key_metadata)
+        )
+
+        return {
+            &quot;api_key&quot;: full_key,       # Show to user ONCE
+            &quot;key_id&quot;: key_id,          # For reference/management
+            &quot;scopes&quot;: key_metadata[&quot;scopes&quot;],
+            &quot;expires_at&quot;: key_metadata[&quot;expires_at&quot;],
+        }
+
+    def validate_key(self, api_key):
+        &quot;&quot;&quot;Validate an API key and return its metadata.&quot;&quot;&quot;
+        key_hash = hashlib.sha256(api_key.encode()).hexdigest()
+
+        # Check Redis cache first
+        cached = self.redis.get(f&quot;apikey:{key_hash}&quot;)
+        if cached:
+            metadata = json.loads(cached)
+        else:
+            # Fall back to database
+            row = self.db.execute(
+                &quot;SELECT metadata FROM api_keys WHERE key_hash = ?&quot;,
+                (key_hash,)
+            ).fetchone()
+            if not row:
+                return None, &quot;invalid_key&quot;
+            metadata = json.loads(row[0])
+            # Refresh cache
+            self.redis.setex(f&quot;apikey:{key_hash}&quot;, 86400, row[0])
+
+        # Validation checks
+        if not metadata.get(&quot;is_active&quot;):
+            return None, &quot;key_revoked&quot;
+
+        if metadata.get(&quot;expires_at&quot;):
+            if datetime.fromisoformat(metadata[&quot;expires_at&quot;]) &lt; datetime.utcnow():
+                return None, &quot;key_expired&quot;
+
+        # Update last used
+        metadata[&quot;last_used&quot;] = datetime.utcnow().isoformat()
+        metadata[&quot;usage_count&quot;] = metadata.get(&quot;usage_count&quot;, 0) + 1
+        self.redis.setex(f&quot;apikey:{key_hash}&quot;, 86400, json.dumps(metadata))
+
+        return metadata, &quot;valid&quot;
+
+    def revoke_key(self, key_id):
+        &quot;&quot;&quot;Immediately revoke an API key.&quot;&quot;&quot;
+        row = self.db.execute(
+            &quot;SELECT key_hash, metadata FROM api_keys WHERE key_id = ?&quot;,
+            (key_id,)
+        ).fetchone()
+        if row:
+            key_hash = row[0]
+            metadata = json.loads(row[1])
+            metadata[&quot;is_active&quot;] = False
+            metadata[&quot;revoked_at&quot;] = datetime.utcnow().isoformat()
+
+            self.db.execute(
+                &quot;UPDATE api_keys SET metadata = ? WHERE key_id = ?&quot;,
+                (json.dumps(metadata), key_id)
+            )
+            # Invalidate cache immediately
+            self.redis.delete(f&quot;apikey:{key_hash}&quot;)
+            return True
+        return False
+
+    def rotate_key(self, old_key_id, grace_period_hours=24):
+        &quot;&quot;&quot;Rotate an API key with a grace period where both old and new keys work.&quot;&quot;&quot;
+        old_row = self.db.execute(
+            &quot;SELECT key_hash, metadata FROM api_keys WHERE key_id = ?&quot;,
+            (old_key_id,)
+        ).fetchone()
+        if not old_row:
+            return None, &quot;key_not_found&quot;
+
+        old_metadata = json.loads(old_row[1])
+
+        # Generate new key with same settings
+        new_key_data = self.generate_key(
+            key_type=old_metadata[&quot;key_type&quot;],
+            owner_id=old_metadata[&quot;owner_id&quot;],
+            scopes=old_metadata[&quot;scopes&quot;],
+            rate_limit=old_metadata[&quot;rate_limit&quot;],
+            ip_allowlist=old_metadata[&quot;ip_allowlist&quot;],
+        )
+
+        # Schedule old key revocation after grace period
+        revoke_at = datetime.utcnow() + timedelta(hours=grace_period_hours)
+        old_metadata[&quot;scheduled_revocation&quot;] = revoke_at.isoformat()
+        self.db.execute(
+            &quot;UPDATE api_keys SET metadata = ? WHERE key_id = ?&quot;,
+            (json.dumps(old_metadata), old_key_id)
+        )
+
+        return {
+            &quot;new_key&quot;: new_key_data,
+            &quot;old_key_id&quot;: old_key_id,
+            &quot;old_key_revokes_at&quot;: revoke_at.isoformat(),
+            &quot;message&quot;: f&quot;Old key will be revoked in {grace_period_hours} hours&quot;
+        }, &quot;success&quot;</code></pre>
+<h3 id="s-step-2-api-key-validation-middleware">Step 2: API Key Validation Middleware</h3>
+<pre tabindex="0"><code>from flask import Flask, request, jsonify, g
+from functools import wraps
+
+app = Flask(__name__)
+
+def require_api_key(required_scopes=None):
+    &quot;&quot;&quot;Middleware to validate API key and check scopes.&quot;&quot;&quot;
+    def decorator(f):
+        @wraps(f)
+        def wrapped(*args, **kwargs):
+            # Extract API key from header
+            api_key = request.headers.get(&quot;X-API-Key&quot;)
+            if not api_key:
+                # Also check Authorization: Bearer &lt;key&gt;
+                auth_header = request.headers.get(&quot;Authorization&quot;, &quot;&quot;)
+                if auth_header.startswith(&quot;Bearer &quot;):
+                    api_key = auth_header[7:]
+
+            if not api_key:
+                return jsonify({&quot;error&quot;: &quot;missing_api_key&quot;}), 401
+
+            # Validate the key
+            metadata, status = key_manager.validate_key(api_key)
+            if status != &quot;valid&quot;:
+                return jsonify({&quot;error&quot;: status}), 401
+
+            # Check IP allowlist
+            if metadata.get(&quot;ip_allowlist&quot;):
+                client_ip = request.remote_addr
+                if client_ip not in metadata[&quot;ip_allowlist&quot;]:
+                    return jsonify({&quot;error&quot;: &quot;ip_not_allowed&quot;}), 403
+
+            # Check scopes
+            if required_scopes:
+                key_scopes = set(metadata.get(&quot;scopes&quot;, []))
+                if not key_scopes.intersection(required_scopes):
+                    return jsonify({&quot;error&quot;: &quot;insufficient_scope&quot;}), 403
+
+            # Attach metadata to request context
+            g.api_key_metadata = metadata
+            return f(*args, **kwargs)
+        return wrapped
+    return decorator
+
+@app.route('/api/v1/data', methods=['GET'])
+@require_api_key(required_scopes=[&quot;read&quot;, &quot;admin&quot;])
+def get_data():
+    return jsonify({&quot;data&quot;: &quot;sensitive information&quot;})
+
+@app.route('/api/v1/data', methods=['POST'])
+@require_api_key(required_scopes=[&quot;write&quot;, &quot;admin&quot;])
+def create_data():
+    return jsonify({&quot;created&quot;: True})</code></pre>
+<h3 id="s-step-3-automated-key-leakage-detection">Step 3: Automated Key Leakage Detection</h3>
+<pre tabindex="0"><code># Scan GitHub repositories for leaked API keys using gitleaks
+gitleaks detect --source=/path/to/repo --config=gitleaks.toml --report-path=leaks.json
+
+# Custom gitleaks configuration for API key prefix detection
+# gitleaks.toml
+cat &lt;&lt;'EOF'
+[[rules]]
+id = &quot;company-api-key-live&quot;
+description = &quot;Company Live API Key&quot;
+regex = '''sk_live_[A-Za-z0-9_-]{32,}'''
+tags = [&quot;api-key&quot;, &quot;live&quot;, &quot;critical&quot;]
+
+[[rules]]
+id = &quot;company-api-key-test&quot;
+description = &quot;Company Test API Key&quot;
+regex = '''sk_test_[A-Za-z0-9_-]{32,}'''
+tags = [&quot;api-key&quot;, &quot;test&quot;]
+
+[[rules]]
+id = &quot;company-public-key&quot;
+description = &quot;Company Public API Key&quot;
+regex = '''pk_live_[A-Za-z0-9_-]{32,}'''
+tags = [&quot;api-key&quot;, &quot;public&quot;]
+EOF</code></pre>
+<pre tabindex="0"><code># Automated leaked key revocation
+import json
+
+def process_leaked_keys(leaks_file):
+    &quot;&quot;&quot;Automatically revoke API keys detected in public repositories.&quot;&quot;&quot;
+    with open(leaks_file) as f:
+        leaks = json.load(f)
+
+    for leak in leaks:
+        key_match = leak.get(&quot;match&quot;, &quot;&quot;)
+        # Extract the key from the match
+        for prefix in [&quot;sk_live_&quot;, &quot;sk_test_&quot;, &quot;pk_live_&quot;]:
+            if prefix in key_match:
+                start = key_match.index(prefix)
+                potential_key = key_match[start:start+50]  # Max key length
+                # Validate and revoke
+                metadata, status = key_manager.validate_key(potential_key)
+                if status == &quot;valid&quot;:
+                    key_manager.revoke_key(metadata[&quot;key_id&quot;])
+                    print(f&quot;[REVOKED] Key {metadata['key_id']} leaked in {leak.get('file')}&quot;)
+                    # Notify the key owner
+                    notify_owner(metadata[&quot;owner_id&quot;], metadata[&quot;key_id&quot;], leak)</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>API Key</strong></td>
+<td>A secret string used to authenticate API requests, typically passed in headers or query parameters</td>
+</tr>
+<tr>
+<td><strong>Key Hashing</strong></td>
+<td>Storing only the hash (SHA-256) of the API key in the database, never the plaintext key, similar to password hashing</td>
+</tr>
+<tr>
+<td><strong>Key Rotation</strong></td>
+<td>Replacing an API key with a new one while maintaining a grace period where both keys work, ensuring zero-downtime transition</td>
+</tr>
+<tr>
+<td><strong>Key Scoping</strong></td>
+<td>Limiting each API key to specific endpoints, HTTP methods, IP ranges, and rate limits to minimize blast radius</td>
+</tr>
+<tr>
+<td><strong>Key Prefix</strong></td>
+<td>An identifiable prefix (e.g., sk_live_) that enables automated detection of leaked keys in logs, code, and public repositories</td>
+</tr>
+<tr>
+<td><strong>Secret Scanning</strong></td>
+<td>Automated monitoring of repositories, logs, and public sources for exposed API keys and credentials</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>GitHub Secret Scanning</strong>: Built-in GitHub feature that detects exposed secrets in repositories and alerts key providers</li>
+<li><strong>gitleaks</strong>: Open-source tool for detecting secrets in git repositories using customizable regex patterns</li>
+<li><strong>truffleHog</strong>: Secret scanning tool that searches entire git history for high-entropy strings and known secret patterns</li>
+<li><strong>HashiCorp Vault</strong>: Enterprise secret management system for API key storage, rotation, and dynamic credential generation</li>
+<li><strong>AWS Secrets Manager</strong>: Managed secret storage with automatic rotation support for API keys and credentials</li>
+</ul>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<h3 id="s-scenario-api-key-security-program-for-developer-platform">Scenario: API Key Security Program for Developer Platform</h3>
+<p><strong>Context</strong>: A developer platform provides public APIs authenticated with API keys. The platform has 10,000+ API consumers generating 50M+ requests per day. Keys are frequently leaked in public GitHub repositories.</p>
+<p><strong>Approach</strong>:</p>
+<ol>
+<li>Implement prefixed API keys (sk_live_, sk_test_) with 256-bit entropy for leak detection</li>
+<li>Store only SHA-256 hashes of keys in the database, cache validated keys in Redis</li>
+<li>Implement per-key scoping: each key restricted to specific endpoints, rate limits, and optional IP allowlists</li>
+<li>Build key rotation API with 24-hour grace period for seamless transitions</li>
+<li>Integrate with GitHub Secret Scanning to automatically detect and revoke leaked keys within minutes</li>
+<li>Run gitleaks in CI/CD pipelines to prevent key commits in first place</li>
+<li>Implement anomaly detection: alert on keys used from unusual IPs or with abnormal traffic patterns</li>
+<li>Add key expiration policy: all keys expire after 365 days with 30-day advance notification</li>
+</ol>
+<p><strong>Pitfalls</strong>:</p>
+<ul>
+<li>Storing API keys in plaintext in the database (use SHA-256 hashing)</li>
+<li>Using predictable or low-entropy key generation (use cryptographically secure random generators)</li>
+<li>Not implementing key prefixes, making it impossible to identify leaked keys in automated scans</li>
+<li>Allowing API keys in URL query parameters where they leak in logs, browser history, and Referer headers</li>
+<li>Not implementing rate limiting per key, allowing a single compromised key to abuse the entire API</li>
+</ul>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>## API Key Security Implementation Report
+
+**Platform**: Developer API v3
+**Total Active Keys**: 12,450
+**Daily Key Validations**: 52M
+
+### Security Controls
+
+| Control | Implementation | Status |
+|---------|---------------|--------|
+| Key Entropy | 256-bit (secrets.token_urlsafe(32)) | Implemented |
+| Key Format | sk_live_/sk_test_ prefixed | Implemented |
+| Storage | SHA-256 hashed, Redis cached | Implemented |
+| Scoping | Per-key endpoint/IP/rate limits | Implemented |
+| Rotation | 24-hour grace period API | Implemented |
+| Expiration | 365-day max TTL | Implemented |
+| Leak Detection | GitHub Secret Scanning + gitleaks | Active |
+| Auto-Revocation | Leaked keys revoked within 5 min | Active |
+
+### Key Leakage Stats (Last 30 Days)
+- Keys detected in public repos: 23
+- Average time to revocation: 3.2 minutes
+- Keys detected in CI/CD pre-commit: 7 (prevented)</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/api-security">API security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>implementing-api-key-security-controls</code></li>
+<li>MITRE ATT&amp;CK: T1190, T1059.007, T1552.001, T1003, T1110</li>
+<li>NIST CSF: PR.PS-01, ID.RA-01, PR.DS-10, DE.CM-01</li>
+<li>Tools: <a href="/wiki/security-tools#t-github-secret-scanning">GitHub Secret Scanning</a>, <a href="/wiki/security-tools#t-gitleaks">gitleaks</a>, <a href="/wiki/security-tools#t-trufflehog">truffleHog</a>, <a href="/wiki/security-tools#t-hashicorp-vault">HashiCorp Vault</a>, <a href="/wiki/security-tools#t-aws-secrets-manager">AWS Secrets Manager</a></li>
+<li><a href="/skills/implementing-api-key-security-controls/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/implementing-delinea-secret-server-for-pam">Implementing Delinea Secret Server for PAM</a></li><li><a href="/wiki/guides/testing-for-sensitive-data-exposure">Testing for Sensitive Data Exposure</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/detecting-api-enumeration-attacks">Detecting API Enumeration Attacks</a></li><li><a href="/wiki/guides/detecting-broken-object-property-level-authorization">Detecting Broken Object Property Level Authorization</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/detecting-shadow-api-endpoints">Detecting Shadow API Endpoints</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

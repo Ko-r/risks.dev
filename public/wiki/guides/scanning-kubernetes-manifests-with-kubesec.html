@@ -1,0 +1,346 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Scanning Kubernetes Manifests with Kubesec | risks.dev</title>
+<meta name="description" content="Scores Kubernetes resource manifests with Kubesec to flag misconfiguration and privilege-escalation risk before deployment, mapping each finding back...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/scanning-kubernetes-manifests-with-kubesec">
+<meta property="og:title" content="Scanning Kubernetes Manifests with Kubesec | risks.dev">
+<meta property="og:description" content="Scores Kubernetes resource manifests with Kubesec to flag misconfiguration and privilege-escalation risk before deployment, mapping each finding back...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/scanning-kubernetes-manifests-with-kubesec">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/container-security">Container security</a></nav>
+<h1>Scanning Kubernetes Manifests with Kubesec</h1>
+<p class="lead">Scores Kubernetes resource manifests with Kubesec to flag misconfiguration and privilege-escalation risk before deployment, mapping each finding back to the securityContext change that fixes it. Use when gating manifests in CI, reviewing YAML or a rendered chart before it reaches a cluster, or explaining why a manifest scored negatively. Keywords: Kubesec, manifest score, securityContext, readOnlyRootFilesystem, runAsNonRoot, CI gate. Do not use for scanning built images for CVEs - use scanning-docker-images-with-trivy; for admission-time enforcement use implementing-opa-gatekeeper-for-policy-enforcement.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-core-concepts">Core Concepts</a></li><li><a href="#s-installation">Installation</a></li><li><a href="#s-practical-scanning">Practical Scanning</a></li><li><a href="#s-ci-cd-integration">CI/CD Integration</a></li><li><a href="#s-security-checks-reference">Security Checks Reference</a></li><li><a href="#s-references">References</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 19, 2026: installs now use fixed versions and check downloads before running them.</p>
+</blockquote>
+<h2 id="s-overview">Overview</h2>
+<p>Kubesec is an open-source security risk analysis tool developed by ControlPlane that inspects Kubernetes resource manifests for common exploitable risks such as privilege escalation, writable host mounts, and excessive capabilities. It assigns a numerical security score to each resource and provides actionable recommendations for hardening. Kubesec can be used as a CLI binary, Docker container, kubectl plugin, admission webhook, or REST API endpoint.</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When conducting security assessments that involve scanning kubernetes manifests with kubesec</li>
+<li>When following incident response procedures for related security events</li>
+<li>When performing scheduled security testing or auditing activities</li>
+<li>When validating security controls through hands-on testing</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Kubernetes manifest files (YAML/JSON) for Deployments, Pods, DaemonSets, StatefulSets</li>
+<li>Docker or Go runtime for local installation</li>
+<li>kubectl access for scanning live cluster resources</li>
+<li>CI/CD pipeline access for automated scanning integration</li>
+</ul>
+<h2 id="s-core-concepts">Core Concepts</h2>
+<h3 id="s-security-scoring-system">Security Scoring System</h3>
+<p>Kubesec assigns a score to each Kubernetes resource based on security checks:</p>
+<ul>
+<li><strong>Positive scores</strong>: Awarded for security-enhancing configurations (readOnlyRootFilesystem, runAsNonRoot)</li>
+<li><strong>Zero or negative scores</strong>: Indicate missing security controls or dangerous configurations</li>
+<li><strong>Critical advisories</strong>: Flagged configurations that represent immediate security risks</li>
+</ul>
+<h3 id="s-check-categories">Check Categories</h3>
+<ol>
+<li><strong>Privilege Controls</strong>: Checks for privileged containers, host PID/network access, root execution</li>
+<li><strong>Capabilities</strong>: Identifies excessive Linux capabilities (SYS_ADMIN, NET_RAW)</li>
+<li><strong>Volume Mounts</strong>: Detects dangerous host path mounts and writable sensitive paths</li>
+<li><strong>Resource Limits</strong>: Validates presence of CPU/memory resource constraints</li>
+<li><strong>Security Context</strong>: Verifies seccomp profiles, AppArmor annotations, SELinux contexts</li>
+</ol>
+<h2 id="s-installation">Installation</h2>
+<h3 id="s-binary-installation">Binary Installation</h3>
+<pre tabindex="0"><code># Linux: download a fixed release, and only install it if the SHA-256 matches
+# To use a newer release, change the version and the SHA-256 together, using the maker's release page.
+curl -fsSLO https://github.com/controlplaneio/kubesec/releases/download/v2.15.0/kubesec_linux_amd64.tar.gz
+echo &quot;69a03d83c53112499971755de4741d149d9ed0ab5cdea4682efb5cf95c6ef8e7  kubesec_linux_amd64.tar.gz&quot; | sha256sum -c - &amp;&amp; \
+  sudo tar -xzf kubesec_linux_amd64.tar.gz -C /usr/local/bin/ kubesec
+
+# Verify installation
+kubesec version</code></pre>
+<h3 id="s-docker-installation">Docker Installation</h3>
+<pre tabindex="0"><code>docker pull kubesec/kubesec:v2
+
+# Scan a manifest file
+docker run -i kubesec/kubesec:v2 scan /dev/stdin &lt; deployment.yaml</code></pre>
+<h3 id="s-kubectl-plugin">kubectl Plugin</h3>
+<pre tabindex="0"><code>kubectl krew install kubesec-scan
+kubectl kubesec-scan pod mypod -n default</code></pre>
+<h2 id="s-practical-scanning">Practical Scanning</h2>
+<h3 id="s-scanning-a-single-manifest">Scanning a Single Manifest</h3>
+<pre tabindex="0"><code># Scan a deployment manifest
+kubesec scan deployment.yaml
+
+# Scan with JSON output
+kubesec scan -o json deployment.yaml
+
+# Scan from stdin
+cat pod.yaml | kubesec scan -</code></pre>
+<h3 id="s-sample-output">Sample Output</h3>
+<pre tabindex="0"><code>[
+  {
+    &quot;object&quot;: &quot;Pod/web-app.default&quot;,
+    &quot;valid&quot;: true,
+    &quot;fileName&quot;: &quot;pod.yaml&quot;,
+    &quot;message&quot;: &quot;Passed with a score of 3 points&quot;,
+    &quot;score&quot;: 3,
+    &quot;scoring&quot;: {
+      &quot;passed&quot;: [
+        {
+          &quot;id&quot;: &quot;ReadOnlyRootFilesystem&quot;,
+          &quot;selector&quot;: &quot;containers[] .securityContext .readOnlyRootFilesystem == true&quot;,
+          &quot;reason&quot;: &quot;An immutable root filesystem prevents applications from writing to their local disk&quot;,
+          &quot;points&quot;: 1
+        },
+        {
+          &quot;id&quot;: &quot;RunAsNonRoot&quot;,
+          &quot;selector&quot;: &quot;containers[] .securityContext .runAsNonRoot == true&quot;,
+          &quot;reason&quot;: &quot;Force the running image to run as a non-root user&quot;,
+          &quot;points&quot;: 1
+        },
+        {
+          &quot;id&quot;: &quot;LimitsCPU&quot;,
+          &quot;selector&quot;: &quot;containers[] .resources .limits .cpu&quot;,
+          &quot;reason&quot;: &quot;Enforcing CPU limits prevents DOS via resource exhaustion&quot;,
+          &quot;points&quot;: 1
+        }
+      ],
+      &quot;advise&quot;: [
+        {
+          &quot;id&quot;: &quot;ApparmorAny&quot;,
+          &quot;selector&quot;: &quot;metadata .annotations .\&quot;container.apparmor.security.beta.kubernetes.io/nginx\&quot;&quot;,
+          &quot;reason&quot;: &quot;Well defined AppArmor policies reduce the attack surface of the container&quot;,
+          &quot;points&quot;: 3
+        },
+        {
+          &quot;id&quot;: &quot;ServiceAccountName&quot;,
+          &quot;selector&quot;: &quot;.spec .serviceAccountName&quot;,
+          &quot;reason&quot;: &quot;Service accounts restrict Kubernetes API access and should be configured&quot;,
+          &quot;points&quot;: 3
+        }
+      ]
+    }
+  }
+]</code></pre>
+<h3 id="s-scanning-multiple-resources">Scanning Multiple Resources</h3>
+<pre tabindex="0"><code># Scan all YAML files in a directory
+for file in manifests/*.yaml; do
+  echo &quot;=== Scanning $file ===&quot;
+  kubesec scan &quot;$file&quot;
+done
+
+# Scan multi-document YAML
+kubesec scan multi-resource.yaml</code></pre>
+<h3 id="s-using-the-http-api">Using the HTTP API</h3>
+<pre tabindex="0"><code># Scan via the public API
+curl -sSX POST --data-binary @deployment.yaml \
+  https://v2.kubesec.io/scan
+
+# Run a local API server
+kubesec http --port 8080 &amp;
+
+# Scan against local server
+curl -sSX POST --data-binary @deployment.yaml \
+  http://localhost:8080/scan</code></pre>
+<h2 id="s-ci-cd-integration">CI/CD Integration</h2>
+<h3 id="s-github-actions">GitHub Actions</h3>
+<pre tabindex="0"><code>name: Kubesec Scan
+on: [pull_request]
+jobs:
+  kubesec:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Kubesec
+        run: |
+          curl -fsSLO https://github.com/controlplaneio/kubesec/releases/download/v2.15.0/kubesec_linux_amd64.tar.gz
+          echo &quot;69a03d83c53112499971755de4741d149d9ed0ab5cdea4682efb5cf95c6ef8e7  kubesec_linux_amd64.tar.gz&quot; | sha256sum -c -
+          sudo tar -xzf kubesec_linux_amd64.tar.gz -C /usr/local/bin/ kubesec
+      - name: Scan Manifests
+        run: |
+          FAIL=0
+          for file in k8s/*.yaml; do
+            SCORE=$(kubesec scan &quot;$file&quot; | jq '.[0].score')
+            echo &quot;$file: score=$SCORE&quot;
+            if [ &quot;$SCORE&quot; -lt 0 ]; then
+              echo &quot;FAIL: $file has critical issues (score: $SCORE)&quot;
+              FAIL=1
+            fi
+          done
+          exit $FAIL</code></pre>
+<h3 id="s-gitlab-ci">GitLab CI</h3>
+<pre tabindex="0"><code>kubesec-scan:
+  stage: security
+  image: kubesec/kubesec:v2
+  script:
+    - |
+      for file in k8s/*.yaml; do
+        kubesec scan &quot;$file&quot; &gt; /tmp/result.json
+        SCORE=$(cat /tmp/result.json | jq '.[0].score')
+        if [ &quot;$SCORE&quot; -lt 0 ]; then
+          echo &quot;CRITICAL: $file scored $SCORE&quot;
+          cat /tmp/result.json | jq '.[0].scoring.critical'
+          exit 1
+        fi
+      done
+  artifacts:
+    paths:
+      - kubesec-results/</code></pre>
+<h3 id="s-admission-webhook">Admission Webhook</h3>
+<p>Deploy Kubesec as a ValidatingWebhookConfiguration to reject insecure manifests at deploy time:</p>
+<pre tabindex="0"><code>apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingWebhookConfiguration
+metadata:
+  name: kubesec-webhook
+webhooks:
+  - name: kubesec.controlplane.io
+    rules:
+      - apiGroups: [&quot;&quot;]
+        apiVersions: [&quot;v1&quot;]
+        operations: [&quot;CREATE&quot;, &quot;UPDATE&quot;]
+        resources: [&quot;pods&quot;]
+      - apiGroups: [&quot;apps&quot;]
+        apiVersions: [&quot;v1&quot;]
+        operations: [&quot;CREATE&quot;, &quot;UPDATE&quot;]
+        resources: [&quot;deployments&quot;, &quot;daemonsets&quot;, &quot;statefulsets&quot;]
+    clientConfig:
+      service:
+        name: kubesec-webhook
+        namespace: kube-system
+        path: /scan
+    failurePolicy: Fail
+    sideEffects: None
+    admissionReviewVersions: [&quot;v1&quot;]</code></pre>
+<h2 id="s-security-checks-reference">Security Checks Reference</h2>
+<h3 id="s-critical-checks-negative-score">Critical Checks (Negative Score)</h3>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Check</th>
+<th>Selector</th>
+<th>Risk</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Privileged</td>
+<td><code>securityContext.privileged == true</code></td>
+<td>Full host access</td>
+</tr>
+<tr>
+<td>HostPID</td>
+<td><code>spec.hostPID == true</code></td>
+<td>Process namespace escape</td>
+</tr>
+<tr>
+<td>HostNetwork</td>
+<td><code>spec.hostNetwork == true</code></td>
+<td>Network namespace escape</td>
+</tr>
+<tr>
+<td>SYS_ADMIN</td>
+<td><code>capabilities.add contains SYS_ADMIN</code></td>
+<td>Near-root capability</td>
+</tr>
+</tbody></table></div>
+<h3 id="s-best-practice-checks-positive-score">Best Practice Checks (Positive Score)</h3>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Check</th>
+<th>Points</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>ReadOnlyRootFilesystem</td>
+<td>+1</td>
+<td>Prevents filesystem writes</td>
+</tr>
+<tr>
+<td>RunAsNonRoot</td>
+<td>+1</td>
+<td>Non-root process execution</td>
+</tr>
+<tr>
+<td>RunAsUser &gt; 10000</td>
+<td>+1</td>
+<td>High UID reduces collision risk</td>
+</tr>
+<tr>
+<td>LimitsCPU</td>
+<td>+1</td>
+<td>Prevents CPU resource exhaustion</td>
+</tr>
+<tr>
+<td>LimitsMemory</td>
+<td>+1</td>
+<td>Prevents memory resource exhaustion</td>
+</tr>
+<tr>
+<td>RequestsCPU</td>
+<td>+1</td>
+<td>Ensures scheduler resource awareness</td>
+</tr>
+<tr>
+<td>ServiceAccountName</td>
+<td>+3</td>
+<td>Explicit service account</td>
+</tr>
+<tr>
+<td>AppArmor annotation</td>
+<td>+3</td>
+<td>Kernel-level MAC enforcement</td>
+</tr>
+<tr>
+<td>Seccomp profile</td>
+<td>+4</td>
+<td>Syscall filtering</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-references">References</h2>
+<ul>
+<li><a href="https://github.com/controlplaneio/kubesec" rel="nofollow noopener">Kubesec GitHub Repository</a></li>
+<li><a href="https://kubesec.io/" rel="nofollow noopener">Kubesec Online Scanner</a></li>
+<li><a href="https://controlplane.io/" rel="nofollow noopener">ControlPlane Security Tools</a></li>
+<li><a href="https://www.cisecurity.org/benchmark/kubernetes" rel="nofollow noopener">CIS Kubernetes Benchmark</a></li>
+<li><a href="https://kubernetes.io/docs/concepts/security/pod-security-standards/" rel="nofollow noopener">Kubernetes Pod Security Standards</a></li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/container-security">Container security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>scanning-kubernetes-manifests-with-kubesec</code></li>
+<li>MITRE ATT&amp;CK: T1610, T1611, T1609, T1525, T1068</li>
+<li>NIST CSF: PR.PS-01, PR.IR-01, ID.AM-08, DE.CM-01</li>
+<li><a href="/skills/scanning-kubernetes-manifests-with-kubesec/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/scanning-iac-and-images-with-trivy">Scanning IaC and Images with Trivy</a></li><li><a href="/wiki/guides/implementing-cloud-vulnerability-posture-management">Implementing Cloud Vulnerability Posture Management</a></li><li><a href="/wiki/guides/performing-aws-account-enumeration-with-scout-suite">Performing AWS Account Enumeration with ScoutSuite</a></li><li><a href="/wiki/guides/implementing-devsecops-security-scanning">Implementing DevSecOps Security Scanning</a></li><li><a href="/wiki/guides/continuous-llm-red-teaming-with-promptfoo">Continuous LLM Red Teaming with Promptfoo</a> <span class="badge">Authorized testing</span></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

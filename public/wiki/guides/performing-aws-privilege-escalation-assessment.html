@@ -1,0 +1,301 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Performing AWS Privilege Escalation Assessment | risks.dev</title>
+<meta name="description" content="Performing authorized privilege escalation assessments in AWS environments to identify IAM misconfigurations that allow users or roles to elevate their...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/performing-aws-privilege-escalation-assessment">
+<meta property="og:title" content="Performing AWS Privilege Escalation Assessment | risks.dev">
+<meta property="og:description" content="Performing authorized privilege escalation assessments in AWS environments to identify IAM misconfigurations that allow users or roles to elevate their...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/performing-aws-privilege-escalation-assessment">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/cloud-security">Cloud security</a></nav>
+<h1>Performing AWS Privilege Escalation Assessment</h1>
+<p class="lead">Performing authorized privilege escalation assessments in AWS environments to identify IAM misconfigurations that allow users or roles to elevate their permissions using Pacu, CloudFox, Principal Mapper, and manual IAM policy analysis techniques.</p>
+<p class="notice"><strong>Authorized testing only.</strong> This guide covers attack or security testing techniques. Use it only on systems you own or have written permission to test.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 19, 2026: corrected tool options that don&#39;t exist in current versions.</p>
+</blockquote>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When conducting authorized penetration testing of AWS IAM configurations</li>
+<li>When validating that IAM policies follow the principle of least privilege</li>
+<li>When assessing the blast radius of a compromised AWS credential</li>
+<li>When building security reviews for IAM role and policy changes in CI/CD pipelines</li>
+<li>When evaluating cross-account trust relationships for privilege escalation risks</li>
+</ul>
+<p><strong>Do not use</strong> for unauthorized testing against AWS accounts, for assessing non-IAM attack vectors (SSRF, application vulnerabilities), or as a substitute for comprehensive cloud penetration testing. Always obtain written authorization before testing.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Written authorization for privilege escalation testing in the target AWS account</li>
+<li>Test IAM user or role with limited permissions as the starting point</li>
+<li>Pacu installed (<code>pip install pacu</code>)</li>
+<li>CloudFox installed (<code>go install github.com/BishopFox/cloudfox@latest</code>)</li>
+<li>PMapper (Principal Mapper) installed (<code>pip install principalmapper</code>)</li>
+<li>AWS CLI configured with test credentials and CloudTrail logging enabled for audit trail</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-enumerate-starting-permissions">Step 1: Enumerate Starting Permissions</h3>
+<p>Establish the baseline permissions of the test principal before attempting escalation.</p>
+<pre tabindex="0"><code># Get current identity
+aws sts get-caller-identity
+
+# Enumerate inline and attached policies for the current user
+aws iam list-user-policies --user-name test-user
+aws iam list-attached-user-policies --user-name test-user
+
+# Get group memberships and group policies
+aws iam list-groups-for-user --user-name test-user
+for group in $(aws iam list-groups-for-user --user-name test-user --query 'Groups[*].GroupName' --output text); do
+  echo &quot;=== Group: $group ===&quot;
+  aws iam list-group-policies --group-name &quot;$group&quot;
+  aws iam list-attached-group-policies --group-name &quot;$group&quot;
+done
+
+# Simulate specific API calls to map effective permissions
+aws iam simulate-principal-policy \
+  --policy-source-arn arn:aws:iam::ACCOUNT:user/test-user \
+  --action-names iam:CreateUser iam:AttachUserPolicy iam:PassRole \
+    lambda:CreateFunction ec2:RunInstances sts:AssumeRole \
+  --query 'EvaluationResults[*].[EvalActionName,EvalDecision]' --output table</code></pre>
+<h3 id="s-step-2-scan-for-privilege-escalation-paths-with-pacu">Step 2: Scan for Privilege Escalation Paths with Pacu</h3>
+<p>Use Pacu&#39;s privilege escalation scanner to identify known IAM escalation techniques.</p>
+<pre tabindex="0"><code># Start Pacu session
+pacu
+
+# Create session and set credentials
+Pacu (new:session) &gt; set_keys
+# Enter key alias: privesc-test, then the keys
+
+# Enumerate IAM configuration
+Pacu &gt; run iam__enum_users_roles_policies_groups
+Pacu &gt; run iam__enum_permissions
+
+# Run privilege escalation scanner
+Pacu &gt; run iam__privesc_scan
+
+# The scanner checks for 21+ known escalation methods including:
+# - iam:CreatePolicyVersion (create admin policy version)
+# - iam:SetDefaultPolicyVersion (revert to permissive older version)
+# - iam:AttachUserPolicy / iam:AttachRolePolicy (attach admin policy)
+# - iam:PutUserPolicy / iam:PutRolePolicy (create inline admin policy)
+# - iam:PassRole + lambda:CreateFunction (Lambda with admin role)
+# - iam:PassRole + ec2:RunInstances (EC2 with admin instance profile)
+# - iam:CreateLoginProfile / iam:UpdateLoginProfile (set console password)
+# - iam:CreateAccessKey (create keys for other users)
+# - sts:AssumeRole (assume more privileged roles)
+# - glue:CreateDevEndpoint + iam:PassRole (Glue with admin role)</code></pre>
+<h3 id="s-step-3-map-privilege-escalation-graphs-with-pmapper">Step 3: Map Privilege Escalation Graphs with PMapper</h3>
+<p>Use Principal Mapper to build a graph of all IAM principals and identify escalation edges.</p>
+<pre tabindex="0"><code># Collect IAM data for graph construction
+pmapper graph create --account ACCOUNT_ID
+
+# Query for paths to admin
+pmapper query 'who can do iam:AttachUserPolicy with * on *'
+pmapper query 'who can do sts:AssumeRole with arn:aws:iam::ACCOUNT:role/AdminRole'
+
+# Find all principals that can escalate to admin
+pmapper analysis
+
+# Visualize the privilege escalation graph
+pmapper visualize --filetype png
+
+# Check specific escalation paths
+pmapper query 'can arn:aws:iam::ACCOUNT:user/test-user do iam:CreatePolicyVersion with *'
+pmapper query 'can arn:aws:iam::ACCOUNT:user/test-user do sts:AssumeRole with arn:aws:iam::ACCOUNT:role/*'</code></pre>
+<h3 id="s-step-4-test-cross-account-role-assumption">Step 4: Test Cross-Account Role Assumption</h3>
+<p>Evaluate cross-account trust policies for misconfigured role assumptions that allow unauthorized escalation.</p>
+<pre tabindex="0"><code># List all roles and their trust policies
+aws iam list-roles --query 'Roles[*].[RoleName,Arn]' --output text | while read name arn; do
+  trust=$(aws iam get-role --role-name &quot;$name&quot; --query 'Role.AssumeRolePolicyDocument' --output json 2&gt;/dev/null)
+  # Check for wildcards or broad trust
+  echo &quot;$trust&quot; | python3 -c &quot;
+import json, sys
+doc = json.load(sys.stdin)
+for stmt in doc.get('Statement', []):
+    principal = stmt.get('Principal', {})
+    condition = stmt.get('Condition', {})
+    if isinstance(principal, dict):
+        aws_princ = principal.get('AWS', '')
+    else:
+        aws_princ = principal
+    if '*' in str(aws_princ) or 'root' in str(aws_princ):
+        has_external_id = 'sts:ExternalId' in str(condition)
+        has_mfa = 'aws:MultiFactorAuthPresent' in str(condition)
+        print(f'ROLE: $name')
+        print(f'  Principal: {aws_princ}')
+        print(f'  ExternalId required: {has_external_id}')
+        print(f'  MFA required: {has_mfa}')
+        if not has_external_id and not has_mfa:
+            print(f'  WARNING: No ExternalId or MFA condition - confused deputy risk')
+&quot; 2&gt;/dev/null
+done
+
+# Test role assumption
+aws sts assume-role \
+  --role-arn arn:aws:iam::TARGET_ACCOUNT:role/CrossAccountRole \
+  --role-session-name privesc-test \
+  --duration-seconds 900</code></pre>
+<h3 id="s-step-5-enumerate-cloudfox-attack-paths">Step 5: Enumerate CloudFox Attack Paths</h3>
+<p>Use CloudFox to identify additional attack surfaces including resource-based policies and service-specific escalation paths.</p>
+<pre tabindex="0"><code># Run all CloudFox checks
+cloudfox aws --profile target-account all-checks -o ./cloudfox-output/
+
+# Specific privilege escalation checks
+cloudfox aws --profile target-account permissions
+cloudfox aws --profile target-account role-trusts
+cloudfox aws --profile target-account access-keys
+cloudfox aws --profile target-account env-vars  # Lambda environment variables with secrets
+cloudfox aws --profile target-account instances  # EC2 with instance profiles
+cloudfox aws --profile target-account endpoints  # Exposed services</code></pre>
+<h3 id="s-step-6-document-findings-and-remediation">Step 6: Document Findings and Remediation</h3>
+<p>Compile all discovered escalation paths with proof-of-concept steps and remediation recommendations.</p>
+<pre tabindex="0"><code># Generate a consolidated report
+cat &gt; privesc-report.md &lt;&lt; 'EOF'
+# AWS Privilege Escalation Assessment Report
+
+## Tested Escalation Vectors
+
+| Vector | Status | Starting Principal | Escalated To | Risk |
+|--------|--------|--------------------|--------------|------|
+| iam:CreatePolicyVersion | EXPLOITABLE | test-user | AdministratorAccess | Critical |
+| iam:PassRole + lambda:CreateFunction | EXPLOITABLE | dev-role | LambdaAdminRole | Critical |
+| sts:AssumeRole (cross-account) | EXPLOITABLE | test-user | ProdAdminRole | High |
+| iam:AttachUserPolicy | BLOCKED | test-user | N/A | N/A |
+| ec2:RunInstances + iam:PassRole | BLOCKED | test-user | N/A | N/A |
+
+## Remediation
+1. Apply permission boundaries to all IAM users and roles
+2. Remove iam:CreatePolicyVersion from non-admin principals
+3. Add sts:ExternalId condition to all cross-account role trust policies
+4. Implement SCP guardrails preventing privilege escalation actions
+EOF</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>IAM Privilege Escalation</td>
+<td>Exploiting overly permissive IAM policies to gain higher-level access than originally granted to a principal</td>
+</tr>
+<tr>
+<td>Permission Boundary</td>
+<td>IAM policy that sets the maximum permissions a principal can have, regardless of identity-based policies attached to it</td>
+</tr>
+<tr>
+<td>iam:PassRole</td>
+<td>IAM action allowing a principal to pass an IAM role to an AWS service, enabling the service to act with that role&#39;s permissions</td>
+</tr>
+<tr>
+<td>Confused Deputy</td>
+<td>Attack where an attacker tricks a trusted service into performing actions on their behalf using cross-account role assumption without external ID validation</td>
+</tr>
+<tr>
+<td>Service Control Policy</td>
+<td>AWS Organizations policy that sets maximum permissions for member accounts, providing guardrails against privilege escalation</td>
+</tr>
+<tr>
+<td>Principal Mapper</td>
+<td>Open-source tool that models IAM principals and their escalation paths as a directed graph for analysis</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>Pacu</strong>: AWS exploitation framework with 21+ privilege escalation modules for automated detection and exploitation</li>
+<li><strong>Principal Mapper</strong>: Graph-based IAM analysis tool that maps escalation paths between principals</li>
+<li><strong>CloudFox</strong>: AWS enumeration tool focused on identifying attack paths from an attacker&#39;s perspective</li>
+<li><strong>IAM Policy Simulator</strong>: AWS-native tool for testing effective permissions against specific API actions</li>
+<li><strong>AWS Access Analyzer</strong>: Service that identifies resource policies granting external access and validates IAM policy changes</li>
+</ul>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<h3 id="s-scenario-developer-role-with-iam-createpolicyversion-leads-to-admin-access">Scenario: Developer Role with iam:CreatePolicyVersion Leads to Admin Access</h3>
+<p><strong>Context</strong>: During an authorized assessment, a tester discovers that a developer role has the <code>iam:CreatePolicyVersion</code> permission, which allows creating a new version of any customer-managed policy with arbitrary permissions.</p>
+<p><strong>Approach</strong>:</p>
+<ol>
+<li>Enumerate policies attached to the developer role using <code>iam__enum_permissions</code> in Pacu</li>
+<li>Identify that the role can call <code>iam:CreatePolicyVersion</code> on its own attached policy</li>
+<li>Create a new policy version with <code>&quot;Action&quot;: &quot;*&quot;, &quot;Resource&quot;: &quot;*&quot;, &quot;Effect&quot;: &quot;Allow&quot;</code></li>
+<li>Set the new version as the default policy version</li>
+<li>Verify admin access by calling <code>iam:ListUsers</code>, <code>s3:ListBuckets</code>, etc.</li>
+<li>Document the escalation chain and recommend removing <code>iam:CreatePolicyVersion</code> and implementing permission boundaries</li>
+</ol>
+<p><strong>Pitfalls</strong>: AWS limits managed policies to 5 versions. If all 5 exist, you must delete a version before creating a new one. Always record the original default version to restore it during cleanup. Permission boundaries prevent this escalation if properly configured, so verify boundary policies before declaring a finding.</p>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>AWS Privilege Escalation Assessment Report
+=============================================
+Account: 123456789012 (Production)
+Assessment Date: 2026-02-23
+Starting Principal: arn:aws:iam::123456789012:user/test-user
+Starting Permissions: S3 read-only, Lambda invoke, EC2 describe
+Authorization: Signed by CISO, engagement #PT-2026-014
+
+ESCALATION PATHS DISCOVERED: 4
+
+[PRIVESC-001] iam:CreatePolicyVersion -&gt; Admin
+  Severity: CRITICAL
+  Starting Permission: iam:CreatePolicyVersion on policy/dev-policy
+  Escalation: Created policy version 6 with Action:* Resource:*
+  Time to Exploit: &lt; 2 minutes
+  Remediation: Remove iam:CreatePolicyVersion, apply permission boundary
+
+[PRIVESC-002] iam:PassRole + lambda:CreateFunction -&gt; LambdaAdminRole
+  Severity: CRITICAL
+  Starting Permission: iam:PassRole, lambda:CreateFunction
+  Escalation: Created Lambda function with AdminRole, invoked to get admin credentials
+  Time to Exploit: &lt; 5 minutes
+  Remediation: Restrict iam:PassRole to specific role ARNs with condition key
+
+[PRIVESC-003] sts:AssumeRole -&gt; Cross-Account Admin
+  Severity: HIGH
+  Starting Permission: sts:AssumeRole on arn:aws:iam::987654321098:role/SharedRole
+  Escalation: Role trust policy allows any principal in source account
+  Remediation: Add sts:ExternalId condition and restrict Principal to specific roles
+
+TOTAL ESCALATION PATHS: 4 (2 Critical, 1 High, 1 Medium)
+PERMISSION BOUNDARIES IN PLACE: 0 / 47 IAM principals
+SCP GUARDRAILS BLOCKING ESCALATION: 0 / 3 tested vectors</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/cloud-security">Cloud security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>performing-aws-privilege-escalation-assessment</code></li>
+<li>MITRE ATT&amp;CK: T1078.004, T1530, T1537, T1580, T1068</li>
+<li>NIST CSF: PR.IR-01, ID.AM-08, GV.SC-06, DE.CM-01</li>
+<li>Tools: <a href="/wiki/security-tools#t-pacu">Pacu</a>, <a href="/wiki/security-tools#t-principal-mapper">Principal Mapper</a>, <a href="/wiki/security-tools#t-cloudfox">CloudFox</a>, <a href="/wiki/security-tools#t-iam-policy-simulator">IAM Policy Simulator</a>, <a href="/wiki/security-tools#t-aws-access-analyzer">AWS Access Analyzer</a></li>
+<li><a href="/skills/performing-aws-privilege-escalation-assessment/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/exploiting-aws-with-pacu">Exploiting AWS with Pacu</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/performing-cloud-penetration-testing-with-pacu">Performing Cloud Penetration Testing with Pacu</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/enumerating-cloud-with-cloudfox">Enumerating Cloud with CloudFox</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/conducting-cloud-penetration-testing">Conducting Cloud Penetration Testing</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/conducting-full-scope-red-team-engagement">Conducting Full-Scope Red Team Engagement</a> <span class="badge">Authorized testing</span></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

@@ -1,0 +1,524 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Performing PLC Firmware Security Analysis | risks.dev</title>
+<meta name="description" content="This skill covers analyzing Programmable Logic Controller (PLC) firmware for security vulnerabilities including hardcoded credentials, insecure update...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/performing-plc-firmware-security-analysis">
+<meta property="og:title" content="Performing PLC Firmware Security Analysis | risks.dev">
+<meta property="og:description" content="This skill covers analyzing Programmable Logic Controller (PLC) firmware for security vulnerabilities including hardcoded credentials, insecure update...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/performing-plc-firmware-security-analysis">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/ot-ics-security">OT and ICS security</a></nav>
+<h1>Performing PLC Firmware Security Analysis</h1>
+<p class="lead">This skill covers analyzing Programmable Logic Controller (PLC) firmware for security vulnerabilities including hardcoded credentials, insecure update mechanisms, backdoor functions, memory corruption flaws, and undocumented debug interfaces. It addresses firmware extraction from common PLC platforms (Siemens S7, Allen-Bradley, Schneider Modicon), static analysis of firmware images, dynamic analysis in emulated environments, and comparison against known-good baselines to detect tampering.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When assessing PLC security as part of an IEC 62443 component security evaluation (IEC 62443-4-2)</li>
+<li>When validating firmware integrity after a suspected compromise or supply chain attack</li>
+<li>When evaluating the security of a new PLC platform before deployment in critical infrastructure</li>
+<li>When performing vulnerability research on industrial control system devices in an authorized lab</li>
+<li>When responding to an incident where PLC logic or firmware tampering is suspected</li>
+</ul>
+<p><strong>Do not use</strong> on live production PLCs without explicit authorization and safety controls in place. Firmware extraction and analysis should be performed on lab devices or offline backups. Never upload PLC firmware to public analysis services. See performing-ics-penetration-testing for authorized live testing procedures.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Isolated lab environment with the target PLC hardware or an emulated environment</li>
+<li>PLC programming software for the target platform (Siemens TIA Portal, Rockwell Studio 5000, Schneider EcoStruxure)</li>
+<li>Firmware extraction tools (binwalk, firmware-mod-kit, JTAG/SWD debugger)</li>
+<li>Static analysis tools (Ghidra, IDA Pro, Binary Ninja with ARM/MIPS/PowerPC support)</li>
+<li>Understanding of PLC architecture (real-time OS, ladder logic execution, I/O scanning)</li>
+<li>Reference copy of known-good firmware for integrity comparison</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-acquire-plc-firmware-for-analysis">Step 1: Acquire PLC Firmware for Analysis</h3>
+<p>Extract or obtain PLC firmware through authorized methods. This can be done by downloading from the vendor, extracting from a lab device, or obtaining from a project backup.</p>
+<pre tabindex="0"><code>#!/usr/bin/env python3
+&quot;&quot;&quot;PLC Firmware Acquisition and Integrity Verification.
+
+Supports firmware extraction from project files, network downloads,
+and binary image comparison against known-good baselines.
+&quot;&quot;&quot;
+
+import hashlib
+import json
+import os
+import struct
+import sys
+import zipfile
+from datetime import datetime
+from pathlib import Path
+
+
+class PLCFirmwareAcquisition:
+    &quot;&quot;&quot;Handles PLC firmware acquisition from various sources.&quot;&quot;&quot;
+
+    def __init__(self, output_dir=&quot;firmware_analysis&quot;):
+        self.output_dir = Path(output_dir)
+        self.output_dir.mkdir(exist_ok=True)
+        self.manifest = {
+            &quot;acquisition_date&quot;: datetime.now().isoformat(),
+            &quot;firmware_samples&quot;: [],
+        }
+
+    def extract_from_siemens_project(self, project_path):
+        &quot;&quot;&quot;Extract firmware/program blocks from Siemens TIA Portal project.
+
+        TIA Portal projects (.ap16/.ap17) are ZIP archives containing
+        XML-encoded PLC program blocks and system configuration.
+        &quot;&quot;&quot;
+        print(f&quot;[*] Analyzing Siemens project: {project_path}&quot;)
+        results = {&quot;platform&quot;: &quot;Siemens&quot;, &quot;blocks&quot;: []}
+
+        if zipfile.is_zipfile(project_path):
+            with zipfile.ZipFile(project_path, &quot;r&quot;) as zf:
+                for info in zf.infolist():
+                    # Program blocks are stored as XML in specific paths
+                    if &quot;ProgramBlocks&quot; in info.filename or &quot;SystemBlocks&quot; in info.filename:
+                        block_data = zf.read(info.filename)
+                        block_hash = hashlib.sha256(block_data).hexdigest()
+
+                        block_path = self.output_dir / info.filename.replace(&quot;/&quot;, &quot;_&quot;)
+                        block_path.write_bytes(block_data)
+
+                        results[&quot;blocks&quot;].append({
+                            &quot;name&quot;: info.filename,
+                            &quot;size&quot;: info.file_size,
+                            &quot;sha256&quot;: block_hash,
+                            &quot;extracted_to&quot;: str(block_path),
+                        })
+                        print(f&quot;  [+] Extracted: {info.filename} ({info.file_size} bytes)&quot;)
+
+        self.manifest[&quot;firmware_samples&quot;].append(results)
+        return results
+
+    def extract_from_rockwell_project(self, acd_path):
+        &quot;&quot;&quot;Extract program data from Rockwell Studio 5000 ACD file.
+
+        ACD files contain controller program, tags, and configuration.
+        &quot;&quot;&quot;
+        print(f&quot;[*] Analyzing Rockwell project: {acd_path}&quot;)
+        results = {&quot;platform&quot;: &quot;Rockwell/Allen-Bradley&quot;, &quot;blocks&quot;: []}
+
+        with open(acd_path, &quot;rb&quot;) as f:
+            header = f.read(256)
+            # ACD files have a specific signature
+            if b&quot;RSLogix&quot; in header or b&quot;Studio 5000&quot; in header:
+                f.seek(0)
+                full_data = f.read()
+                file_hash = hashlib.sha256(full_data).hexdigest()
+
+                results[&quot;blocks&quot;].append({
+                    &quot;name&quot;: os.path.basename(acd_path),
+                    &quot;size&quot;: len(full_data),
+                    &quot;sha256&quot;: file_hash,
+                    &quot;header_signature&quot;: header[:16].hex(),
+                })
+                print(f&quot;  [+] Project hash: {file_hash}&quot;)
+
+        self.manifest[&quot;firmware_samples&quot;].append(results)
+        return results
+
+    def compute_firmware_hash(self, firmware_path):
+        &quot;&quot;&quot;Compute multiple hashes of a firmware image for integrity tracking.&quot;&quot;&quot;
+        data = Path(firmware_path).read_bytes()
+        return {
+            &quot;file&quot;: str(firmware_path),
+            &quot;size&quot;: len(data),
+            &quot;md5&quot;: hashlib.md5(data).hexdigest(),
+            &quot;sha256&quot;: hashlib.sha256(data).hexdigest(),
+            &quot;sha512&quot;: hashlib.sha512(data).hexdigest(),
+        }
+
+    def compare_firmware_integrity(self, current_fw, baseline_fw):
+        &quot;&quot;&quot;Compare current firmware against known-good baseline.&quot;&quot;&quot;
+        current_hash = self.compute_firmware_hash(current_fw)
+        baseline_hash = self.compute_firmware_hash(baseline_fw)
+
+        match = current_hash[&quot;sha256&quot;] == baseline_hash[&quot;sha256&quot;]
+
+        result = {
+            &quot;comparison_date&quot;: datetime.now().isoformat(),
+            &quot;current_firmware&quot;: current_hash,
+            &quot;baseline_firmware&quot;: baseline_hash,
+            &quot;integrity_match&quot;: match,
+            &quot;verdict&quot;: &quot;PASS - Firmware matches baseline&quot; if match else &quot;FAIL - Firmware modified!&quot;,
+        }
+
+        if not match:
+            # Find the offset where files diverge
+            current_data = Path(current_fw).read_bytes()
+            baseline_data = Path(baseline_fw).read_bytes()
+            min_len = min(len(current_data), len(baseline_data))
+
+            first_diff = None
+            diff_count = 0
+            for i in range(min_len):
+                if current_data[i] != baseline_data[i]:
+                    if first_diff is None:
+                        first_diff = i
+                    diff_count += 1
+
+            result[&quot;first_difference_offset&quot;] = f&quot;0x{first_diff:08x}&quot; if first_diff else None
+            result[&quot;total_different_bytes&quot;] = diff_count
+            result[&quot;size_difference&quot;] = len(current_data) - len(baseline_data)
+
+        return result
+
+    def save_manifest(self):
+        &quot;&quot;&quot;Save acquisition manifest.&quot;&quot;&quot;
+        manifest_path = self.output_dir / &quot;acquisition_manifest.json&quot;
+        with open(manifest_path, &quot;w&quot;) as f:
+            json.dump(self.manifest, f, indent=2)
+        print(f&quot;\n[*] Manifest saved: {manifest_path}&quot;)
+
+
+if __name__ == &quot;__main__&quot;:
+    acq = PLCFirmwareAcquisition()
+
+    if len(sys.argv) &lt; 2:
+        print(&quot;Usage:&quot;)
+        print(&quot;  python process.py extract-siemens &lt;project.ap17&gt;&quot;)
+        print(&quot;  python process.py extract-rockwell &lt;project.acd&gt;&quot;)
+        print(&quot;  python process.py compare &lt;current.bin&gt; &lt;baseline.bin&gt;&quot;)
+        sys.exit(1)
+
+    cmd = sys.argv[1]
+    if cmd == &quot;extract-siemens&quot; and len(sys.argv) &gt; 2:
+        acq.extract_from_siemens_project(sys.argv[2])
+    elif cmd == &quot;extract-rockwell&quot; and len(sys.argv) &gt; 2:
+        acq.extract_from_rockwell_project(sys.argv[2])
+    elif cmd == &quot;compare&quot; and len(sys.argv) &gt; 3:
+        result = acq.compare_firmware_integrity(sys.argv[2], sys.argv[3])
+        print(json.dumps(result, indent=2))
+    else:
+        print(&quot;Invalid command&quot;)
+        sys.exit(1)
+
+    acq.save_manifest()</code></pre>
+<h3 id="s-step-2-perform-static-analysis-of-firmware-image">Step 2: Perform Static Analysis of Firmware Image</h3>
+<p>Use binwalk for firmware unpacking and Ghidra for disassembly to identify security issues in the firmware binary.</p>
+<pre tabindex="0"><code># Step 2a: Unpack firmware image with binwalk
+binwalk -e firmware.bin
+# Output: _firmware.bin.extracted/
+
+# Identify firmware components
+binwalk firmware.bin
+# Look for: file system images, compressed sections, bootloader, RTOS kernel
+
+# Extract strings for credential and configuration analysis
+strings -n 8 firmware.bin &gt; firmware_strings.txt
+
+# Search for hardcoded credentials
+grep -iE &quot;(password|passwd|pwd|secret|key|credential|login|admin|root)&quot; firmware_strings.txt
+
+# Search for network configuration
+grep -iE &quot;(http|ftp|telnet|ssh|snmp|modbus|192\.168|10\.|172\.)&quot; firmware_strings.txt
+
+# Search for debug/backdoor indicators
+grep -iE &quot;(debug|backdoor|test_mode|factory|service_port|hidden)&quot; firmware_strings.txt
+
+# Search for cryptographic material
+grep -iE &quot;(BEGIN RSA|BEGIN CERTIFICATE|AES|DES|private.key)&quot; firmware_strings.txt
+
+# Step 2b: Entropy analysis to detect encrypted/compressed sections
+binwalk -E firmware.bin
+# High entropy sections may contain encrypted payloads or compressed data
+
+# Step 2c: Analyze with Ghidra (headless mode)
+analyzeHeadless /tmp/ghidra_project PLC_FW \
+  -import firmware.bin \
+  -processor ARM:LE:32:Cortex \
+  -postScript FindCryptoConstants.java \
+  -postScript FindHardcodedStrings.java \
+  -log /tmp/ghidra_analysis.log</code></pre>
+<h3 id="s-step-3-analyze-plc-communication-stack-security">Step 3: Analyze PLC Communication Stack Security</h3>
+<p>Examine how the PLC handles industrial protocol requests, focusing on authentication bypass, buffer overflows in packet parsing, and command injection vulnerabilities.</p>
+<pre tabindex="0"><code>#!/usr/bin/env python3
+&quot;&quot;&quot;PLC Protocol Security Analyzer.
+
+Tests PLC protocol implementation for common vulnerabilities
+including authentication bypass, malformed packet handling,
+and function code access control.
+
+WARNING: Only run against lab/test PLCs, never production systems.
+&quot;&quot;&quot;
+
+import socket
+import struct
+import sys
+import time
+from dataclasses import dataclass
+
+
+@dataclass
+class ProtocolTestResult:
+    test_name: str
+    target: str
+    protocol: str
+    result: str  # PASS, FAIL, ERROR
+    severity: str
+    detail: str
+
+
+class ModbusSecurityTester:
+    &quot;&quot;&quot;Tests Modbus/TCP implementation security.&quot;&quot;&quot;
+
+    def __init__(self, target_ip, target_port=502):
+        self.target = target_ip
+        self.port = target_port
+        self.results = []
+
+    def _send_modbus(self, unit_id, func_code, data=b&quot;&quot;):
+        &quot;&quot;&quot;Send a Modbus/TCP request and return response.&quot;&quot;&quot;
+        # MBAP Header: transaction_id(2) + protocol_id(2) + length(2) + unit_id(1)
+        mbap = struct.pack(&quot;&gt;HHHB&quot;, 0x0001, 0x0000, len(data) + 2, unit_id)
+        pdu = struct.pack(&quot;B&quot;, func_code) + data
+
+        try:
+            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            sock.settimeout(5)
+            sock.connect((self.target, self.port))
+            sock.send(mbap + pdu)
+            response = sock.recv(1024)
+            sock.close()
+            return response
+        except Exception as e:
+            return None
+
+    def test_authentication_required(self):
+        &quot;&quot;&quot;Test if PLC requires authentication for read/write operations.&quot;&quot;&quot;
+        # Test unauthenticated read
+        read_data = struct.pack(&quot;&gt;HH&quot;, 0, 10)  # Read 10 registers from address 0
+        response = self._send_modbus(1, 3, read_data)
+
+        if response and len(response) &gt; 8 and response[7] != 0x83:
+            self.results.append(ProtocolTestResult(
+                test_name=&quot;Modbus Authentication - Read&quot;,
+                target=self.target,
+                protocol=&quot;Modbus/TCP&quot;,
+                result=&quot;FAIL&quot;,
+                severity=&quot;high&quot;,
+                detail=&quot;PLC accepts unauthenticated Modbus read commands. No authentication required.&quot;,
+            ))
+
+        # Test unauthenticated write
+        write_data = struct.pack(&quot;&gt;HH&quot;, 100, 0)  # Write 0 to register 100
+        response = self._send_modbus(1, 6, write_data)
+
+        if response and len(response) &gt; 8 and response[7] != 0x86:
+            self.results.append(ProtocolTestResult(
+                test_name=&quot;Modbus Authentication - Write&quot;,
+                target=self.target,
+                protocol=&quot;Modbus/TCP&quot;,
+                result=&quot;FAIL&quot;,
+                severity=&quot;critical&quot;,
+                detail=&quot;PLC accepts unauthenticated Modbus WRITE commands. Any host can modify registers.&quot;,
+            ))
+
+    def test_function_code_access_control(self):
+        &quot;&quot;&quot;Test if PLC restricts dangerous function codes.&quot;&quot;&quot;
+        dangerous_funcs = {
+            8: &quot;Diagnostics (can restart communications)&quot;,
+            17: &quot;Report Slave ID (information disclosure)&quot;,
+            43: &quot;Encapsulated Interface Transport (device identification)&quot;,
+        }
+
+        for fc, desc in dangerous_funcs.items():
+            response = self._send_modbus(1, fc, b&quot;\x00\x00&quot;)
+            if response and len(response) &gt; 8:
+                error_code = response[7]
+                if error_code != (fc | 0x80):  # Not an exception response
+                    self.results.append(ProtocolTestResult(
+                        test_name=f&quot;Function Code Access - FC{fc}&quot;,
+                        target=self.target,
+                        protocol=&quot;Modbus/TCP&quot;,
+                        result=&quot;FAIL&quot;,
+                        severity=&quot;medium&quot;,
+                        detail=f&quot;PLC responds to FC{fc} ({desc}) without access control&quot;,
+                    ))
+
+    def test_invalid_unit_id(self):
+        &quot;&quot;&quot;Test PLC response to broadcast and invalid unit IDs.&quot;&quot;&quot;
+        # Broadcast (unit ID 0) - should be carefully handled
+        read_data = struct.pack(&quot;&gt;HH&quot;, 0, 1)
+        response = self._send_modbus(0, 3, read_data)
+
+        if response and len(response) &gt; 8 and response[7] != 0x83:
+            self.results.append(ProtocolTestResult(
+                test_name=&quot;Broadcast Unit ID Handling&quot;,
+                target=self.target,
+                protocol=&quot;Modbus/TCP&quot;,
+                result=&quot;FAIL&quot;,
+                severity=&quot;high&quot;,
+                detail=&quot;PLC responds to broadcast unit ID 0. This enables broadcast write attacks.&quot;,
+            ))
+
+    def test_malformed_packet_handling(self):
+        &quot;&quot;&quot;Test PLC resilience against malformed Modbus packets.&quot;&quot;&quot;
+        # Oversized length field
+        malformed = struct.pack(&quot;&gt;HHH&quot;, 0x0001, 0x0000, 0xFFFF) + b&quot;\x01\x03\x00\x00\x00\x01&quot;
+        try:
+            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            sock.settimeout(5)
+            sock.connect((self.target, self.port))
+            sock.send(malformed)
+            time.sleep(1)
+
+            # Verify PLC is still responsive
+            read_data = struct.pack(&quot;&gt;HH&quot;, 0, 1)
+            response = self._send_modbus(1, 3, read_data)
+            sock.close()
+
+            if response is None:
+                self.results.append(ProtocolTestResult(
+                    test_name=&quot;Malformed Packet - Oversized Length&quot;,
+                    target=self.target,
+                    protocol=&quot;Modbus/TCP&quot;,
+                    result=&quot;FAIL&quot;,
+                    severity=&quot;critical&quot;,
+                    detail=&quot;PLC became unresponsive after receiving oversized length field. Possible DoS vulnerability.&quot;,
+                ))
+            else:
+                self.results.append(ProtocolTestResult(
+                    test_name=&quot;Malformed Packet - Oversized Length&quot;,
+                    target=self.target,
+                    protocol=&quot;Modbus/TCP&quot;,
+                    result=&quot;PASS&quot;,
+                    severity=&quot;info&quot;,
+                    detail=&quot;PLC correctly handles oversized length field without crashing&quot;,
+                ))
+        except Exception as e:
+            pass
+
+    def run_all_tests(self):
+        &quot;&quot;&quot;Run all Modbus security tests.&quot;&quot;&quot;
+        print(f&quot;\n{'='*60}&quot;)
+        print(f&quot;PLC MODBUS SECURITY ANALYSIS - {self.target}:{self.port}&quot;)
+        print(f&quot;{'='*60}&quot;)
+
+        self.test_authentication_required()
+        self.test_function_code_access_control()
+        self.test_invalid_unit_id()
+        self.test_malformed_packet_handling()
+
+        for r in self.results:
+            icon = &quot;[FAIL]&quot; if r.result == &quot;FAIL&quot; else &quot;[PASS]&quot;
+            print(f&quot;\n  {icon} {r.test_name}&quot;)
+            print(f&quot;    Severity: {r.severity}&quot;)
+            print(f&quot;    Detail: {r.detail}&quot;)
+
+        return self.results
+
+
+if __name__ == &quot;__main__&quot;:
+    if len(sys.argv) &lt; 2:
+        print(&quot;Usage: python plc_protocol_tester.py &lt;target_plc_ip&gt; [port]&quot;)
+        print(&quot;WARNING: Only use against lab/test PLCs!&quot;)
+        sys.exit(1)
+
+    target = sys.argv[1]
+    port = int(sys.argv[2]) if len(sys.argv) &gt; 2 else 502
+
+    tester = ModbusSecurityTester(target, port)
+    tester.run_all_tests()</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>PLC Firmware</td>
+<td>The embedded software running on a Programmable Logic Controller, including the real-time operating system, protocol stacks, and I/O drivers</td>
+</tr>
+<tr>
+<td>Ladder Logic</td>
+<td>Graphical programming language for PLCs that represents relay logic circuits, stored as program blocks in PLC memory</td>
+</tr>
+<tr>
+<td>Function Block</td>
+<td>Reusable PLC programming element that encapsulates logic with defined inputs/outputs, can be analyzed for malicious modifications</td>
+</tr>
+<tr>
+<td>Firmware Integrity</td>
+<td>Verification that PLC firmware has not been modified from the vendor-supplied or approved version using cryptographic hash comparison</td>
+</tr>
+<tr>
+<td>IEC 62443-4-2</td>
+<td>Component security requirements in the IEC 62443 standard, defining security capabilities required for IACS components including PLCs</td>
+</tr>
+<tr>
+<td>JTAG/SWD</td>
+<td>Hardware debug interfaces (Joint Test Action Group / Serial Wire Debug) used for firmware extraction and low-level analysis</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>Binwalk</strong>: Firmware analysis tool for scanning, extracting, and analyzing embedded firmware images</li>
+<li><strong>Ghidra</strong>: NSA-developed reverse engineering framework supporting ARM, MIPS, PowerPC architectures common in PLCs</li>
+<li><strong>EMUX/FIRMADYNE</strong>: Firmware emulation frameworks for dynamic analysis of embedded device firmware</li>
+<li><strong>PLCinject</strong>: Research tool for analyzing PLC logic injection vulnerabilities (use only in authorized lab settings)</li>
+<li><strong>OpenPLC</strong>: Open-source PLC platform useful as a test target for security research</li>
+</ul>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>PLC Firmware Security Analysis Report
+=======================================
+Device: [PLC Model and Firmware Version]
+Analysis Date: YYYY-MM-DD
+Methodology: Static + Dynamic Analysis
+
+FIRMWARE INTEGRITY:
+  SHA-256: [hash]
+  Baseline Match: [Yes/No]
+  Vendor Signature Valid: [Yes/No/Not Signed]
+
+VULNERABILITIES FOUND:
+  [PLC-001] [Severity] [Title]
+    CWE: [CWE-ID]
+    Detail: [Technical description]
+    Impact: [Operational impact]
+    Remediation: [Fix or mitigation]</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/ot-ics-security">OT and ICS security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>performing-plc-firmware-security-analysis</code></li>
+<li>MITRE ATT&amp;CK: T1078, T1190, T1059, T1003, T1110</li>
+<li>NIST CSF: PR.IR-01, DE.CM-01, ID.AM-05, GV.OC-02</li>
+<li>Tools: <a href="/wiki/security-tools#t-binwalk">binwalk</a>, <a href="/wiki/security-tools#t-ghidra">Ghidra</a>, <a href="/wiki/security-tools#t-emux-firmadyne">EMUX/FIRMADYNE</a>, <a href="/wiki/security-tools#t-plcinject">PLCinject</a>, <a href="/wiki/security-tools#t-openplc">OpenPLC</a></li>
+<li><a href="/skills/performing-plc-firmware-security-analysis/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/performing-s7comm-protocol-security-analysis">Performing S7comm Protocol Security Analysis</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/performing-iot-security-assessment">Performing IoT Security Assessment</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/detecting-anomalies-in-industrial-control-systems">Detecting Anomalies in Industrial Control Systems</a></li><li><a href="/wiki/guides/detecting-attacks-on-scada-systems">Detecting Attacks on SCADA Systems</a></li><li><a href="/wiki/guides/detecting-modbus-protocol-anomalies">Detecting Modbus Protocol Anomalies</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

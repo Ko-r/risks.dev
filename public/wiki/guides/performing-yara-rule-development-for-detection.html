@@ -1,0 +1,344 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Performing YARA Rule Development for Detection | risks.dev</title>
+<meta name="description" content="Develops precise YARA and YARA-X rules for malware detection by identifying unique strings, byte sequences, PE header traits, and behavioral indicators...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/performing-yara-rule-development-for-detection">
+<meta property="og:title" content="Performing YARA Rule Development for Detection | risks.dev">
+<meta property="og:description" content="Develops precise YARA and YARA-X rules for malware detection by identifying unique strings, byte sequences, PE header traits, and behavioral indicators...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/performing-yara-rule-development-for-detection">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/malware-analysis">Malware analysis</a></nav>
+<h1>Performing YARA Rule Development for Detection</h1>
+<p class="lead">Develops precise YARA and YARA-X rules for malware detection by identifying unique strings, byte sequences, PE header traits, and behavioral indicators in unpacked malware artifacts while minimizing false positives. Use when building detection signatures for threat hunting, classifying malware families, or authoring rules from IOCs such as C2 URLs, mutex names, and encryption constants.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-validation-criteria">Validation Criteria</a></li><li><a href="#s-references">References</a></li></ul></details>
+<h2 id="s-overview">Overview</h2>
+<p>YARA is the pattern matching swiss knife for malware researchers, enabling identification and classification of malware based on textual or binary patterns. Effective YARA rules combine unique string patterns, byte sequences, PE header characteristics, import table analysis, and conditional logic to detect malware families while avoiding false positives. Modern YARA-X (rewritten in Rust, stable since June 2025) brings improved performance and new modules. Rules should target unpacked malware artifacts like hardcoded stack strings, C2 URLs, mutex names, encryption constants, and unique code sequences rather than packer signatures.</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When conducting security assessments that involve performing yara rule development for detection</li>
+<li>When following incident response procedures for related security events</li>
+<li>When performing scheduled security testing or auditing activities</li>
+<li>When validating security controls through hands-on testing</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Python 3.9+ with <code>yara-python</code> library</li>
+<li>YARA 4.5+ or YARA-X 0.10+</li>
+<li>PE analysis tools (<code>pefile</code>, <code>pestudio</code>)</li>
+<li>Hex editor for identifying unique byte patterns</li>
+<li>Access to malware samples (VirusTotal, MalwareBazaar)</li>
+<li>Understanding of PE file format, strings, and import tables</li>
+</ul>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<h3 id="s-rule-structure">Rule Structure</h3>
+<p>Every YARA rule consists of three sections: <code>meta</code> (optional descriptive metadata), <code>strings</code> (pattern definitions), and <code>condition</code> (matching logic). String types include text strings (ASCII/wide/nocase), hex patterns with wildcards and jumps, and regular expressions. Conditions combine string matches with file properties using boolean operators.</p>
+<h3 id="s-string-selection-strategy">String Selection Strategy</h3>
+<p>Effective rules target patterns that are unique to the malware family and survive recompilation. Hardcoded stack strings are excellent choices because compilers embed them consistently. C2 domain patterns, custom encryption routines, unique error messages, and specific API call sequences provide stable detection anchors. Avoid compiler-generated boilerplate and common library strings.</p>
+<h3 id="s-performance-optimization">Performance Optimization</h3>
+<p>YARA evaluates conditions short-circuit style. Place the most discriminating and cheapest-to-evaluate conditions first. Use <code>filesize</code> limits to skip irrelevant files quickly. Minimize regex usage in favor of hex patterns. Use <code>private</code> rules as building blocks for complex detection logic without generating standalone matches.</p>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-analyze-sample-for-unique-patterns">Step 1: Analyze Sample for Unique Patterns</h3>
+<pre tabindex="0"><code>#!/usr/bin/env python3
+&quot;&quot;&quot;Extract candidate strings and byte patterns for YARA rule creation.&quot;&quot;&quot;
+import pefile
+import re
+import sys
+from collections import Counter
+
+
+def extract_strings(filepath, min_length=6):
+    &quot;&quot;&quot;Extract ASCII and wide strings from binary.&quot;&quot;&quot;
+    with open(filepath, 'rb') as f:
+        data = f.read()
+
+    # ASCII strings
+    ascii_strings = re.findall(
+        rb'[\x20-\x7e]{' + str(min_length).encode() + rb',}', data
+    )
+
+    # Wide (UTF-16LE) strings
+    wide_strings = re.findall(
+        rb'(?:[\x20-\x7e]\x00){' + str(min_length).encode() + rb',}', data
+    )
+
+    return {
+        'ascii': [s.decode('ascii') for s in ascii_strings],
+        'wide': [s.decode('utf-16-le') for s in wide_strings],
+    }
+
+
+def analyze_pe_imports(filepath):
+    &quot;&quot;&quot;Extract import table for API-based detection.&quot;&quot;&quot;
+    try:
+        pe = pefile.PE(filepath)
+    except pefile.PEFormatError:
+        return []
+
+    imports = []
+    if hasattr(pe, 'DIRECTORY_ENTRY_IMPORT'):
+        for entry in pe.DIRECTORY_ENTRY_IMPORT:
+            dll_name = entry.dll.decode('utf-8', errors='replace')
+            for imp in entry.imports:
+                if imp.name:
+                    func_name = imp.name.decode('utf-8', errors='replace')
+                    imports.append(f&quot;{dll_name}!{func_name}&quot;)
+    return imports
+
+
+def find_unique_byte_patterns(filepath, pattern_length=16):
+    &quot;&quot;&quot;Find unique byte sequences suitable for YARA hex patterns.&quot;&quot;&quot;
+    with open(filepath, 'rb') as f:
+        data = f.read()
+
+    try:
+        pe = pefile.PE(filepath)
+        # Focus on code section
+        for section in pe.sections:
+            if section.Characteristics &amp; 0x20000000:  # IMAGE_SCN_MEM_EXECUTE
+                code_start = section.PointerToRawData
+                code_end = code_start + section.SizeOfRawData
+                code_data = data[code_start:code_end]
+                break
+        else:
+            code_data = data
+    except Exception:
+        code_data = data
+
+    # Find byte patterns that appear exactly once
+    patterns = []
+    for i in range(0, len(code_data) - pattern_length, 4):
+        pattern = code_data[i:i+pattern_length]
+        if pattern.count(b'\x00') &lt; pattern_length // 3:  # Skip null-heavy
+            hex_pattern = ' '.join(f'{b:02X}' for b in pattern)
+            patterns.append(hex_pattern)
+
+    # Count frequency and return unique ones
+    freq = Counter(patterns)
+    unique = [p for p, count in freq.items() if count == 1]
+
+    return unique[:20]  # Top 20 candidates
+
+
+def suggest_rule_strings(filepath):
+    &quot;&quot;&quot;Suggest strings and patterns for YARA rule.&quot;&quot;&quot;
+    print(f&quot;[+] Analyzing: {filepath}&quot;)
+
+    # Extract strings
+    strings = extract_strings(filepath)
+
+    # Filter for suspicious/unique strings
+    suspicious_keywords = [
+        'http', 'https', 'cmd', 'powershell', 'mutex', 'pipe',
+        'password', 'credential', 'inject', 'hook', 'debug',
+        'sandbox', 'virtual', 'vmware', 'vbox',
+    ]
+
+    print(&quot;\n[+] Suspicious ASCII strings:&quot;)
+    for s in strings['ascii']:
+        if any(kw in s.lower() for kw in suspicious_keywords):
+            print(f&quot;  $ = \&quot;{s}\&quot; ascii&quot;)
+
+    print(&quot;\n[+] Suspicious wide strings:&quot;)
+    for s in strings['wide']:
+        if any(kw in s.lower() for kw in suspicious_keywords):
+            print(f&quot;  $ = \&quot;{s}\&quot; wide&quot;)
+
+    # Import analysis
+    imports = analyze_pe_imports(filepath)
+    suspicious_apis = [
+        'VirtualAlloc', 'VirtualProtect', 'WriteProcessMemory',
+        'CreateRemoteThread', 'NtUnmapViewOfSection', 'RtlMoveMemory',
+        'OpenProcess', 'CreateToolhelp32Snapshot',
+        'InternetOpenA', 'HttpSendRequestA',
+        'CryptEncrypt', 'CryptDecrypt',
+    ]
+
+    print(&quot;\n[+] Suspicious imports:&quot;)
+    for imp in imports:
+        func = imp.split('!')[-1]
+        if func in suspicious_apis:
+            print(f&quot;  {imp}&quot;)
+
+    # Byte patterns
+    print(&quot;\n[+] Candidate hex patterns:&quot;)
+    patterns = find_unique_byte_patterns(filepath)
+    for p in patterns[:5]:
+        print(f&quot;  $hex = {{ {p} }}&quot;)
+
+
+if __name__ == &quot;__main__&quot;:
+    if len(sys.argv) &lt; 2:
+        print(f&quot;Usage: {sys.argv[0]} &lt;sample_path&gt;&quot;)
+        sys.exit(1)
+    suggest_rule_strings(sys.argv[1])</code></pre>
+<h3 id="s-step-2-write-and-test-yara-rules">Step 2: Write and Test YARA Rules</h3>
+<pre tabindex="0"><code>import yara
+import os
+
+def create_yara_rule(rule_name, meta, strings, condition):
+    &quot;&quot;&quot;Generate a YARA rule from components.&quot;&quot;&quot;
+    meta_str = &quot;\n&quot;.join(f'        {k} = &quot;{v}&quot;' for k, v in meta.items())
+    strings_str = &quot;\n&quot;.join(f&quot;        {s}&quot; for s in strings)
+
+    rule = f&quot;&quot;&quot;rule {rule_name} {{
+    meta:
+{meta_str}
+
+    strings:
+{strings_str}
+
+    condition:
+        {condition}
+}}&quot;&quot;&quot;
+    return rule
+
+
+def test_yara_rule(rule_text, test_dir):
+    &quot;&quot;&quot;Compile and test YARA rule against sample directory.&quot;&quot;&quot;
+    try:
+        rules = yara.compile(source=rule_text)
+    except yara.SyntaxError as e:
+        print(f&quot;[-] YARA syntax error: {e}&quot;)
+        return None
+
+    results = {&quot;matches&quot;: [], &quot;no_match&quot;: []}
+
+    for filename in os.listdir(test_dir):
+        filepath = os.path.join(test_dir, filename)
+        if not os.path.isfile(filepath):
+            continue
+
+        matches = rules.match(filepath)
+        if matches:
+            results[&quot;matches&quot;].append({
+                &quot;file&quot;: filename,
+                &quot;rules&quot;: [m.rule for m in matches],
+            })
+        else:
+            results[&quot;no_match&quot;].append(filename)
+
+    print(f&quot;[+] Matches: {len(results['matches'])}&quot;)
+    print(f&quot;[-] No match: {len(results['no_match'])}&quot;)
+    return results
+
+
+# Example: Create a rule for a hypothetical malware family
+example_rule = create_yara_rule(
+    rule_name=&quot;MalwareFamily_Variant_A&quot;,
+    meta={
+        &quot;description&quot;: &quot;Detects MalwareFamily Variant A&quot;,
+        &quot;author&quot;: &quot;Malware Analysis Team&quot;,
+        &quot;date&quot;: &quot;2025-01-01&quot;,
+        &quot;hash&quot;: &quot;abc123...&quot;,
+        &quot;tlp&quot;: &quot;WHITE&quot;,
+    },
+    strings=[
+        '$mutex = &quot;Global\\\\UniqueM4lwareMutex&quot; ascii wide',
+        '$c2_pattern = /https?:\\/\\/[a-z]{5,10}\\.(xyz|top|buzz)\\/gate\\.php/',
+        '$api1 = &quot;VirtualAllocEx&quot; ascii',
+        '$api2 = &quot;WriteProcessMemory&quot; ascii',
+        '$api3 = &quot;CreateRemoteThread&quot; ascii',
+        '$hex_decrypt = { 8B 45 ?? 33 C1 89 45 ?? 83 C1 04 }',
+        '$pdb = &quot;C:\\\\Users\\\\&quot; ascii',
+    ],
+    condition=(
+        'uint16(0) == 0x5A4D and filesize &lt; 2MB and '
+        '($mutex or $c2_pattern) and '
+        '2 of ($api*) and '
+        '$hex_decrypt'
+    ),
+)
+
+print(example_rule)</code></pre>
+<h3 id="s-step-3-performance-testing-and-optimization">Step 3: Performance Testing and Optimization</h3>
+<pre tabindex="0"><code>import time
+
+def benchmark_rule(rule_text, scan_directory, iterations=3):
+    &quot;&quot;&quot;Benchmark YARA rule scan performance.&quot;&quot;&quot;
+    rules = yara.compile(source=rule_text)
+
+    files = []
+    for root, _, filenames in os.walk(scan_directory):
+        for f in filenames:
+            files.append(os.path.join(root, f))
+
+    print(f&quot;[+] Benchmarking against {len(files)} files &quot;
+          f&quot;({iterations} iterations)&quot;)
+
+    times = []
+    for i in range(iterations):
+        start = time.perf_counter()
+        matches = 0
+        for filepath in files:
+            try:
+                result = rules.match(filepath)
+                if result:
+                    matches += 1
+            except Exception:
+                pass
+        elapsed = time.perf_counter() - start
+        times.append(elapsed)
+        print(f&quot;  Iteration {i+1}: {elapsed:.3f}s ({matches} matches)&quot;)
+
+    avg_time = sum(times) / len(times)
+    files_per_sec = len(files) / avg_time
+    print(f&quot;\n[+] Average: {avg_time:.3f}s ({files_per_sec:.0f} files/sec)&quot;)
+    return avg_time</code></pre>
+<h2 id="s-validation-criteria">Validation Criteria</h2>
+<ul>
+<li>YARA rules compile without syntax errors</li>
+<li>Rules detect target malware family samples with zero false negatives</li>
+<li>False positive rate below 0.1% when scanned against clean file corpus</li>
+<li>Rule performance allows scanning 1000+ files per second</li>
+<li>Rules survive minor malware modifications (recompilation, string changes)</li>
+<li>Metadata includes hash, author, date, description, and TLP marking</li>
+</ul>
+<h2 id="s-references">References</h2>
+<ul>
+<li><a href="https://virustotal.github.io/yara/" rel="nofollow noopener">YARA Official Documentation</a></li>
+<li><a href="https://github.com/VirusTotal/yara-x" rel="nofollow noopener">YARA-X Rewrite in Rust</a></li>
+<li><a href="https://github.com/Yara-Rules/rules" rel="nofollow noopener">Yara-Rules Community Repository</a></li>
+<li><a href="https://www.reversinglabs.com/blog/writing-detailed-yara-rules-for-malware-detection" rel="nofollow noopener">ReversingLabs - Writing Detailed YARA Rules</a></li>
+<li><a href="https://cyberthreatintelligencenetwork.com/index.php/2024/09/11/yara-rule-crafting-a-deep-dive-into-signature-based-threat-hunting-strategies/" rel="nofollow noopener">YARA Rule Crafting Deep Dive</a></li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/malware-analysis">Malware analysis</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>performing-yara-rule-development-for-detection</code></li>
+<li>MITRE ATT&amp;CK: T1027, T1055, T1140, T1497</li>
+<li>NIST CSF: DE.AE-02, RS.AN-03, ID.RA-01, DE.CM-01</li>
+<li><a href="/skills/performing-yara-rule-development-for-detection/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/performing-threat-hunting-with-yara-rules">Performing Threat Hunting with YARA Rules</a></li><li><a href="/wiki/guides/performing-malware-triage-with-yara">Performing Malware Triage with YARA</a></li><li><a href="/wiki/guides/performing-memory-forensics-with-volatility3">Performing Memory Forensics with Volatility 3</a></li><li><a href="/wiki/guides/hunting-bootkits-in-efi-system-partition">Hunting Bootkits in the EFI System Partition</a></li><li><a href="/wiki/guides/analyzing-malware-family-relationships-with-malpedia">Analyzing Malware Family Relationships with Malpedia</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

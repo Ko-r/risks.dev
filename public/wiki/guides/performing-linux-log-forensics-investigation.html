@@ -1,0 +1,351 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Performing Linux Log Forensics Investigation | risks.dev</title>
+<meta name="description" content="Perform forensic investigation of Linux system logs including syslog, auth.log, systemd journal (via journalctl), kern.log, auditd, and application...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/performing-linux-log-forensics-investigation">
+<meta property="og:title" content="Performing Linux Log Forensics Investigation | risks.dev">
+<meta property="og:description" content="Perform forensic investigation of Linux system logs including syslog, auth.log, systemd journal (via journalctl), kern.log, auditd, and application...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/performing-linux-log-forensics-investigation">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/digital-forensics">Digital forensics</a></nav>
+<h1>Performing Linux Log Forensics Investigation</h1>
+<p class="lead">Perform forensic investigation of Linux system logs including syslog, auth.log, systemd journal (via journalctl), kern.log, auditd, and application logs to reconstruct user sessions, identify unauthorized access and privilege escalation, trace lateral movement, and establish event timelines. Use when investigating a suspected compromise of a Linux system and needing to analyze SSH, sudo, cron, or kernel-level activity from plain-text or systemd journal logs.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-key-log-files-and-locations">Key Log Files and Locations</a></li><li><a href="#s-analysis-techniques">Analysis Techniques</a></li><li><a href="#s-python-forensic-log-parser">Python Forensic Log Parser</a></li><li><a href="#s-references">References</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 19, 2026: replaced a reference link that no longer works.</p>
+</blockquote>
+<h2 id="s-overview">Overview</h2>
+<p>Linux systems maintain extensive logs that serve as primary evidence sources in forensic investigations. Unlike Windows Event Logs, Linux logs are typically plain-text files stored in /var/log/ and binary journal files managed by systemd-journald. Key forensic logs include auth.log (authentication events, sudo usage, SSH sessions), syslog (system-wide messages), kern.log (kernel events), and application-specific logs. The Linux Audit framework (auditd) provides detailed security event logging comparable to Windows Security Event Logs. Forensic analysis of these logs enables investigators to reconstruct user sessions, identify unauthorized access, detect privilege escalation, trace lateral movement, and establish comprehensive event timelines.</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When conducting security assessments that involve performing linux log forensics investigation</li>
+<li>When following incident response procedures for related security events</li>
+<li>When performing scheduled security testing or auditing activities</li>
+<li>When validating security controls through hands-on testing</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Familiarity with digital forensics concepts and tools</li>
+<li>Access to a test or lab environment for safe execution</li>
+<li>Python 3.8+ with required dependencies installed</li>
+<li>Appropriate authorization for any testing activities</li>
+</ul>
+<h2 id="s-key-log-files-and-locations">Key Log Files and Locations</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Log File</th>
+<th>Path</th>
+<th>Contents</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>auth.log / secure</td>
+<td>/var/log/auth.log (Debian) or /var/log/secure (RHEL)</td>
+<td>Authentication, sudo, SSH, PAM</td>
+</tr>
+<tr>
+<td>syslog / messages</td>
+<td>/var/log/syslog (Debian) or /var/log/messages (RHEL)</td>
+<td>General system messages</td>
+</tr>
+<tr>
+<td>kern.log</td>
+<td>/var/log/kern.log</td>
+<td>Kernel messages, USB events, driver loads</td>
+</tr>
+<tr>
+<td>lastlog</td>
+<td>/var/log/lastlog</td>
+<td>Last login per user (binary)</td>
+</tr>
+<tr>
+<td>wtmp</td>
+<td>/var/log/wtmp</td>
+<td>Login/logout records (binary, read with <code>last</code>)</td>
+</tr>
+<tr>
+<td>btmp</td>
+<td>/var/log/btmp</td>
+<td>Failed login attempts (binary, read with <code>lastb</code>)</td>
+</tr>
+<tr>
+<td>faillog</td>
+<td>/var/log/faillog</td>
+<td>Failed login counter (binary)</td>
+</tr>
+<tr>
+<td>cron.log</td>
+<td>/var/log/cron or /var/log/syslog</td>
+<td>Scheduled task execution</td>
+</tr>
+<tr>
+<td>audit.log</td>
+<td>/var/log/audit/audit.log</td>
+<td>Linux Audit Framework events</td>
+</tr>
+<tr>
+<td>journal</td>
+<td>/var/log/journal/ or /run/log/journal/</td>
+<td>systemd binary journal</td>
+</tr>
+<tr>
+<td>dpkg.log</td>
+<td>/var/log/dpkg.log</td>
+<td>Package installation/removal (Debian)</td>
+</tr>
+<tr>
+<td>yum.log</td>
+<td>/var/log/yum.log</td>
+<td>Package installation/removal (RHEL)</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-analysis-techniques">Analysis Techniques</h2>
+<h3 id="s-authentication-log-analysis">Authentication Log Analysis</h3>
+<pre tabindex="0"><code># Find all successful SSH logins
+grep &quot;Accepted&quot; /var/log/auth.log
+
+# Find failed SSH login attempts
+grep &quot;Failed password&quot; /var/log/auth.log
+
+# Extract unique source IPs from failed logins
+grep &quot;Failed password&quot; /var/log/auth.log | grep -oP '\d+\.\d+\.\d+\.\d+' | sort -u
+
+# Find sudo command execution
+grep &quot;sudo:&quot; /var/log/auth.log | grep &quot;COMMAND&quot;
+
+# Detect brute force patterns (&gt;10 failures from same IP)
+grep &quot;Failed password&quot; /var/log/auth.log | awk '{print $(NF-3)}' | sort | uniq -c | sort -rn | head -20
+
+# Find account creation events
+grep &quot;useradd\|adduser&quot; /var/log/auth.log
+
+# Detect SSH key authentication
+grep &quot;Accepted publickey&quot; /var/log/auth.log</code></pre>
+<h3 id="s-systemd-journal-analysis">Systemd Journal Analysis</h3>
+<pre tabindex="0"><code># Export journal in JSON format for forensic processing
+journalctl --output=json --no-pager &gt; journal_export.json
+
+# Filter by time range
+journalctl --since &quot;2025-02-01&quot; --until &quot;2025-02-15&quot; --output=json &gt; timerange.json
+
+# Filter by unit/service
+journalctl -u sshd --output=json &gt; sshd_journal.json
+
+# Show kernel messages (USB events, module loads)
+journalctl -k --output=json &gt; kernel_journal.json
+
+# Filter by priority (0=emerg to 7=debug)
+journalctl -p err --output=json &gt; errors.json
+
+# Boot-specific logs
+journalctl -b 0 --output=json &gt; current_boot.json
+journalctl --list-boots  # List all recorded boot sessions</code></pre>
+<h3 id="s-linux-audit-framework-analysis">Linux Audit Framework Analysis</h3>
+<pre tabindex="0"><code># Search audit log for specific event types
+ausearch -m USER_AUTH --start today
+
+# Search for file access events
+ausearch -f /etc/shadow
+
+# Search for process execution
+ausearch -m EXECVE --start &quot;02/01/2025&quot; --end &quot;02/28/2025&quot;
+
+# Generate report of login events
+aureport --login --start &quot;02/01/2025&quot;
+
+# Generate summary of failed authentications
+aureport --auth --failed
+
+# Search for specific user activity
+ausearch -ua 1001  # By UID
+ausearch -ua username  # By username</code></pre>
+<h3 id="s-cron-job-investigation">Cron Job Investigation</h3>
+<pre tabindex="0"><code># Check system-wide crontab
+cat /etc/crontab
+
+# Check user crontabs
+ls -la /var/spool/cron/crontabs/
+
+# Review cron execution logs
+grep &quot;CRON&quot; /var/log/syslog
+
+# Check for at/batch jobs
+ls -la /var/spool/at/
+atq</code></pre>
+<h2 id="s-python-forensic-log-parser">Python Forensic Log Parser</h2>
+<pre tabindex="0"><code>import re
+import json
+import sys
+import os
+from datetime import datetime
+from collections import defaultdict
+
+
+class LinuxLogForensicAnalyzer:
+    &quot;&quot;&quot;Analyze Linux system logs for forensic investigation.&quot;&quot;&quot;
+
+    def __init__(self, log_dir: str, output_dir: str):
+        self.log_dir = log_dir
+        self.output_dir = output_dir
+        os.makedirs(output_dir, exist_ok=True)
+
+    def parse_auth_log(self, auth_log_path: str) -&gt; dict:
+        &quot;&quot;&quot;Parse auth.log for authentication events.&quot;&quot;&quot;
+        events = {
+            &quot;successful_logins&quot;: [],
+            &quot;failed_logins&quot;: [],
+            &quot;sudo_commands&quot;: [],
+            &quot;account_changes&quot;: [],
+            &quot;ssh_sessions&quot;: []
+        }
+
+        ssh_accepted = re.compile(
+            r'(\w+\s+\d+\s+[\d:]+)\s+(\S+)\s+sshd\[\d+\]:\s+Accepted\s+(\S+)\s+for\s+(\S+)\s+from\s+([\d.]+)'
+        )
+        ssh_failed = re.compile(
+            r'(\w+\s+\d+\s+[\d:]+)\s+(\S+)\s+sshd\[\d+\]:\s+Failed\s+password\s+for\s+(\S*)\s+from\s+([\d.]+)'
+        )
+        sudo_cmd = re.compile(
+            r'(\w+\s+\d+\s+[\d:]+)\s+(\S+)\s+sudo:\s+(\S+)\s+:.*COMMAND=(.*)'
+        )
+        useradd = re.compile(
+            r'(\w+\s+\d+\s+[\d:]+)\s+(\S+)\s+useradd\[\d+\]:\s+new user: name=(\S+)'
+        )
+
+        with open(auth_log_path, &quot;r&quot;, errors=&quot;replace&quot;) as f:
+            for line in f:
+                m = ssh_accepted.search(line)
+                if m:
+                    events[&quot;successful_logins&quot;].append({
+                        &quot;timestamp&quot;: m.group(1), &quot;host&quot;: m.group(2),
+                        &quot;method&quot;: m.group(3), &quot;user&quot;: m.group(4), &quot;source_ip&quot;: m.group(5)
+                    })
+                    continue
+
+                m = ssh_failed.search(line)
+                if m:
+                    events[&quot;failed_logins&quot;].append({
+                        &quot;timestamp&quot;: m.group(1), &quot;host&quot;: m.group(2),
+                        &quot;user&quot;: m.group(3), &quot;source_ip&quot;: m.group(4)
+                    })
+                    continue
+
+                m = sudo_cmd.search(line)
+                if m:
+                    events[&quot;sudo_commands&quot;].append({
+                        &quot;timestamp&quot;: m.group(1), &quot;host&quot;: m.group(2),
+                        &quot;user&quot;: m.group(3), &quot;command&quot;: m.group(4).strip()
+                    })
+                    continue
+
+                m = useradd.search(line)
+                if m:
+                    events[&quot;account_changes&quot;].append({
+                        &quot;timestamp&quot;: m.group(1), &quot;host&quot;: m.group(2),
+                        &quot;new_user&quot;: m.group(3)
+                    })
+
+        return events
+
+    def detect_brute_force(self, auth_events: dict, threshold: int = 10) -&gt; list:
+        &quot;&quot;&quot;Detect brute force attempts from auth log data.&quot;&quot;&quot;
+        ip_failures = defaultdict(int)
+        for event in auth_events.get(&quot;failed_logins&quot;, []):
+            ip_failures[event[&quot;source_ip&quot;]] += 1
+
+        brute_force = []
+        for ip, count in ip_failures.items():
+            if count &gt;= threshold:
+                brute_force.append({&quot;source_ip&quot;: ip, &quot;failed_attempts&quot;: count})
+
+        return sorted(brute_force, key=lambda x: x[&quot;failed_attempts&quot;], reverse=True)
+
+    def generate_report(self, auth_log_path: str) -&gt; str:
+        &quot;&quot;&quot;Generate comprehensive forensic analysis report.&quot;&quot;&quot;
+        auth_events = self.parse_auth_log(auth_log_path)
+        brute_force = self.detect_brute_force(auth_events)
+
+        report = {
+            &quot;analysis_timestamp&quot;: datetime.now().isoformat(),
+            &quot;log_source&quot;: auth_log_path,
+            &quot;summary&quot;: {
+                &quot;successful_logins&quot;: len(auth_events[&quot;successful_logins&quot;]),
+                &quot;failed_logins&quot;: len(auth_events[&quot;failed_logins&quot;]),
+                &quot;sudo_commands&quot;: len(auth_events[&quot;sudo_commands&quot;]),
+                &quot;account_changes&quot;: len(auth_events[&quot;account_changes&quot;]),
+                &quot;brute_force_sources&quot;: len(brute_force)
+            },
+            &quot;brute_force_detected&quot;: brute_force,
+            &quot;auth_events&quot;: auth_events
+        }
+
+        report_path = os.path.join(self.output_dir, &quot;linux_log_forensics.json&quot;)
+        with open(report_path, &quot;w&quot;) as f:
+            json.dump(report, f, indent=2)
+
+        print(f&quot;[*] Successful logins: {report['summary']['successful_logins']}&quot;)
+        print(f&quot;[*] Failed logins: {report['summary']['failed_logins']}&quot;)
+        print(f&quot;[*] Sudo commands: {report['summary']['sudo_commands']}&quot;)
+        print(f&quot;[*] Brute force sources: {report['summary']['brute_force_sources']}&quot;)
+        return report_path
+
+
+def main():
+    if len(sys.argv) &lt; 3:
+        print(&quot;Usage: python process.py &lt;auth_log_path&gt; &lt;output_dir&gt;&quot;)
+        sys.exit(1)
+    analyzer = LinuxLogForensicAnalyzer(os.path.dirname(sys.argv[1]), sys.argv[2])
+    analyzer.generate_report(sys.argv[1])
+
+
+if __name__ == &quot;__main__&quot;:
+    main()</code></pre>
+<h2 id="s-references">References</h2>
+<ul>
+<li>Linux Forensics In Depth: <a href="https://amr-git-dot.github.io/forensic%20investigation/Linux_Forensics/" rel="nofollow noopener">https://amr-git-dot.github.io/forensic%20investigation/Linux_Forensics/</a></li>
+<li>SANS Practical Linux Forensics: <a href="https://nostarch.com/practical-linux-forensics" rel="nofollow noopener">https://nostarch.com/practical-linux-forensics</a></li>
+<li>HackTricks Linux Forensics: <a href="https://book.hacktricks.xyz/generic-methodologies-and-resources/basic-forensic-methodology/linux-forensics" rel="nofollow noopener">https://book.hacktricks.xyz/generic-methodologies-and-resources/basic-forensic-methodology/linux-forensics</a></li>
+<li>Log Sources for Digital Forensics: <a href="https://letsdefend.io/blog/log-sources-for-digital-forensics-windows-and-linux" rel="nofollow noopener">https://letsdefend.io/blog/log-sources-for-digital-forensics-windows-and-linux</a></li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/digital-forensics">Digital forensics</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>performing-linux-log-forensics-investigation</code></li>
+<li>MITRE ATT&amp;CK: T1005, T1074, T1119, T1070, T1059</li>
+<li>NIST CSF: RS.AN-03, DE.AE-02, RS.MA-01</li>
+<li><a href="/skills/performing-linux-log-forensics-investigation/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/implementing-syslog-centralization-with-rsyslog">Implementing Syslog Centralization with Rsyslog</a></li><li><a href="/wiki/guides/analyzing-linux-system-artifacts">Analyzing Linux System Artifacts</a></li><li><a href="/wiki/guides/analyzing-memory-forensics-with-lime-and-volatility">Analyzing Memory Forensics with LiME and Volatility</a></li><li><a href="/wiki/guides/performing-cloud-forensics-investigation">Performing Cloud Forensics Investigation</a></li><li><a href="/wiki/guides/performing-log-analysis-for-forensic-investigation">Performing Log Analysis for Forensic Investigation</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

@@ -1,0 +1,278 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Building SOC Playbook for Ransomware | risks.dev</title>
+<meta name="description" content="Builds a structured SOC incident response playbook for ransomware attacks covering detection, containment, eradication, and recovery phases with...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/building-soc-playbook-for-ransomware">
+<meta property="og:title" content="Building SOC Playbook for Ransomware | risks.dev">
+<meta property="og:description" content="Builds a structured SOC incident response playbook for ransomware attacks covering detection, containment, eradication, and recovery phases with...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/building-soc-playbook-for-ransomware">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/soc-operations">SOC operations</a></nav>
+<h1>Building SOC Playbook for Ransomware</h1>
+<p class="lead">Builds a structured SOC incident response playbook for ransomware attacks covering detection, containment, eradication, and recovery phases with specific SIEM queries, isolation procedures, and decision trees. Use when SOC teams need formalized response procedures for ransomware incidents aligned to NIST SP 800-61 and MITRE ATT&amp;CK ransomware techniques.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 20, 2026: replaced a KRBTGT reset command that isn&#39;t part of Windows.</p>
+</blockquote>
+<h2 id="s-when-to-use">When to Use</h2>
+<p>Use this skill when:</p>
+<ul>
+<li>SOC teams need a standardized ransomware response playbook for Tier 1-3 analysts</li>
+<li>An organization lacks documented procedures for ransomware containment and recovery</li>
+<li>Tabletop exercises reveal gaps in ransomware response coordination</li>
+<li>Compliance requirements (NIST CSF, ISO 27001) mandate documented incident playbooks</li>
+</ul>
+<p><strong>Do not use</strong> during an active ransomware incident as the sole guide — have pre-built playbooks tested and rehearsed before incidents occur.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>SIEM platform (Splunk ES, Elastic Security, or Sentinel) with endpoint and network data</li>
+<li>EDR solution (CrowdStrike, SentinelOne, or Microsoft Defender for Endpoint) with network isolation capability</li>
+<li>Backup infrastructure with tested recovery procedures and offline/immutable backups</li>
+<li>Communication plan with legal, executive leadership, and external IR retainer contacts</li>
+<li>MITRE ATT&amp;CK knowledge for ransomware technique chains</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-define-detection-triggers">Step 1: Define Detection Triggers</h3>
+<p>Create SIEM detection rules for early ransomware indicators:</p>
+<p><strong>Mass File Encryption Detection (Splunk):</strong></p>
+<pre tabindex="0"><code>index=sysmon EventCode=11
+| bin _time span=1m
+| stats dc(TargetFilename) AS unique_files, values(TargetFilename) AS sample_files by Computer, Image, _time
+| where unique_files &gt; 100
+| eval suspicious_extensions = if(match(mvjoin(sample_files, &quot;,&quot;), &quot;\.(encrypted|locked|crypt|enc|ransom)&quot;), &quot;YES&quot;, &quot;NO&quot;)
+| where suspicious_extensions=&quot;YES&quot; OR unique_files &gt; 500
+| sort - unique_files</code></pre>
+<p><strong>Shadow Copy Deletion (T1490):</strong></p>
+<pre tabindex="0"><code>index=wineventlog sourcetype=&quot;WinEventLog:Security&quot; OR index=sysmon EventCode=1
+(CommandLine=&quot;*vssadmin*delete*shadows*&quot; OR CommandLine=&quot;*wmic*shadowcopy*delete*&quot;
+ OR CommandLine=&quot;*bcdedit*/set*recoveryenabled*no*&quot; OR CommandLine=&quot;*wbadmin*delete*catalog*&quot;)
+| table _time, Computer, User, ParentImage, Image, CommandLine</code></pre>
+<p><strong>Ransomware Note File Creation:</strong></p>
+<pre tabindex="0"><code>index=sysmon EventCode=11
+TargetFilename IN (&quot;*README*.txt&quot;, &quot;*DECRYPT*.txt&quot;, &quot;*RANSOM*.txt&quot;, &quot;*RECOVER*.html&quot;, &quot;*HOW_TO*.txt&quot;)
+| stats count by Computer, Image, TargetFilename
+| where count &gt; 5</code></pre>
+<p><strong>Elastic Security EQL variant:</strong></p>
+<pre tabindex="0"><code>sequence by host.name with maxspan=2m
+  [process where event.type == &quot;start&quot; and
+    process.args : (&quot;*vssadmin*&quot;, &quot;*delete*&quot;, &quot;*shadows*&quot;)]
+  [file where event.type == &quot;creation&quot; and
+    file.name : (&quot;*README*DECRYPT*&quot;, &quot;*RANSOM*&quot;, &quot;*HOW_TO_RECOVER*&quot;)]</code></pre>
+<h3 id="s-step-2-build-triage-decision-tree">Step 2: Build Triage Decision Tree</h3>
+<pre tabindex="0"><code>RANSOMWARE ALERT TRIAGE
+│
+├── Is encryption actively occurring?
+│   ├── YES → IMMEDIATE: Isolate host from network (Step 3)
+│   │         Do NOT power off (preserve memory for forensics)
+│   └── NO → Is this a pre-encryption indicator?
+│       ├── Shadow copy deletion → HIGH PRIORITY: Isolate and investigate
+│       ├── Known ransomware hash → HIGH PRIORITY: Block hash, scan enterprise
+│       └── Suspicious process behavior → MEDIUM: Investigate, prepare isolation
+│
+├── How many hosts affected?
+│   ├── Single host → Contained incident, follow host isolation procedure
+│   ├── Multiple hosts (2-10) → Escalate to Tier 2, begin enterprise-wide scan
+│   └── Enterprise-wide (&gt;10) → Activate full IR team, engage external retainer
+│
+└── Is data exfiltration confirmed?
+    ├── YES → Double extortion scenario, engage legal for breach notification
+    └── NO/UNKNOWN → Check for Cobalt Strike/C2 beacons, review outbound transfers</code></pre>
+<h3 id="s-step-3-containment-procedures">Step 3: Containment Procedures</h3>
+<p><strong>Network Isolation via EDR (CrowdStrike Falcon):</strong></p>
+<pre tabindex="0"><code># Isolate host using CrowdStrike Falcon API
+curl -X POST &quot;https://api.crowdstrike.com/devices/entities/devices-actions/v2?action_name=contain&quot; \
+  -H &quot;Authorization: Bearer $TOKEN&quot; \
+  -H &quot;Content-Type: application/json&quot; \
+  -d '{&quot;ids&quot;: [&quot;device_id_here&quot;]}'</code></pre>
+<p><strong>Network Isolation via Microsoft Defender for Endpoint:</strong></p>
+<pre tabindex="0"><code># Isolate machine via MDE API
+$headers = @{Authorization = &quot;Bearer $token&quot;}
+$body = @{Comment = &quot;Ransomware containment - IR-2024-0500&quot;; IsolationType = &quot;Full&quot;} | ConvertTo-Json
+Invoke-RestMethod -Uri &quot;https://api.securitycenter.microsoft.com/api/machines/$machineId/isolate&quot; `
+    -Method Post -Headers $headers -Body $body -ContentType &quot;application/json&quot;</code></pre>
+<p><strong>Firewall Emergency Rules:</strong></p>
+<pre tabindex="0"><code># Palo Alto — Block SMB lateral spread
+set rulebase security rules RansomwareContainment from Trust to Trust
+set rulebase security rules RansomwareContainment application ms-ds-smb
+set rulebase security rules RansomwareContainment action deny
+set rulebase security rules RansomwareContainment disabled no
+commit</code></pre>
+<p><strong>Active Directory Emergency Actions:</strong></p>
+<pre tabindex="0"><code># Disable compromised account
+Disable-ADAccount -Identity &quot;compromised_user&quot;
+
+# Reset Kerberos TGT (if domain admin compromised)
+# WARNING: This resets krbtgt and requires two resets 12+ hours apart
+# Run this on a writable domain controller. Windows replaces the password typed here with its own random one
+Set-ADAccountPassword -Identity krbtgt -Reset -NewPassword (ConvertTo-SecureString &quot;Aa1!$([guid]::NewGuid())&quot; -AsPlainText -Force)
+
+# Block lateral movement by disabling remote services
+Set-Service -Name &quot;RemoteRegistry&quot; -StartupType Disabled -Status Stopped</code></pre>
+<h3 id="s-step-4-evidence-collection-and-preservation">Step 4: Evidence Collection and Preservation</h3>
+<p>Collect forensic artifacts before remediation:</p>
+<pre tabindex="0"><code># Capture running processes and network connections
+Get-Process | Export-Csv &quot;C:\IR\processes_$(hostname).csv&quot;
+Get-NetTCPConnection | Export-Csv &quot;C:\IR\netstat_$(hostname).csv&quot;
+
+# Capture memory dump (if host still running)
+winpmem_mini_x64.exe C:\IR\memory_$(hostname).raw
+
+# Collect ransomware artifacts
+Copy-Item &quot;C:\Users\*\Desktop\*README*&quot; &quot;C:\IR\ransom_notes\&quot; -Recurse
+Copy-Item &quot;C:\Users\*\Desktop\*.encrypted&quot; &quot;C:\IR\encrypted_samples\&quot; -Force
+
+# Capture event logs
+wevtutil epl Security &quot;C:\IR\Security_$(hostname).evtx&quot;
+wevtutil epl System &quot;C:\IR\System_$(hostname).evtx&quot;
+wevtutil epl &quot;Microsoft-Windows-Sysmon/Operational&quot; &quot;C:\IR\Sysmon_$(hostname).evtx&quot;</code></pre>
+<h3 id="s-step-5-eradication-and-recovery">Step 5: Eradication and Recovery</h3>
+<p><strong>Identify ransomware variant:</strong></p>
+<ul>
+<li>Upload encrypted sample and ransom note to ID Ransomware (<a href="https://id-ransomware.malwarehunterteam.com/" rel="nofollow noopener">https://id-ransomware.malwarehunterteam.com/</a>)</li>
+<li>Check No More Ransom Project (<a href="https://www.nomoreransom.org/" rel="nofollow noopener">https://www.nomoreransom.org/</a>) for available decryptors</li>
+<li>Search for ransomware family IOCs in MalwareBazaar</li>
+</ul>
+<p><strong>Enterprise-wide IOC scan in Splunk:</strong></p>
+<pre tabindex="0"><code>index=sysmon (EventCode=1 OR EventCode=11 OR EventCode=3)
+(TargetFilename=&quot;*ransomware_binary_name*&quot; OR sha256=&quot;KNOWN_HASH&quot;
+ OR DestinationIp=&quot;C2_IP_ADDRESS&quot; OR CommandLine=&quot;*malicious_command*&quot;)
+| stats count by Computer, EventCode, Image, CommandLine
+| sort - count</code></pre>
+<p><strong>Recovery from backups:</strong></p>
+<ol>
+<li>Verify backup integrity (offline/immutable backups not affected)</li>
+<li>Rebuild affected systems from known-good images</li>
+<li>Restore data from last clean backup</li>
+<li>Validate restored systems before reconnecting to network</li>
+<li>Monitor restored systems for 72 hours for reinfection</li>
+</ol>
+<h3 id="s-step-6-post-incident-documentation">Step 6: Post-Incident Documentation</h3>
+<p>Structure the playbook conclusion with lessons learned:</p>
+<pre tabindex="0"><code>POST-INCIDENT REVIEW TEMPLATE
+1. Timeline of events (detection to full recovery)
+2. Initial access vector identification
+3. Dwell time analysis (time from initial compromise to encryption)
+4. Detection gaps identified
+5. Response effectiveness metrics (MTTD, MTTC, MTTR)
+6. Playbook improvements recommended
+7. New detection rules deployed
+8. Backup and recovery procedure updates</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>Double Extortion</strong></td>
+<td>Ransomware tactic combining data encryption with data theft, threatening public release if ransom unpaid</td>
+</tr>
+<tr>
+<td><strong>Dwell Time</strong></td>
+<td>Duration between initial compromise and detection — ransomware operators average 5-9 days before encryption</td>
+</tr>
+<tr>
+<td><strong>MTTC</strong></td>
+<td>Mean Time to Contain — time from detection to successful isolation of affected systems</td>
+</tr>
+<tr>
+<td><strong>Kill Chain</strong></td>
+<td>Ransomware progression: Initial Access -&gt; Execution -&gt; Persistence -&gt; Privilege Escalation -&gt; Lateral Movement -&gt; Collection -&gt; Exfiltration -&gt; Impact</td>
+</tr>
+<tr>
+<td><strong>Immutable Backup</strong></td>
+<td>Backup storage that cannot be modified or deleted for a defined retention period (WORM storage)</td>
+</tr>
+<tr>
+<td><strong>RTO/RPO</strong></td>
+<td>Recovery Time Objective / Recovery Point Objective — maximum acceptable downtime and data loss thresholds</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>CrowdStrike Falcon / SentinelOne</strong>: EDR platforms with network isolation, process kill, and threat hunting capabilities</li>
+<li><strong>Splunk ES / Elastic Security</strong>: SIEM platforms for detection rule deployment and enterprise-wide IOC scanning</li>
+<li><strong>ID Ransomware</strong>: Online service identifying ransomware variants from encrypted file samples and ransom notes</li>
+<li><strong>No More Ransom Project</strong>: Europol-backed initiative providing free decryption tools for known ransomware families</li>
+<li><strong>Veeam / Rubrik</strong>: Enterprise backup solutions with immutable backup support and instant recovery capabilities</li>
+</ul>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<ul>
+<li><strong>LockBit Attack</strong>: Detected via SMB lateral movement and mass file encryption — isolate, scan for Cobalt Strike beacons</li>
+<li><strong>BlackCat/ALPHV</strong>: Detected via ransomware note creation — check for data exfiltration via Rclone or Mega upload</li>
+<li><strong>Conti/Royal</strong>: Detected via shadow copy deletion — check for prior BazarLoader/Emotet initial access</li>
+<li><strong>RansomHub</strong>: Detected via anomalous process execution — investigate for compromised VPN or RDP credentials</li>
+<li><strong>Play Ransomware</strong>: Detected via service account abuse — audit AD for newly created accounts and group membership changes</li>
+</ul>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>RANSOMWARE PLAYBOOK EXECUTION — IR-2024-0500
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+Phase 1 - Detection:
+  Alert:      Mass file encryption detected on FILESERVER-03
+  Variant:    LockBit 3.0 (confirmed via ID Ransomware)
+  MTTD:       12 minutes from first encryption to SOC alert
+
+Phase 2 - Containment:
+  [DONE] FILESERVER-03 isolated via CrowdStrike at 14:35 UTC
+  [DONE] SMB blocked enterprise-wide via firewall emergency rule
+  [DONE] Compromised service account disabled in AD
+  MTTC:       23 minutes
+
+Phase 3 - Eradication:
+  [DONE] 3 additional hosts with C2 beacon identified and isolated
+  [DONE] Cobalt Strike C2 domain (c2[.]evil[.]com) sinkholed
+  [DONE] Enterprise-wide IOC scan completed — no additional infections
+
+Phase 4 - Recovery:
+  [DONE] FILESERVER-03 rebuilt from gold image
+  [DONE] Data restored from immutable Veeam backup (RPO: 4 hours)
+  [DONE] Systems monitored 72 hours — no reinfection
+  MTTR:       18 hours
+
+Total Affected: 1 server, 3 workstations
+Data Loss:      4 hours of file modifications (backup RPO)
+Exfiltration:   No evidence of data exfiltration confirmed</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/soc-operations">SOC operations</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>building-soc-playbook-for-ransomware</code></li>
+<li>MITRE ATT&amp;CK: T1486, T1490, T1489, T1566, T1059.001</li>
+<li>NIST CSF: DE.CM-01, DE.AE-02, RS.MA-01, DE.AE-06</li>
+<li>Tools: <a href="/wiki/security-tools#t-crowdstrike-falcon-sentinelone">CrowdStrike Falcon / SentinelOne</a>, <a href="/wiki/security-tools#t-splunk-es-elastic-security">Splunk ES / Elastic Security</a>, <a href="/wiki/security-tools#t-id-ransomware">ID Ransomware</a>, <a href="/wiki/security-tools#t-no-more-ransom-project">No More Ransom Project</a>, <a href="/wiki/security-tools#t-veeam-rubrik">Veeam / Rubrik</a></li>
+<li><a href="/skills/building-soc-playbook-for-ransomware/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/building-ransomware-playbook-with-cisa-framework">Building Ransomware Playbook with CISA Framework</a></li><li><a href="/wiki/guides/implementing-ot-incident-response-playbook">Implementing OT Incident Response Playbook</a></li><li><a href="/wiki/guides/implementing-soar-automation-with-phantom">Implementing SOAR Automation with Phantom</a></li><li><a href="/wiki/guides/triaging-security-incident-with-ir-playbook">Triaging Security Incidents with IR Playbooks</a></li><li><a href="/wiki/guides/implementing-soar-playbook-with-palo-alto-xsoar">Implementing SOAR Playbook with Palo Alto XSOAR</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

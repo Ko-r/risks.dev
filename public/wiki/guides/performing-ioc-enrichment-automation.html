@@ -1,0 +1,451 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Performing IOC Enrichment Automation | risks.dev</title>
+<meta name="description" content="Automates Indicator of Compromise (IOC) enrichment by orchestrating lookups across VirusTotal, AbuseIPDB, Shodan, MISP, and other intelligence sources...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/performing-ioc-enrichment-automation">
+<meta property="og:title" content="Performing IOC Enrichment Automation | risks.dev">
+<meta property="og:description" content="Automates Indicator of Compromise (IOC) enrichment by orchestrating lookups across VirusTotal, AbuseIPDB, Shodan, MISP, and other intelligence sources...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/performing-ioc-enrichment-automation">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/soc-operations">SOC operations</a></nav>
+<h1>Performing IOC Enrichment Automation</h1>
+<p class="lead">Automates Indicator of Compromise (IOC) enrichment by orchestrating lookups across VirusTotal, AbuseIPDB, Shodan, MISP, and other intelligence sources to provide contextual scoring and disposition recommendations. Use when SOC analysts need rapid multi-source enrichment of IPs, domains, URLs, and file hashes during alert triage or incident investigation.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<h2 id="s-when-to-use">When to Use</h2>
+<p>Use this skill when:</p>
+<ul>
+<li>SOC analysts need to quickly enrich IOCs from multiple sources during alert triage</li>
+<li>High alert volumes require automated enrichment to reduce manual lookup time</li>
+<li>Incident investigations need comprehensive IOC context for scope assessment</li>
+<li>SOAR playbooks require enrichment actions as part of automated triage workflows</li>
+</ul>
+<p><strong>Do not use</strong> for bulk blocking decisions without analyst review — enrichment provides context, not definitive malicious/benign determination.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>API keys: VirusTotal (free or premium), AbuseIPDB, Shodan, URLScan.io, GreyNoise</li>
+<li>Python 3.8+ with <code>requests</code>, <code>vt-py</code>, <code>shodan</code> libraries</li>
+<li>MISP instance or TIP for cross-referencing organizational intelligence</li>
+<li>SOAR platform (optional) for workflow integration</li>
+<li>Rate limit awareness: VT free (4 req/min), AbuseIPDB (1000/day), Shodan (1 req/sec)</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-build-unified-enrichment-engine">Step 1: Build Unified Enrichment Engine</h3>
+<p>Create a multi-source enrichment pipeline:</p>
+<pre tabindex="0"><code>import requests
+import vt
+import shodan
+import time
+from dataclasses import dataclass, field
+from typing import Optional
+
+@dataclass
+class EnrichmentResult:
+    ioc_value: str
+    ioc_type: str
+    virustotal: dict = field(default_factory=dict)
+    abuseipdb: dict = field(default_factory=dict)
+    shodan_data: dict = field(default_factory=dict)
+    greynoise: dict = field(default_factory=dict)
+    urlscan: dict = field(default_factory=dict)
+    misp_matches: list = field(default_factory=list)
+    risk_score: float = 0.0
+    disposition: str = &quot;Unknown&quot;
+
+class IOCEnrichmentEngine:
+    def __init__(self, config):
+        self.vt_client = vt.Client(config[&quot;virustotal_key&quot;])
+        self.shodan_api = shodan.Shodan(config[&quot;shodan_key&quot;])
+        self.abuseipdb_key = config[&quot;abuseipdb_key&quot;]
+        self.greynoise_key = config[&quot;greynoise_key&quot;]
+        self.urlscan_key = config[&quot;urlscan_key&quot;]
+
+    def enrich_ip(self, ip_address):
+        result = EnrichmentResult(ioc_value=ip_address, ioc_type=&quot;ip&quot;)
+
+        # VirusTotal
+        try:
+            vt_obj = self.vt_client.get_object(f&quot;/ip_addresses/{ip_address}&quot;)
+            result.virustotal = {
+                &quot;malicious&quot;: vt_obj.last_analysis_stats.get(&quot;malicious&quot;, 0),
+                &quot;suspicious&quot;: vt_obj.last_analysis_stats.get(&quot;suspicious&quot;, 0),
+                &quot;total_engines&quot;: sum(vt_obj.last_analysis_stats.values()),
+                &quot;reputation&quot;: vt_obj.reputation,
+                &quot;country&quot;: getattr(vt_obj, &quot;country&quot;, &quot;Unknown&quot;),
+                &quot;as_owner&quot;: getattr(vt_obj, &quot;as_owner&quot;, &quot;Unknown&quot;)
+            }
+        except Exception as e:
+            result.virustotal = {&quot;error&quot;: str(e)}
+
+        # AbuseIPDB
+        try:
+            response = requests.get(
+                &quot;https://api.abuseipdb.com/api/v2/check&quot;,
+                headers={&quot;Key&quot;: self.abuseipdb_key, &quot;Accept&quot;: &quot;application/json&quot;},
+                params={&quot;ipAddress&quot;: ip_address, &quot;maxAgeInDays&quot;: 90}
+            )
+            data = response.json()[&quot;data&quot;]
+            result.abuseipdb = {
+                &quot;confidence_score&quot;: data[&quot;abuseConfidenceScore&quot;],
+                &quot;total_reports&quot;: data[&quot;totalReports&quot;],
+                &quot;is_tor&quot;: data.get(&quot;isTor&quot;, False),
+                &quot;usage_type&quot;: data.get(&quot;usageType&quot;, &quot;Unknown&quot;),
+                &quot;isp&quot;: data.get(&quot;isp&quot;, &quot;Unknown&quot;),
+                &quot;domain&quot;: data.get(&quot;domain&quot;, &quot;Unknown&quot;)
+            }
+        except Exception as e:
+            result.abuseipdb = {&quot;error&quot;: str(e)}
+
+        # Shodan
+        try:
+            host = self.shodan_api.host(ip_address)
+            result.shodan_data = {
+                &quot;ports&quot;: host.get(&quot;ports&quot;, []),
+                &quot;os&quot;: host.get(&quot;os&quot;, &quot;Unknown&quot;),
+                &quot;organization&quot;: host.get(&quot;org&quot;, &quot;Unknown&quot;),
+                &quot;isp&quot;: host.get(&quot;isp&quot;, &quot;Unknown&quot;),
+                &quot;vulns&quot;: host.get(&quot;vulns&quot;, []),
+                &quot;last_update&quot;: host.get(&quot;last_update&quot;, &quot;Unknown&quot;)
+            }
+        except shodan.APIError:
+            result.shodan_data = {&quot;status&quot;: &quot;Not found in Shodan&quot;}
+
+        # GreyNoise
+        try:
+            response = requests.get(
+                f&quot;https://api.greynoise.io/v3/community/{ip_address}&quot;,
+                headers={&quot;key&quot;: self.greynoise_key}
+            )
+            gn_data = response.json()
+            result.greynoise = {
+                &quot;classification&quot;: gn_data.get(&quot;classification&quot;, &quot;unknown&quot;),
+                &quot;noise&quot;: gn_data.get(&quot;noise&quot;, False),
+                &quot;riot&quot;: gn_data.get(&quot;riot&quot;, False),
+                &quot;name&quot;: gn_data.get(&quot;name&quot;, &quot;Unknown&quot;)
+            }
+        except Exception as e:
+            result.greynoise = {&quot;error&quot;: str(e)}
+
+        # Calculate composite risk score
+        result.risk_score = self._calculate_ip_risk(result)
+        result.disposition = self._determine_disposition(result.risk_score)
+        return result
+
+    def enrich_domain(self, domain):
+        result = EnrichmentResult(ioc_value=domain, ioc_type=&quot;domain&quot;)
+
+        # VirusTotal
+        try:
+            vt_obj = self.vt_client.get_object(f&quot;/domains/{domain}&quot;)
+            result.virustotal = {
+                &quot;malicious&quot;: vt_obj.last_analysis_stats.get(&quot;malicious&quot;, 0),
+                &quot;suspicious&quot;: vt_obj.last_analysis_stats.get(&quot;suspicious&quot;, 0),
+                &quot;reputation&quot;: vt_obj.reputation,
+                &quot;creation_date&quot;: getattr(vt_obj, &quot;creation_date&quot;, &quot;Unknown&quot;),
+                &quot;registrar&quot;: getattr(vt_obj, &quot;registrar&quot;, &quot;Unknown&quot;),
+                &quot;categories&quot;: getattr(vt_obj, &quot;categories&quot;, {})
+            }
+        except Exception as e:
+            result.virustotal = {&quot;error&quot;: str(e)}
+
+        # URLScan.io
+        try:
+            response = requests.get(
+                f&quot;https://urlscan.io/api/v1/search/?q=domain:{domain}&quot;,
+                headers={&quot;API-Key&quot;: self.urlscan_key}
+            )
+            scans = response.json().get(&quot;results&quot;, [])
+            result.urlscan = {
+                &quot;total_scans&quot;: len(scans),
+                &quot;verdicts&quot;: [s.get(&quot;verdicts&quot;, {}).get(&quot;overall&quot;, {}).get(&quot;malicious&quot;, False)
+                            for s in scans[:5]],
+                &quot;last_scan&quot;: scans[0][&quot;task&quot;][&quot;time&quot;] if scans else &quot;Never scanned&quot;
+            }
+        except Exception as e:
+            result.urlscan = {&quot;error&quot;: str(e)}
+
+        result.risk_score = self._calculate_domain_risk(result)
+        result.disposition = self._determine_disposition(result.risk_score)
+        return result
+
+    def enrich_hash(self, file_hash):
+        result = EnrichmentResult(ioc_value=file_hash, ioc_type=&quot;hash&quot;)
+
+        # VirusTotal
+        try:
+            vt_obj = self.vt_client.get_object(f&quot;/files/{file_hash}&quot;)
+            result.virustotal = {
+                &quot;malicious&quot;: vt_obj.last_analysis_stats.get(&quot;malicious&quot;, 0),
+                &quot;suspicious&quot;: vt_obj.last_analysis_stats.get(&quot;suspicious&quot;, 0),
+                &quot;undetected&quot;: vt_obj.last_analysis_stats.get(&quot;undetected&quot;, 0),
+                &quot;total_engines&quot;: sum(vt_obj.last_analysis_stats.values()),
+                &quot;type_description&quot;: getattr(vt_obj, &quot;type_description&quot;, &quot;Unknown&quot;),
+                &quot;popular_threat_name&quot;: getattr(vt_obj, &quot;popular_threat_classification&quot;, {}).get(
+                    &quot;suggested_threat_label&quot;, &quot;Unknown&quot;
+                ),
+                &quot;sandbox_verdicts&quot;: getattr(vt_obj, &quot;sandbox_verdicts&quot;, {}),
+                &quot;first_seen&quot;: getattr(vt_obj, &quot;first_submission_date&quot;, &quot;Unknown&quot;)
+            }
+        except vt.APIError:
+            result.virustotal = {&quot;status&quot;: &quot;Not found in VirusTotal&quot;}
+
+        # MalwareBazaar
+        try:
+            response = requests.post(
+                &quot;https://mb-api.abuse.ch/api/v1/&quot;,
+                data={&quot;query&quot;: &quot;get_info&quot;, &quot;hash&quot;: file_hash}
+            )
+            mb_data = response.json()
+            if mb_data[&quot;query_status&quot;] == &quot;ok&quot;:
+                entry = mb_data[&quot;data&quot;][0]
+                result.abuseipdb = {  # Reusing field for MalwareBazaar data
+                    &quot;malware_family&quot;: entry.get(&quot;signature&quot;, &quot;Unknown&quot;),
+                    &quot;tags&quot;: entry.get(&quot;tags&quot;, []),
+                    &quot;file_type&quot;: entry.get(&quot;file_type&quot;, &quot;Unknown&quot;),
+                    &quot;delivery_method&quot;: entry.get(&quot;delivery_method&quot;, &quot;Unknown&quot;),
+                    &quot;first_seen&quot;: entry.get(&quot;first_seen&quot;, &quot;Unknown&quot;)
+                }
+        except Exception:
+            pass
+
+        result.risk_score = self._calculate_hash_risk(result)
+        result.disposition = self._determine_disposition(result.risk_score)
+        return result
+
+    def _calculate_ip_risk(self, result):
+        score = 0
+        vt = result.virustotal
+        abuse = result.abuseipdb
+        gn = result.greynoise
+
+        if isinstance(vt, dict) and &quot;malicious&quot; in vt:
+            score += min(vt[&quot;malicious&quot;] * 3, 30)
+        if isinstance(abuse, dict) and &quot;confidence_score&quot; in abuse:
+            score += abuse[&quot;confidence_score&quot;] * 0.3
+        if isinstance(gn, dict):
+            if gn.get(&quot;classification&quot;) == &quot;malicious&quot;:
+                score += 20
+            elif gn.get(&quot;riot&quot;):
+                score -= 20  # Known benign service
+        return min(max(score, 0), 100)
+
+    def _calculate_domain_risk(self, result):
+        score = 0
+        vt = result.virustotal
+        if isinstance(vt, dict) and &quot;malicious&quot; in vt:
+            score += min(vt[&quot;malicious&quot;] * 4, 40)
+            if vt.get(&quot;reputation&quot;, 0) &lt; -5:
+                score += 20
+        return min(max(score, 0), 100)
+
+    def _calculate_hash_risk(self, result):
+        score = 0
+        vt = result.virustotal
+        if isinstance(vt, dict) and &quot;malicious&quot; in vt:
+            total = vt.get(&quot;total_engines&quot;, 1)
+            detection_rate = vt[&quot;malicious&quot;] / total if total &gt; 0 else 0
+            score = detection_rate * 100
+        return min(max(score, 0), 100)
+
+    def _determine_disposition(self, risk_score):
+        if risk_score &gt;= 70:
+            return &quot;MALICIOUS — Block recommended&quot;
+        elif risk_score &gt;= 40:
+            return &quot;SUSPICIOUS — Monitor and investigate&quot;
+        elif risk_score &gt;= 10:
+            return &quot;LOW RISK — Likely benign, verify context&quot;
+        else:
+            return &quot;CLEAN — No indicators of malicious activity&quot;
+
+    def close(self):
+        self.vt_client.close()</code></pre>
+<h3 id="s-step-2-batch-enrichment-for-incident-investigation">Step 2: Batch Enrichment for Incident Investigation</h3>
+<pre tabindex="0"><code># Process multiple IOCs from an incident
+iocs = [
+    {&quot;type&quot;: &quot;ip&quot;, &quot;value&quot;: &quot;185.234.218.50&quot;},
+    {&quot;type&quot;: &quot;domain&quot;, &quot;value&quot;: &quot;evil-c2-server.com&quot;},
+    {&quot;type&quot;: &quot;hash&quot;, &quot;value&quot;: &quot;a1b2c3d4e5f6...&quot;},
+    {&quot;type&quot;: &quot;ip&quot;, &quot;value&quot;: &quot;45.33.32.156&quot;},
+]
+
+config = {
+    &quot;virustotal_key&quot;: &quot;YOUR_VT_KEY&quot;,
+    &quot;shodan_key&quot;: &quot;YOUR_SHODAN_KEY&quot;,
+    &quot;abuseipdb_key&quot;: &quot;YOUR_ABUSEIPDB_KEY&quot;,
+    &quot;greynoise_key&quot;: &quot;YOUR_GREYNOISE_KEY&quot;,
+    &quot;urlscan_key&quot;: &quot;YOUR_URLSCAN_KEY&quot;
+}
+
+engine = IOCEnrichmentEngine(config)
+
+results = []
+for ioc in iocs:
+    if ioc[&quot;type&quot;] == &quot;ip&quot;:
+        result = engine.enrich_ip(ioc[&quot;value&quot;])
+    elif ioc[&quot;type&quot;] == &quot;domain&quot;:
+        result = engine.enrich_domain(ioc[&quot;value&quot;])
+    elif ioc[&quot;type&quot;] == &quot;hash&quot;:
+        result = engine.enrich_hash(ioc[&quot;value&quot;])
+    results.append(result)
+    time.sleep(15)  # Rate limiting for free VT API
+
+engine.close()
+
+# Print summary
+for r in results:
+    print(f&quot;{r.ioc_type}: {r.ioc_value}&quot;)
+    print(f&quot;  Risk Score: {r.risk_score}&quot;)
+    print(f&quot;  Disposition: {r.disposition}&quot;)
+    print()</code></pre>
+<h3 id="s-step-3-integrate-with-splunk-for-automated-enrichment">Step 3: Integrate with Splunk for Automated Enrichment</h3>
+<p>Create a Splunk custom search command for inline enrichment:</p>
+<pre tabindex="0"><code>index=notable sourcetype=&quot;stash&quot;
+| table src_ip, dest_ip, file_hash, url
+| lookup threat_intel_ip_lookup ip AS src_ip OUTPUT vt_score, abuse_score, disposition
+| lookup threat_intel_hash_lookup hash AS file_hash OUTPUT vt_detections, malware_family
+| eval combined_risk = coalesce(vt_score, 0) + coalesce(abuse_score, 0)
+| where combined_risk &gt; 50
+| sort - combined_risk</code></pre>
+<h3 id="s-step-4-generate-enrichment-report">Step 4: Generate Enrichment Report</h3>
+<pre tabindex="0"><code>def generate_enrichment_report(results):
+    report = []
+    report.append(&quot;IOC ENRICHMENT REPORT&quot;)
+    report.append(&quot;=&quot; * 60)
+
+    for r in sorted(results, key=lambda x: x.risk_score, reverse=True):
+        report.append(f&quot;\n{r.ioc_type.upper()}: {r.ioc_value}&quot;)
+        report.append(f&quot;  Risk Score: {r.risk_score}/100&quot;)
+        report.append(f&quot;  Disposition: {r.disposition}&quot;)
+
+        if r.virustotal and &quot;malicious&quot; in r.virustotal:
+            report.append(f&quot;  VirusTotal: {r.virustotal['malicious']}/{r.virustotal.get('total_engines', 'N/A')} malicious&quot;)
+        if r.abuseipdb and &quot;confidence_score&quot; in r.abuseipdb:
+            report.append(f&quot;  AbuseIPDB: {r.abuseipdb['confidence_score']}% confidence, {r.abuseipdb['total_reports']} reports&quot;)
+        if r.greynoise and &quot;classification&quot; in r.greynoise:
+            report.append(f&quot;  GreyNoise: {r.greynoise['classification']}&quot;)
+        if r.shodan_data and &quot;ports&quot; in r.shodan_data:
+            report.append(f&quot;  Shodan: Ports {r.shodan_data['ports']}, Org: {r.shodan_data.get('organization', 'N/A')}&quot;)
+
+    return &quot;\n&quot;.join(report)</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>IOC Enrichment</strong></td>
+<td>Process of adding contextual intelligence to raw indicators from multiple external sources</td>
+</tr>
+<tr>
+<td><strong>Composite Risk Score</strong></td>
+<td>Weighted aggregate score combining multiple intelligence sources for disposition decisions</td>
+</tr>
+<tr>
+<td><strong>Rate Limiting</strong></td>
+<td>API request restrictions requiring throttling (VT free: 4/min, AbuseIPDB: 1000/day)</td>
+</tr>
+<tr>
+<td><strong>GreyNoise RIOT</strong></td>
+<td>Rule It Out — GreyNoise dataset of known benign services to reduce false positives</td>
+</tr>
+<tr>
+<td><strong>Passive DNS</strong></td>
+<td>Historical DNS resolution data showing domain-to-IP mappings over time</td>
+</tr>
+<tr>
+<td><strong>Defanging</strong></td>
+<td>Modifying IOCs for safe handling in reports (evil.com becomes evil[.]com)</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>VirusTotal</strong>: Multi-engine malware scanner providing file, URL, IP, and domain analysis with 70+ AV engines</li>
+<li><strong>AbuseIPDB</strong>: Community IP reputation database with abuse confidence scoring and ISP attribution</li>
+<li><strong>Shodan</strong>: Internet-wide scanner providing open ports, banners, and vulnerability data for IP addresses</li>
+<li><strong>GreyNoise</strong>: Internet noise intelligence distinguishing targeted attacks from opportunistic scanning</li>
+<li><strong>URLScan.io</strong>: URL analysis platform capturing screenshots, DOM, and network requests for phishing detection</li>
+</ul>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<ul>
+<li><strong>Alert Triage Enrichment</strong>: Auto-enrich all IPs in a notable event to determine if source is known malicious</li>
+<li><strong>Incident Scope Assessment</strong>: Batch-enrich all IOCs from a compromised host to identify C2 infrastructure</li>
+<li><strong>Threat Intel Validation</strong>: Enrich received IOC feed to validate quality before adding to blocking controls</li>
+<li><strong>Phishing URL Analysis</strong>: Enrich URLs from reported phishing emails with URLScan and VT before user notification</li>
+<li><strong>False Positive Investigation</strong>: Enrich flagged IP to determine if it belongs to CDN/cloud provider (legitimate)</li>
+</ul>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>IOC ENRICHMENT REPORT — IR-2024-0450
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+Enrichment Time: 2024-03-15 14:30 UTC
+IOCs Processed:  4
+
+IP: 185.234.218[.]50
+  Risk Score:   87/100 — MALICIOUS
+  VirusTotal:   14/90 engines flagged malicious
+  AbuseIPDB:    92% confidence, 347 reports
+  Shodan:       Ports [22, 80, 443, 4444], Org: BulletProof Hosting
+  GreyNoise:    malicious — known C2 infrastructure
+  Action:       BLOCK immediately
+
+DOMAIN: evil-c2-server[.]com
+  Risk Score:   73/100 — MALICIOUS
+  VirusTotal:   8/90 engines flagged
+  URLScan:      5 scans, 4 malicious verdicts
+  WHOIS:        Registered 3 days ago via Namecheap
+  Action:       BLOCK and add to DNS sinkhole
+
+HASH: a1b2c3d4e5f6...
+  Risk Score:   91/100 — MALICIOUS
+  VirusTotal:   52/72 engines (Cobalt Strike Beacon)
+  MalwareBazaar: Tags: cobalt-strike, beacon, c2
+  Action:       BLOCK hash, quarantine affected endpoints
+
+IP: 45.33.32[.]156
+  Risk Score:   5/100 — CLEAN
+  VirusTotal:   0/90 engines
+  GreyNoise:    benign — Shodan scanner
+  Action:       No action required (known scanner)</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/soc-operations">SOC operations</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>performing-ioc-enrichment-automation</code></li>
+<li>MITRE ATT&amp;CK: T1078, T1685.002, T1685.005, T1566</li>
+<li>NIST CSF: DE.CM-01, DE.AE-02, RS.MA-01, DE.AE-06</li>
+<li>Tools: <a href="/wiki/security-tools#t-virustotal">VirusTotal</a>, <a href="/wiki/security-tools#t-abuseipdb">AbuseIPDB</a>, <a href="/wiki/security-tools#t-shodan">Shodan</a>, <a href="/wiki/security-tools#t-greynoise">GreyNoise</a>, <a href="/wiki/security-tools#t-urlscan-io">URLScan.io</a></li>
+<li><a href="/skills/performing-ioc-enrichment-automation/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/analyzing-indicators-of-compromise">Analyzing Indicators of Compromise</a></li><li><a href="/wiki/guides/automating-ioc-enrichment">Automating IOC Enrichment</a></li><li><a href="/wiki/guides/building-ioc-enrichment-pipeline-with-opencti">Building IOC Enrichment Pipeline with OpenCTI</a></li><li><a href="/wiki/guides/performing-ip-reputation-analysis-with-shodan">Performing IP Reputation Analysis with Shodan</a></li><li><a href="/wiki/guides/building-threat-intelligence-enrichment-in-splunk">Building Threat Intelligence Enrichment in Splunk</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

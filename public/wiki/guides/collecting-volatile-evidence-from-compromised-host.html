@@ -1,0 +1,308 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Collecting Volatile Evidence from Compromised Hosts | risks.dev</title>
+<meta name="description" content="Collect volatile forensic evidence from a compromised host by following the order of volatility, preserving memory, network connections, running...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/collecting-volatile-evidence-from-compromised-host">
+<meta property="og:title" content="Collecting Volatile Evidence from Compromised Hosts | risks.dev">
+<meta property="og:description" content="Collect volatile forensic evidence from a compromised host by following the order of volatility, preserving memory, network connections, running...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/collecting-volatile-evidence-from-compromised-host">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/incident-response">Incident response</a></nav>
+<h1>Collecting Volatile Evidence from Compromised Hosts</h1>
+<p class="lead">Collect volatile forensic evidence from a compromised host by following the order of volatility, preserving memory, network connections, running processes, and system state with documented chain of custody before they are lost. Use before isolating, shutting down, or remediating a compromised host, especially when fileless or memory-resident malware is suspected, root cause analysis is needed, or the evidence must hold up in legal proceedings.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>Security incident confirmed and compromised host identified</li>
+<li>Before system isolation, shutdown, or remediation begins</li>
+<li>Memory-resident malware suspected (fileless attacks)</li>
+<li>Need to capture network connections, running processes, and system state</li>
+<li>Legal proceedings may require forensic evidence preservation</li>
+<li>Incident requires root cause analysis with volatile data</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Forensic collection toolkit on USB or network share (trusted tools)</li>
+<li>WinPmem/LiME for memory acquisition</li>
+<li>Write-blocker or forensic workstation for disk imaging</li>
+<li>Chain of custody documentation forms</li>
+<li>Secure evidence storage with integrity verification</li>
+<li>Authorization to collect evidence (legal/HR approval for insider cases)</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-prepare-collection-environment">Step 1: Prepare Collection Environment</h3>
+<pre tabindex="0"><code># Mount forensic USB toolkit (do NOT install tools on compromised system)
+# Verify toolkit integrity
+sha256sum /mnt/forensic_usb/tools/* &gt; /tmp/toolkit_hashes.txt
+diff /mnt/forensic_usb/tools/known_good_hashes.txt /tmp/toolkit_hashes.txt
+
+# Create evidence output directory with timestamps
+EVIDENCE_DIR=&quot;/mnt/evidence/$(hostname)_$(date +%Y%m%d_%H%M%S)&quot;
+mkdir -p &quot;$EVIDENCE_DIR&quot;
+echo &quot;Collection started: $(date -u)&quot; &gt; &quot;$EVIDENCE_DIR/collection_log.txt&quot;
+echo &quot;Collector: $(whoami)&quot; &gt;&gt; &quot;$EVIDENCE_DIR/collection_log.txt&quot;
+echo &quot;System: $(hostname)&quot; &gt;&gt; &quot;$EVIDENCE_DIR/collection_log.txt&quot;</code></pre>
+<h3 id="s-step-2-capture-system-memory-highest-volatility">Step 2: Capture System Memory (Highest Volatility)</h3>
+<pre tabindex="0"><code># Windows - WinPmem memory acquisition
+winpmem_mini_x64.exe &quot;$EVIDENCE_DIR\memdump_$(hostname).raw&quot;
+
+# Linux - LiME kernel module for memory acquisition
+insmod /mnt/forensic_usb/lime.ko &quot;path=$EVIDENCE_DIR/memdump_$(hostname).lime format=lime&quot;
+
+# Linux - Alternative using /proc/kcore
+dd if=/proc/kcore of=&quot;$EVIDENCE_DIR/kcore_dump.raw&quot; bs=1M
+
+# macOS - osxpmem
+osxpmem -o &quot;$EVIDENCE_DIR/memdump_$(hostname).aff4&quot;
+
+# Hash the memory dump immediately
+sha256sum &quot;$EVIDENCE_DIR/memdump_&quot;* &gt; &quot;$EVIDENCE_DIR/memory_hash.sha256&quot;</code></pre>
+<h3 id="s-step-3-capture-network-state">Step 3: Capture Network State</h3>
+<pre tabindex="0"><code># Active network connections
+# Windows
+netstat -anob &gt; &quot;$EVIDENCE_DIR/netstat_connections.txt&quot; 2&gt;&amp;1
+Get-NetTCPConnection | Export-Csv &quot;$EVIDENCE_DIR/tcp_connections.csv&quot; -NoTypeInformation
+Get-NetUDPEndpoint | Export-Csv &quot;$EVIDENCE_DIR/udp_endpoints.csv&quot; -NoTypeInformation
+
+# Linux
+ss -tulnp &gt; &quot;$EVIDENCE_DIR/socket_stats.txt&quot;
+netstat -anp &gt; &quot;$EVIDENCE_DIR/netstat_all.txt&quot; 2&gt;/dev/null
+cat /proc/net/tcp &gt; &quot;$EVIDENCE_DIR/proc_net_tcp.txt&quot;
+cat /proc/net/udp &gt; &quot;$EVIDENCE_DIR/proc_net_udp.txt&quot;
+
+# ARP cache
+arp -a &gt; &quot;$EVIDENCE_DIR/arp_cache.txt&quot;
+
+# Routing table
+route print &gt; &quot;$EVIDENCE_DIR/routing_table.txt&quot;  # Windows
+ip route show &gt; &quot;$EVIDENCE_DIR/routing_table.txt&quot;  # Linux
+
+# DNS cache
+ipconfig /displaydns &gt; &quot;$EVIDENCE_DIR/dns_cache.txt&quot;  # Windows
+# Linux: varies by resolver, check systemd-resolve or nscd
+systemd-resolve --statistics &gt; &quot;$EVIDENCE_DIR/dns_stats.txt&quot; 2&gt;/dev/null
+
+# Active firewall rules
+netsh advfirewall show allprofiles &gt; &quot;$EVIDENCE_DIR/firewall_rules.txt&quot;  # Windows
+iptables -L -n -v &gt; &quot;$EVIDENCE_DIR/iptables_rules.txt&quot;  # Linux</code></pre>
+<h3 id="s-step-4-capture-running-processes">Step 4: Capture Running Processes</h3>
+<pre tabindex="0"><code># Windows - Detailed process list
+tasklist /V /FO CSV &gt; &quot;$EVIDENCE_DIR/process_list_verbose.csv&quot;
+wmic process list full &gt; &quot;$EVIDENCE_DIR/wmic_process_full.txt&quot;
+Get-Process | Select-Object Id,ProcessName,Path,StartTime,CPU,WorkingSet |
+  Export-Csv &quot;$EVIDENCE_DIR/ps_processes.csv&quot; -NoTypeInformation
+
+# Windows - Process with command line and parent
+wmic process get ProcessId,Name,CommandLine,ParentProcessId,ExecutablePath /FORMAT:CSV &gt; \
+  &quot;$EVIDENCE_DIR/process_commandlines.csv&quot;
+
+# Linux - Full process tree
+ps auxwwf &gt; &quot;$EVIDENCE_DIR/process_tree.txt&quot;
+ps -eo pid,ppid,user,args --forest &gt; &quot;$EVIDENCE_DIR/process_forest.txt&quot;
+cat /proc/*/cmdline 2&gt;/dev/null | tr '\0' ' ' &gt; &quot;$EVIDENCE_DIR/proc_cmdline_all.txt&quot;
+
+# Process modules/DLLs loaded
+# Windows
+listdlls.exe -accepteula &gt; &quot;$EVIDENCE_DIR/loaded_dlls.txt&quot;
+# Linux
+for pid in $(ls /proc/ | grep -E '^[0-9]+$'); do
+  echo &quot;=== PID $pid ===&quot; &gt;&gt; &quot;$EVIDENCE_DIR/proc_maps.txt&quot;
+  cat &quot;/proc/$pid/maps&quot; 2&gt;/dev/null &gt;&gt; &quot;$EVIDENCE_DIR/proc_maps.txt&quot;
+done
+
+# Open file handles
+handle.exe -accepteula &gt; &quot;$EVIDENCE_DIR/open_handles.txt&quot;  # Windows (Sysinternals)
+lsof &gt; &quot;$EVIDENCE_DIR/open_files.txt&quot;  # Linux</code></pre>
+<h3 id="s-step-5-capture-logged-in-users-and-sessions">Step 5: Capture Logged-in Users and Sessions</h3>
+<pre tabindex="0"><code># Windows
+query user &gt; &quot;$EVIDENCE_DIR/logged_in_users.txt&quot;
+query session &gt; &quot;$EVIDENCE_DIR/active_sessions.txt&quot;
+net session &gt; &quot;$EVIDENCE_DIR/net_sessions.txt&quot; 2&gt;&amp;1
+net use &gt; &quot;$EVIDENCE_DIR/mapped_drives.txt&quot; 2&gt;&amp;1
+
+# Linux
+who &gt; &quot;$EVIDENCE_DIR/who_output.txt&quot;
+w &gt; &quot;$EVIDENCE_DIR/w_output.txt&quot;
+last -50 &gt; &quot;$EVIDENCE_DIR/last_logins.txt&quot;
+lastlog &gt; &quot;$EVIDENCE_DIR/lastlog.txt&quot;
+cat /var/log/auth.log | tail -200 &gt; &quot;$EVIDENCE_DIR/recent_auth.txt&quot; 2&gt;/dev/null</code></pre>
+<h3 id="s-step-6-capture-system-configuration-state">Step 6: Capture System Configuration State</h3>
+<pre tabindex="0"><code># System time (critical for timeline)
+date -u &gt; &quot;$EVIDENCE_DIR/system_time_utc.txt&quot;
+w32tm /query /status &gt; &quot;$EVIDENCE_DIR/ntp_status.txt&quot;  # Windows
+ntpq -p &gt; &quot;$EVIDENCE_DIR/ntp_status.txt&quot;  # Linux
+
+# Environment variables
+set &gt; &quot;$EVIDENCE_DIR/environment_vars.txt&quot;  # Windows
+env &gt; &quot;$EVIDENCE_DIR/environment_vars.txt&quot;  # Linux
+
+# Scheduled tasks / Cron jobs
+schtasks /query /fo CSV /v &gt; &quot;$EVIDENCE_DIR/scheduled_tasks.csv&quot;  # Windows
+crontab -l &gt; &quot;$EVIDENCE_DIR/crontab_current.txt&quot; 2&gt;/dev/null  # Linux
+ls -la /etc/cron.* &gt; &quot;$EVIDENCE_DIR/cron_dirs.txt&quot; 2&gt;/dev/null
+
+# Services
+sc queryex type=service state=all &gt; &quot;$EVIDENCE_DIR/services_all.txt&quot;  # Windows
+systemctl list-units --type=service --all &gt; &quot;$EVIDENCE_DIR/systemd_services.txt&quot;  # Linux
+
+# Windows Registry - key autostart locations
+reg export &quot;HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run&quot; &quot;$EVIDENCE_DIR/reg_run_hklm.reg&quot; /y
+reg export &quot;HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\Run&quot; &quot;$EVIDENCE_DIR/reg_run_hkcu.reg&quot; /y
+reg export &quot;HKLM\SYSTEM\CurrentControlSet\Services&quot; &quot;$EVIDENCE_DIR/reg_services.reg&quot; /y</code></pre>
+<h3 id="s-step-7-hash-all-evidence-and-document-chain-of-custody">Step 7: Hash All Evidence and Document Chain of Custody</h3>
+<pre tabindex="0"><code># Generate SHA256 hashes for all collected evidence
+cd &quot;$EVIDENCE_DIR&quot;
+sha256sum * &gt; evidence_manifest.sha256
+
+# Create chain of custody record
+cat &gt; &quot;$EVIDENCE_DIR/chain_of_custody.txt&quot; &lt;&lt; EOF
+CHAIN OF CUSTODY RECORD
+========================
+Case ID: IR-YYYY-NNN
+Collection Date: $(date -u)
+Collected By: $(whoami)
+System: $(hostname)
+System IP: $(hostname -I 2&gt;/dev/null || ipconfig | grep IPv4)
+Collection Method: Live forensic collection via trusted USB toolkit
+
+Evidence Items:
+$(ls -la &quot;$EVIDENCE_DIR/&quot; | grep -v chain_of_custody)
+
+SHA256 Manifest: evidence_manifest.sha256
+Transfer: [TO BE COMPLETED]
+Storage Location: [TO BE COMPLETED]
+EOF</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Concept</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Order of Volatility</td>
+<td>RFC 3227 - Collect most volatile data first: registers &gt; cache &gt; memory &gt; disk</td>
+</tr>
+<tr>
+<td>Live Forensics</td>
+<td>Collecting evidence from a running system before shutdown</td>
+</tr>
+<tr>
+<td>Chain of Custody</td>
+<td>Documentation tracking evidence handling from collection to court</td>
+</tr>
+<tr>
+<td>Forensic Soundness</td>
+<td>Ensuring evidence collection doesn&#39;t alter the original evidence</td>
+</tr>
+<tr>
+<td>Trusted Tools</td>
+<td>Using verified tools from external media, not from the compromised system</td>
+</tr>
+<tr>
+<td>Evidence Integrity</td>
+<td>SHA256 hashing of all evidence immediately after collection</td>
+</tr>
+<tr>
+<td>Locard&#39;s Exchange Principle</td>
+<td>Every contact leaves a trace - minimize investigator artifacts</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Tool</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>WinPmem</td>
+<td>Windows memory acquisition</td>
+</tr>
+<tr>
+<td>LiME (Linux Memory Extractor)</td>
+<td>Linux kernel memory acquisition</td>
+</tr>
+<tr>
+<td>Sysinternals Suite</td>
+<td>Process, handle, and DLL analysis (Windows)</td>
+</tr>
+<tr>
+<td>Velociraptor</td>
+<td>Remote forensic collection at scale</td>
+</tr>
+<tr>
+<td>KAPE (Kroll Artifact Parser)</td>
+<td>Automated artifact collection on Windows</td>
+</tr>
+<tr>
+<td>CyLR</td>
+<td>Cross-platform live response collection</td>
+</tr>
+<tr>
+<td>GRR Rapid Response</td>
+<td>Remote live forensics framework</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<ol>
+<li><strong>Fileless Malware Attack</strong>: PowerShell-based attack with no files on disk. Memory dump is critical evidence containing the malicious scripts.</li>
+<li><strong>Active C2 Session</strong>: Attacker has live connection. Network connections and process data reveal C2 infrastructure.</li>
+<li><strong>Insider Data Theft</strong>: Employee copying files. Process list, mapped drives, and network connections show exfiltration activity.</li>
+<li><strong>Compromised Web Server</strong>: Web shell detected. Memory may contain additional backdoors not yet written to disk.</li>
+<li><strong>Lateral Movement in Progress</strong>: Attacker moving between systems. Authentication tokens and network sessions in memory reveal scope.</li>
+</ol>
+<h2 id="s-output-format">Output Format</h2>
+<ul>
+<li>Memory dump file (.raw or .lime format) with SHA256 hash</li>
+<li>Network state captures (connections, ARP, DNS, routes)</li>
+<li>Process listings with command lines and parent processes</li>
+<li>User session and authentication data</li>
+<li>System configuration snapshots</li>
+<li>Evidence manifest with SHA256 checksums</li>
+<li>Chain of custody documentation</li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/incident-response">Incident response</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>collecting-volatile-evidence-from-compromised-host</code></li>
+<li>MITRE ATT&amp;CK: T1059.001, T1057, T1049, T1003.001, T1543.003</li>
+<li>NIST CSF: RS.MA-01, RS.MA-02, RS.AN-03, RC.RP-01</li>
+<li>Tools: <a href="/wiki/security-tools#t-winpmem">WinPmem</a>, <a href="/wiki/security-tools#t-lime-linux-memory-extractor">LiME (Linux Memory Extractor)</a>, <a href="/wiki/security-tools#t-sysinternals-suite">Sysinternals Suite</a>, <a href="/wiki/security-tools#t-velociraptor">Velociraptor</a>, <a href="/wiki/security-tools#t-kape-kroll-artifact-parser">KAPE (Kroll Artifact Parser)</a>, <a href="/wiki/security-tools#t-cylr">CyLR</a>, <a href="/wiki/security-tools#t-grr-rapid-response">GRR Rapid Response</a></li>
+<li><a href="/skills/collecting-volatile-evidence-from-compromised-host/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/performing-disk-forensics-investigation">Performing Disk Forensics Investigation</a></li><li><a href="/wiki/guides/performing-memory-forensics-with-volatility3-plugins">Performing Memory Forensics with Volatility3 Plugins</a></li><li><a href="/wiki/guides/conducting-memory-forensics-with-volatility">Conducting Memory Forensics with Volatility</a></li><li><a href="/wiki/guides/extracting-credentials-from-memory-dump">Extracting Credentials from Memory Dump</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/performing-memory-forensics-with-volatility3">Performing Memory Forensics with Volatility 3</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

@@ -1,0 +1,255 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Performing Memory Forensics with Volatility3 Plugins | risks.dev</title>
+<meta name="description" content="Analyze memory dumps using Volatility3 plugins to detect injected code, rootkits, credential theft, and malware artifacts in Windows, Linux, and macOS...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/performing-memory-forensics-with-volatility3-plugins">
+<meta property="og:title" content="Performing Memory Forensics with Volatility3 Plugins | risks.dev">
+<meta property="og:description" content="Analyze memory dumps using Volatility3 plugins to detect injected code, rootkits, credential theft, and malware artifacts in Windows, Linux, and macOS...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/performing-memory-forensics-with-volatility3-plugins">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/malware-analysis">Malware analysis</a></nav>
+<h1>Performing Memory Forensics with Volatility3 Plugins</h1>
+<p class="lead">Analyze memory dumps using Volatility3 plugins to detect injected code, rootkits, credential theft, and malware artifacts in Windows, Linux, and macOS memory images.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-validation-criteria">Validation Criteria</a></li><li><a href="#s-references">References</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 20, 2026: replaced Volatility plugins that don&#39;t exist in Volatility 3.</p>
+</blockquote>
+<h2 id="s-overview">Overview</h2>
+<p>Volatility3 (v2.26.0+, feature parity release May 2025) is the standard framework for memory forensics, replacing the deprecated Volatility2. It analyzes RAM dumps from Windows, Linux, and macOS to detect malicious processes, code injection, rootkits, credential harvesting, and network connections that disk-based forensics cannot reveal. Key plugins include <code>windows.malfind</code> (detecting RWX memory regions indicating injection), <code>windows.psscan</code> (finding hidden processes), <code>windows.dlllist</code> (enumerating loaded modules), <code>windows.netscan</code> (active network connections), and <code>windows.handles</code> (open file/registry handles). The 2024 Plugin Contest introduced ETW Scan for extracting Event Tracing for Windows data from memory.</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When conducting security assessments that involve performing memory forensics with volatility3 plugins</li>
+<li>When following incident response procedures for related security events</li>
+<li>When performing scheduled security testing or auditing activities</li>
+<li>When validating security controls through hands-on testing</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Python 3.9+ with <code>volatility3</code> framework installed</li>
+<li>Memory dump files (<code>.raw</code>, <code>.dmp</code>, <code>.vmem</code>, <code>.lime</code>)</li>
+<li>Windows symbol tables (ISF files, auto-downloaded)</li>
+<li>Understanding of Windows process memory architecture</li>
+<li>YARA integration for in-memory pattern scanning</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-process-analysis-for-malware-detection">Step 1: Process Analysis for Malware Detection</h3>
+<pre tabindex="0"><code>#!/usr/bin/env python3
+&quot;&quot;&quot;Volatility3-based memory forensics automation for malware analysis.&quot;&quot;&quot;
+import subprocess
+import json
+import sys
+import os
+
+
+class Vol3Analyzer:
+    &quot;&quot;&quot;Automate Volatility3 plugin execution for malware analysis.&quot;&quot;&quot;
+
+    def __init__(self, dump_path, vol3_path=&quot;vol&quot;):
+        self.dump_path = dump_path
+        self.vol3 = vol3_path
+        self.results = {}
+
+    def run_plugin(self, plugin, extra_args=None):
+        &quot;&quot;&quot;Execute a Volatility3 plugin and capture output.&quot;&quot;&quot;
+        cmd = [
+            self.vol3, &quot;-f&quot;, self.dump_path,
+            &quot;-r&quot;, &quot;json&quot;, plugin,
+        ]
+        if extra_args:
+            cmd.extend(extra_args)
+
+        try:
+            result = subprocess.run(
+                cmd, capture_output=True, text=True, timeout=300
+            )
+            if result.returncode == 0:
+                return json.loads(result.stdout)
+        except (subprocess.TimeoutExpired, json.JSONDecodeError) as e:
+            print(f&quot;  [!] {plugin} failed: {e}&quot;)
+        return None
+
+    def detect_process_injection(self):
+        &quot;&quot;&quot;Use malfind to detect injected code regions.&quot;&quot;&quot;
+        print(&quot;[+] Running windows.malfind (code injection detection)&quot;)
+        results = self.run_plugin(&quot;windows.malfind&quot;)
+
+        injected = []
+        if results:
+            for entry in results:
+                injected.append({
+                    &quot;pid&quot;: entry.get(&quot;PID&quot;),
+                    &quot;process&quot;: entry.get(&quot;Process&quot;),
+                    &quot;address&quot;: entry.get(&quot;Start VPN&quot;),
+                    &quot;protection&quot;: entry.get(&quot;Protection&quot;),
+                    &quot;hexdump&quot;: entry.get(&quot;Hexdump&quot;, &quot;&quot;)[:200],
+                })
+                print(f&quot;  [!] Injection in PID {entry.get('PID')} &quot;
+                      f&quot;({entry.get('Process')}) at {entry.get('Start VPN')}&quot;)
+
+        self.results[&quot;injected_processes&quot;] = injected
+        return injected
+
+    def find_hidden_processes(self):
+        &quot;&quot;&quot;Compare pslist vs psscan to find hidden processes.&quot;&quot;&quot;
+        print(&quot;[+] Running process comparison (pslist vs psscan)&quot;)
+
+        pslist = self.run_plugin(&quot;windows.pslist&quot;)
+        psscan = self.run_plugin(&quot;windows.psscan&quot;)
+
+        if not pslist or not psscan:
+            return []
+
+        list_pids = {e.get(&quot;PID&quot;) for e in pslist}
+        scan_pids = {e.get(&quot;PID&quot;) for e in psscan}
+
+        hidden = scan_pids - list_pids
+        if hidden:
+            print(f&quot;  [!] {len(hidden)} hidden processes found!&quot;)
+            for entry in psscan:
+                if entry.get(&quot;PID&quot;) in hidden:
+                    print(f&quot;    PID {entry['PID']}: {entry.get('ImageFileName')}&quot;)
+
+        self.results[&quot;hidden_processes&quot;] = list(hidden)
+        return list(hidden)
+
+    def analyze_network(self):
+        &quot;&quot;&quot;Extract active network connections.&quot;&quot;&quot;
+        print(&quot;[+] Running windows.netscan&quot;)
+        results = self.run_plugin(&quot;windows.netscan&quot;)
+
+        connections = []
+        if results:
+            for entry in results:
+                conn = {
+                    &quot;pid&quot;: entry.get(&quot;PID&quot;),
+                    &quot;process&quot;: entry.get(&quot;Owner&quot;),
+                    &quot;local&quot;: f&quot;{entry.get('LocalAddr')}:{entry.get('LocalPort')}&quot;,
+                    &quot;remote&quot;: f&quot;{entry.get('ForeignAddr')}:{entry.get('ForeignPort')}&quot;,
+                    &quot;state&quot;: entry.get(&quot;State&quot;),
+                    &quot;protocol&quot;: entry.get(&quot;Proto&quot;),
+                }
+                connections.append(conn)
+
+        self.results[&quot;network_connections&quot;] = connections
+        return connections
+
+    def extract_dlls(self, pid=None):
+        &quot;&quot;&quot;List loaded DLLs per process.&quot;&quot;&quot;
+        print(f&quot;[+] Running windows.dlllist{f' (PID {pid})' if pid else ''}&quot;)
+        args = [&quot;--pid&quot;, str(pid)] if pid else None
+        results = self.run_plugin(&quot;windows.dlllist&quot;, args)
+
+        dlls = []
+        if results:
+            for entry in results:
+                dlls.append({
+                    &quot;pid&quot;: entry.get(&quot;PID&quot;),
+                    &quot;process&quot;: entry.get(&quot;Process&quot;),
+                    &quot;base&quot;: entry.get(&quot;Base&quot;),
+                    &quot;name&quot;: entry.get(&quot;Name&quot;),
+                    &quot;path&quot;: entry.get(&quot;Path&quot;),
+                    &quot;size&quot;: entry.get(&quot;Size&quot;),
+                })
+
+        self.results[&quot;loaded_dlls&quot;] = dlls
+        return dlls
+
+    def scan_with_yara(self, rules_path):
+        &quot;&quot;&quot;Scan memory with YARA rules.&quot;&quot;&quot;
+        print(f&quot;[+] Running yarascan.YaraScan with {rules_path}&quot;)
+        results = self.run_plugin(
+            &quot;yarascan.YaraScan&quot;,
+            [&quot;--yara-file&quot;, rules_path]
+        )
+
+        matches = []
+        if results:
+            for entry in results:
+                matches.append({
+                    &quot;rule&quot;: entry.get(&quot;Rule&quot;),
+                    &quot;pid&quot;: entry.get(&quot;PID&quot;),
+                    &quot;process&quot;: entry.get(&quot;Process&quot;),
+                    &quot;offset&quot;: entry.get(&quot;Offset&quot;),
+                })
+
+        self.results[&quot;yara_matches&quot;] = matches
+        return matches
+
+    def full_triage(self):
+        &quot;&quot;&quot;Run full malware-focused memory triage.&quot;&quot;&quot;
+        print(f&quot;[*] Full memory triage: {self.dump_path}&quot;)
+        print(&quot;=&quot; * 60)
+
+        self.detect_process_injection()
+        self.find_hidden_processes()
+        self.analyze_network()
+
+        return self.results
+
+
+if __name__ == &quot;__main__&quot;:
+    if len(sys.argv) &lt; 2:
+        print(f&quot;Usage: {sys.argv[0]} &lt;memory_dump&gt;&quot;)
+        sys.exit(1)
+
+    analyzer = Vol3Analyzer(sys.argv[1])
+    results = analyzer.full_triage()
+    print(json.dumps(results, indent=2, default=str))</code></pre>
+<h2 id="s-validation-criteria">Validation Criteria</h2>
+<ul>
+<li>Memory dump successfully parsed with correct OS profile</li>
+<li>Injected processes detected via malfind with RWX regions</li>
+<li>Hidden processes identified through pslist/psscan comparison</li>
+<li>Network connections reveal C2 communication endpoints</li>
+<li>YARA rules match known malware signatures in memory</li>
+<li>Credential artifacts extracted from lsass process memory</li>
+</ul>
+<h2 id="s-references">References</h2>
+<ul>
+<li><a href="https://volatilityfoundation.org/" rel="nofollow noopener">Volatility Foundation</a></li>
+<li><a href="https://github.com/volatilityfoundation/volatility3" rel="nofollow noopener">Volatility3 GitHub</a></li>
+<li><a href="https://volatilityfoundation.org/the-2024-volatility-plugin-contest-results-are-in/" rel="nofollow noopener">2024 Volatility Plugin Contest</a></li>
+<li><a href="https://newtonpaul.com/malware-analysis-memory-forensics-with-volatility-3/" rel="nofollow noopener">Memory Forensics with Volatility 3</a></li>
+<li><a href="https://attack.mitre.org/techniques/T1055/" rel="nofollow noopener">MITRE ATT&amp;CK T1055 - Process Injection</a></li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/malware-analysis">Malware analysis</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>performing-memory-forensics-with-volatility3-plugins</code></li>
+<li>MITRE ATT&amp;CK: T1027, T1055, T1140, T1497, T1003</li>
+<li>NIST CSF: DE.AE-02, RS.AN-03, ID.RA-01, DE.CM-01</li>
+<li><a href="/skills/performing-memory-forensics-with-volatility3-plugins/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/performing-malware-persistence-investigation">Performing Malware Persistence Investigation</a></li><li><a href="/wiki/guides/analyzing-heap-spray-exploitation">Analyzing Heap Spray Exploitation</a></li><li><a href="/wiki/guides/analyzing-linux-kernel-rootkits">Analyzing Linux Kernel Rootkits</a></li><li><a href="/wiki/guides/conducting-memory-forensics-with-volatility">Conducting Memory Forensics with Volatility</a></li><li><a href="/wiki/guides/detecting-process-injection-techniques">Detecting Process Injection Techniques</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

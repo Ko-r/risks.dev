@@ -1,0 +1,732 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Detecting Anomalous Authentication Patterns | risks.dev</title>
+<meta name="description" content="Detects anomalous authentication patterns using UEBA analytics, statistical baselines, and machine learning models to identify impossible travel,...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/detecting-anomalous-authentication-patterns">
+<meta property="og:title" content="Detecting Anomalous Authentication Patterns | risks.dev">
+<meta property="og:description" content="Detects anomalous authentication patterns using UEBA analytics, statistical baselines, and machine learning models to identify impossible travel,...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/detecting-anomalous-authentication-patterns">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/identity-access-management">Identity access management</a></nav>
+<h1>Detecting Anomalous Authentication Patterns</h1>
+<p class="lead">Detects anomalous authentication patterns using UEBA analytics, statistical baselines, and machine learning models to identify impossible travel, credential stuffing, brute force, password spraying, and compromised account behaviors across authentication logs. Activates for requests involving authentication anomaly detection, login behavior analysis, UEBA implementation, or suspicious sign-in investigation.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>Security operations needs to identify compromised accounts from authentication log analysis</li>
+<li>Implementing impossible travel detection to flag geographically inconsistent logins</li>
+<li>Detecting brute force, password spraying, and credential stuffing attacks in real time</li>
+<li>Building behavioral baselines for users to identify deviations indicating account compromise</li>
+<li>Correlating authentication anomalies with threat intelligence for lateral movement detection</li>
+<li>Investigating alerts from SIEM or IdP for suspicious sign-in activity</li>
+</ul>
+<p><strong>Do not use</strong> for static rule-based alerting on single failed logins; anomaly detection requires statistical baselines across time and entity dimensions to reduce false positives.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Authentication log sources (Azure AD/Entra ID sign-in logs, Okta system logs, Active Directory event logs 4624/4625/4648/4768/4771)</li>
+<li>SIEM platform (Splunk, Microsoft Sentinel, Elastic SIEM) with at least 90 days of baseline data</li>
+<li>GeoIP database for location-based anomaly detection (MaxMind GeoLite2 or IP2Location)</li>
+<li>Python 3.9+ with pandas, scikit-learn, and scipy for custom analytics</li>
+<li>User identity context (department, role, typical work hours, location)</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-collect-and-normalize-authentication-logs">Step 1: Collect and Normalize Authentication Logs</h3>
+<p>Aggregate authentication events from all identity sources:</p>
+<pre tabindex="0"><code>import pandas as pd
+import json
+from datetime import datetime, timedelta
+from collections import defaultdict
+
+# Parse authentication logs from multiple sources
+def normalize_auth_logs(log_source, raw_logs):
+    &quot;&quot;&quot;Normalize authentication events to a common schema.&quot;&quot;&quot;
+    normalized = []
+
+    for event in raw_logs:
+        if log_source == &quot;azure_ad&quot;:
+            normalized.append({
+                &quot;timestamp&quot;: event[&quot;createdDateTime&quot;],
+                &quot;user&quot;: event[&quot;userPrincipalName&quot;],
+                &quot;source_ip&quot;: event[&quot;ipAddress&quot;],
+                &quot;location&quot;: {
+                    &quot;city&quot;: event.get(&quot;location&quot;, {}).get(&quot;city&quot;),
+                    &quot;state&quot;: event.get(&quot;location&quot;, {}).get(&quot;state&quot;),
+                    &quot;country&quot;: event.get(&quot;location&quot;, {}).get(&quot;countryOrRegion&quot;),
+                    &quot;lat&quot;: event.get(&quot;location&quot;, {}).get(&quot;geoCoordinates&quot;, {}).get(&quot;latitude&quot;),
+                    &quot;lon&quot;: event.get(&quot;location&quot;, {}).get(&quot;geoCoordinates&quot;, {}).get(&quot;longitude&quot;)
+                },
+                &quot;result&quot;: &quot;success&quot; if event[&quot;status&quot;][&quot;errorCode&quot;] == 0 else &quot;failure&quot;,
+                &quot;failure_reason&quot;: event[&quot;status&quot;].get(&quot;failureReason&quot;, &quot;&quot;),
+                &quot;app&quot;: event.get(&quot;appDisplayName&quot;, &quot;Unknown&quot;),
+                &quot;device&quot;: event.get(&quot;deviceDetail&quot;, {}).get(&quot;operatingSystem&quot;, &quot;Unknown&quot;),
+                &quot;browser&quot;: event.get(&quot;deviceDetail&quot;, {}).get(&quot;browser&quot;, &quot;Unknown&quot;),
+                &quot;mfa_result&quot;: event.get(&quot;authenticationDetails&quot;, [{}])[0].get(&quot;succeeded&quot;, None),
+                &quot;risk_level&quot;: event.get(&quot;riskLevelDuringSignIn&quot;, &quot;none&quot;),
+                &quot;client_app&quot;: event.get(&quot;clientAppUsed&quot;, &quot;Unknown&quot;),
+                &quot;source&quot;: &quot;azure_ad&quot;
+            })
+        elif log_source == &quot;okta&quot;:
+            normalized.append({
+                &quot;timestamp&quot;: event[&quot;published&quot;],
+                &quot;user&quot;: event[&quot;actor&quot;][&quot;alternateId&quot;],
+                &quot;source_ip&quot;: event[&quot;client&quot;][&quot;ipAddress&quot;],
+                &quot;location&quot;: {
+                    &quot;city&quot;: event[&quot;client&quot;].get(&quot;geographicalContext&quot;, {}).get(&quot;city&quot;),
+                    &quot;state&quot;: event[&quot;client&quot;].get(&quot;geographicalContext&quot;, {}).get(&quot;state&quot;),
+                    &quot;country&quot;: event[&quot;client&quot;].get(&quot;geographicalContext&quot;, {}).get(&quot;country&quot;),
+                    &quot;lat&quot;: event[&quot;client&quot;].get(&quot;geographicalContext&quot;, {}).get(&quot;geolocation&quot;, {}).get(&quot;lat&quot;),
+                    &quot;lon&quot;: event[&quot;client&quot;].get(&quot;geographicalContext&quot;, {}).get(&quot;geolocation&quot;, {}).get(&quot;lon&quot;)
+                },
+                &quot;result&quot;: &quot;success&quot; if event[&quot;outcome&quot;][&quot;result&quot;] == &quot;SUCCESS&quot; else &quot;failure&quot;,
+                &quot;failure_reason&quot;: event[&quot;outcome&quot;].get(&quot;reason&quot;, &quot;&quot;),
+                &quot;app&quot;: event.get(&quot;target&quot;, [{}])[0].get(&quot;displayName&quot;, &quot;Unknown&quot;),
+                &quot;device&quot;: event[&quot;client&quot;].get(&quot;device&quot;, &quot;Unknown&quot;),
+                &quot;browser&quot;: event[&quot;client&quot;].get(&quot;userAgent&quot;, {}).get(&quot;browser&quot;, &quot;Unknown&quot;),
+                &quot;source&quot;: &quot;okta&quot;
+            })
+        elif log_source == &quot;windows_ad&quot;:
+            normalized.append({
+                &quot;timestamp&quot;: event[&quot;TimeCreated&quot;],
+                &quot;user&quot;: event[&quot;TargetUserName&quot;],
+                &quot;source_ip&quot;: event.get(&quot;IpAddress&quot;, &quot;&quot;),
+                &quot;location&quot;: None,  # Requires GeoIP enrichment
+                &quot;result&quot;: &quot;success&quot; if event[&quot;EventId&quot;] in [4624, 4648] else &quot;failure&quot;,
+                &quot;failure_reason&quot;: event.get(&quot;FailureReason&quot;, &quot;&quot;),
+                &quot;logon_type&quot;: event.get(&quot;LogonType&quot;, &quot;&quot;),
+                &quot;source&quot;: &quot;windows_ad&quot;
+            })
+
+    return pd.DataFrame(normalized)
+
+# Enrich with GeoIP data for Windows AD logs missing location
+import geoip2.database
+
+def enrich_geoip(df, geoip_db_path=&quot;/opt/geoip/GeoLite2-City.mmdb&quot;):
+    &quot;&quot;&quot;Add geolocation data to events missing location information.&quot;&quot;&quot;
+    reader = geoip2.database.Reader(geoip_db_path)
+
+    for idx, row in df.iterrows():
+        if row[&quot;location&quot;] is None and row[&quot;source_ip&quot;]:
+            try:
+                response = reader.city(row[&quot;source_ip&quot;])
+                df.at[idx, &quot;location&quot;] = {
+                    &quot;city&quot;: response.city.name,
+                    &quot;country&quot;: response.country.iso_code,
+                    &quot;lat&quot;: response.location.latitude,
+                    &quot;lon&quot;: response.location.longitude
+                }
+            except Exception:
+                pass
+
+    reader.close()
+    return df</code></pre>
+<h3 id="s-step-2-detect-impossible-travel-anomalies">Step 2: Detect Impossible Travel Anomalies</h3>
+<p>Identify logins from geographically impossible locations:</p>
+<pre tabindex="0"><code>from math import radians, sin, cos, sqrt, atan2
+from datetime import datetime
+
+def haversine_distance(lat1, lon1, lat2, lon2):
+    &quot;&quot;&quot;Calculate great-circle distance between two points in km.&quot;&quot;&quot;
+    R = 6371  # Earth's radius in kilometers
+
+    lat1, lon1, lat2, lon2 = map(radians, [lat1, lon1, lat2, lon2])
+    dlat = lat2 - lat1
+    dlon = lon2 - lon1
+
+    a = sin(dlat/2)**2 + cos(lat1) * cos(lat2) * sin(dlon/2)**2
+    c = 2 * atan2(sqrt(a), sqrt(1-a))
+
+    return R * c
+
+def detect_impossible_travel(df, max_speed_kmh=900):
+    &quot;&quot;&quot;
+    Detect impossible travel events where a user authenticates from
+    two locations faster than physically possible.
+
+    max_speed_kmh: Maximum realistic travel speed (900 km/h ~= commercial flight)
+    &quot;&quot;&quot;
+    alerts = []
+
+    # Sort by user and timestamp
+    df_sorted = df.sort_values([&quot;user&quot;, &quot;timestamp&quot;])
+
+    for user, user_events in df_sorted.groupby(&quot;user&quot;):
+        successful_events = user_events[user_events[&quot;result&quot;] == &quot;success&quot;]
+
+        for i in range(1, len(successful_events)):
+            prev = successful_events.iloc[i-1]
+            curr = successful_events.iloc[i]
+
+            # Skip if location data is missing
+            if not prev.get(&quot;location&quot;) or not curr.get(&quot;location&quot;):
+                continue
+            if not prev[&quot;location&quot;].get(&quot;lat&quot;) or not curr[&quot;location&quot;].get(&quot;lat&quot;):
+                continue
+
+            # Calculate distance and time delta
+            distance_km = haversine_distance(
+                prev[&quot;location&quot;][&quot;lat&quot;], prev[&quot;location&quot;][&quot;lon&quot;],
+                curr[&quot;location&quot;][&quot;lat&quot;], curr[&quot;location&quot;][&quot;lon&quot;]
+            )
+
+            time_diff = (pd.Timestamp(curr[&quot;timestamp&quot;]) -
+                        pd.Timestamp(prev[&quot;timestamp&quot;])).total_seconds() / 3600
+
+            if time_diff &lt;= 0:
+                continue
+
+            required_speed = distance_km / time_diff
+
+            # Flag if required speed exceeds maximum realistic travel
+            if required_speed &gt; max_speed_kmh and distance_km &gt; 100:
+                alerts.append({
+                    &quot;alert_type&quot;: &quot;IMPOSSIBLE_TRAVEL&quot;,
+                    &quot;severity&quot;: &quot;HIGH&quot;,
+                    &quot;user&quot;: user,
+                    &quot;timestamp&quot;: curr[&quot;timestamp&quot;],
+                    &quot;details&quot;: {
+                        &quot;location_1&quot;: f&quot;{prev['location']['city']}, {prev['location']['country']}&quot;,
+                        &quot;location_2&quot;: f&quot;{curr['location']['city']}, {curr['location']['country']}&quot;,
+                        &quot;time_1&quot;: prev[&quot;timestamp&quot;],
+                        &quot;time_2&quot;: curr[&quot;timestamp&quot;],
+                        &quot;distance_km&quot;: round(distance_km, 1),
+                        &quot;time_hours&quot;: round(time_diff, 2),
+                        &quot;required_speed_kmh&quot;: round(required_speed, 1),
+                        &quot;source_ip_1&quot;: prev[&quot;source_ip&quot;],
+                        &quot;source_ip_2&quot;: curr[&quot;source_ip&quot;]
+                    }
+                })
+
+    return alerts
+
+# Run impossible travel detection
+travel_alerts = detect_impossible_travel(auth_df)
+print(f&quot;Impossible travel alerts: {len(travel_alerts)}&quot;)
+for alert in travel_alerts:
+    print(f&quot;  [{alert['severity']}] {alert['user']}: &quot;
+          f&quot;{alert['details']['location_1']} -&gt; {alert['details']['location_2']} &quot;
+          f&quot;({alert['details']['distance_km']} km in {alert['details']['time_hours']}h)&quot;)</code></pre>
+<h3 id="s-step-3-detect-brute-force-and-password-spraying">Step 3: Detect Brute Force and Password Spraying</h3>
+<p>Identify credential attack patterns across authentication logs:</p>
+<pre tabindex="0"><code>from collections import Counter
+
+def detect_brute_force(df, threshold_failures=10, window_minutes=10):
+    &quot;&quot;&quot;
+    Detect brute force attacks: many failed attempts against
+    a single account in a short time window.
+    &quot;&quot;&quot;
+    alerts = []
+    failed = df[df[&quot;result&quot;] == &quot;failure&quot;].copy()
+    failed[&quot;timestamp&quot;] = pd.to_datetime(failed[&quot;timestamp&quot;])
+
+    for user, user_fails in failed.groupby(&quot;user&quot;):
+        user_fails_sorted = user_fails.sort_values(&quot;timestamp&quot;)
+
+        # Sliding window analysis
+        for i, row in user_fails_sorted.iterrows():
+            window_start = row[&quot;timestamp&quot;]
+            window_end = window_start + timedelta(minutes=window_minutes)
+
+            window_events = user_fails_sorted[
+                (user_fails_sorted[&quot;timestamp&quot;] &gt;= window_start) &amp;
+                (user_fails_sorted[&quot;timestamp&quot;] &lt;= window_end)
+            ]
+
+            if len(window_events) &gt;= threshold_failures:
+                source_ips = window_events[&quot;source_ip&quot;].unique()
+                alerts.append({
+                    &quot;alert_type&quot;: &quot;BRUTE_FORCE&quot;,
+                    &quot;severity&quot;: &quot;HIGH&quot;,
+                    &quot;user&quot;: user,
+                    &quot;timestamp&quot;: str(window_start),
+                    &quot;details&quot;: {
+                        &quot;failed_attempts&quot;: len(window_events),
+                        &quot;window_minutes&quot;: window_minutes,
+                        &quot;source_ips&quot;: list(source_ips),
+                        &quot;distributed&quot;: len(source_ips) &gt; 1,
+                        &quot;failure_reasons&quot;: dict(Counter(window_events[&quot;failure_reason&quot;]))
+                    }
+                })
+                break  # One alert per user per detection pass
+
+    return alerts
+
+def detect_password_spray(df, threshold_users=10, window_minutes=30):
+    &quot;&quot;&quot;
+    Detect password spraying: failed logins against many different
+    accounts from the same source in a short window (1-2 attempts per user).
+    &quot;&quot;&quot;
+    alerts = []
+    failed = df[df[&quot;result&quot;] == &quot;failure&quot;].copy()
+    failed[&quot;timestamp&quot;] = pd.to_datetime(failed[&quot;timestamp&quot;])
+
+    for source_ip, ip_events in failed.groupby(&quot;source_ip&quot;):
+        ip_events_sorted = ip_events.sort_values(&quot;timestamp&quot;)
+
+        for i, row in ip_events_sorted.iterrows():
+            window_start = row[&quot;timestamp&quot;]
+            window_end = window_start + timedelta(minutes=window_minutes)
+
+            window_events = ip_events_sorted[
+                (ip_events_sorted[&quot;timestamp&quot;] &gt;= window_start) &amp;
+                (ip_events_sorted[&quot;timestamp&quot;] &lt;= window_end)
+            ]
+
+            unique_users = window_events[&quot;user&quot;].nunique()
+            attempts_per_user = len(window_events) / unique_users if unique_users &gt; 0 else 0
+
+            # Password spray: many users targeted, few attempts per user
+            if unique_users &gt;= threshold_users and attempts_per_user &lt;= 3:
+                # Check if any succeeded (compromised account)
+                success_after = df[
+                    (df[&quot;source_ip&quot;] == source_ip) &amp;
+                    (df[&quot;result&quot;] == &quot;success&quot;) &amp;
+                    (pd.to_datetime(df[&quot;timestamp&quot;]) &gt; window_start) &amp;
+                    (pd.to_datetime(df[&quot;timestamp&quot;]) &lt; window_end + timedelta(hours=1))
+                ]
+
+                alerts.append({
+                    &quot;alert_type&quot;: &quot;PASSWORD_SPRAY&quot;,
+                    &quot;severity&quot;: &quot;CRITICAL&quot; if len(success_after) &gt; 0 else &quot;HIGH&quot;,
+                    &quot;timestamp&quot;: str(window_start),
+                    &quot;details&quot;: {
+                        &quot;source_ip&quot;: source_ip,
+                        &quot;targeted_users&quot;: unique_users,
+                        &quot;total_attempts&quot;: len(window_events),
+                        &quot;avg_attempts_per_user&quot;: round(attempts_per_user, 1),
+                        &quot;window_minutes&quot;: window_minutes,
+                        &quot;successful_logins_after&quot;: len(success_after),
+                        &quot;compromised_accounts&quot;: list(success_after[&quot;user&quot;].unique()) if len(success_after) &gt; 0 else []
+                    }
+                })
+                break
+
+    return alerts
+
+# Run detections
+brute_force_alerts = detect_brute_force(auth_df)
+spray_alerts = detect_password_spray(auth_df)
+print(f&quot;Brute force alerts: {len(brute_force_alerts)}&quot;)
+print(f&quot;Password spray alerts: {len(spray_alerts)}&quot;)</code></pre>
+<h3 id="s-step-4-build-behavioral-baselines-and-detect-deviations">Step 4: Build Behavioral Baselines and Detect Deviations</h3>
+<p>Create user behavioral profiles and flag statistical anomalies:</p>
+<pre tabindex="0"><code>import numpy as np
+from scipy import stats
+from sklearn.ensemble import IsolationForest
+
+def build_user_baseline(df, user, lookback_days=90):
+    &quot;&quot;&quot;Build behavioral baseline for a specific user.&quot;&quot;&quot;
+    user_events = df[df[&quot;user&quot;] == user].copy()
+    user_events[&quot;timestamp&quot;] = pd.to_datetime(user_events[&quot;timestamp&quot;])
+    user_events[&quot;hour&quot;] = user_events[&quot;timestamp&quot;].dt.hour
+    user_events[&quot;day_of_week&quot;] = user_events[&quot;timestamp&quot;].dt.dayofweek
+
+    baseline = {
+        &quot;user&quot;: user,
+        &quot;typical_hours&quot;: {
+            &quot;start&quot;: int(user_events[&quot;hour&quot;].quantile(0.05)),
+            &quot;end&quot;: int(user_events[&quot;hour&quot;].quantile(0.95)),
+            &quot;mean&quot;: float(user_events[&quot;hour&quot;].mean()),
+            &quot;std&quot;: float(user_events[&quot;hour&quot;].std())
+        },
+        &quot;typical_days&quot;: list(user_events[&quot;day_of_week&quot;].mode().values),
+        &quot;typical_ips&quot;: list(user_events[&quot;source_ip&quot;].value_counts().head(10).index),
+        &quot;typical_locations&quot;: list(
+            user_events[&quot;location&quot;].apply(
+                lambda x: x.get(&quot;country&quot;) if isinstance(x, dict) else None
+            ).dropna().value_counts().head(5).index
+        ),
+        &quot;typical_apps&quot;: list(user_events[&quot;app&quot;].value_counts().head(10).index),
+        &quot;typical_devices&quot;: list(user_events[&quot;device&quot;].value_counts().head(5).index),
+        &quot;avg_daily_logins&quot;: float(
+            user_events.groupby(user_events[&quot;timestamp&quot;].dt.date).size().mean()
+        ),
+        &quot;std_daily_logins&quot;: float(
+            user_events.groupby(user_events[&quot;timestamp&quot;].dt.date).size().std()
+        ),
+        &quot;failure_rate&quot;: float(
+            (user_events[&quot;result&quot;] == &quot;failure&quot;).mean()
+        )
+    }
+
+    return baseline
+
+def detect_behavioral_anomalies(event, baseline):
+    &quot;&quot;&quot;Compare a new authentication event against user baseline.&quot;&quot;&quot;
+    anomalies = []
+    event_time = pd.Timestamp(event[&quot;timestamp&quot;])
+
+    # Off-hours login detection
+    hour = event_time.hour
+    if baseline[&quot;typical_hours&quot;][&quot;std&quot;] &gt; 0:
+        z_score = abs(hour - baseline[&quot;typical_hours&quot;][&quot;mean&quot;]) / baseline[&quot;typical_hours&quot;][&quot;std&quot;]
+        if z_score &gt; 2.5:
+            anomalies.append({
+                &quot;type&quot;: &quot;OFF_HOURS_LOGIN&quot;,
+                &quot;severity&quot;: &quot;MEDIUM&quot;,
+                &quot;detail&quot;: f&quot;Login at {hour}:00 (baseline: {baseline['typical_hours']['start']}:00-{baseline['typical_hours']['end']}:00)&quot;,
+                &quot;z_score&quot;: round(z_score, 2)
+            })
+
+    # New source IP
+    if event[&quot;source_ip&quot;] not in baseline[&quot;typical_ips&quot;]:
+        anomalies.append({
+            &quot;type&quot;: &quot;NEW_SOURCE_IP&quot;,
+            &quot;severity&quot;: &quot;MEDIUM&quot;,
+            &quot;detail&quot;: f&quot;Login from unknown IP: {event['source_ip']}&quot;
+        })
+
+    # New country
+    if event.get(&quot;location&quot;) and isinstance(event[&quot;location&quot;], dict):
+        country = event[&quot;location&quot;].get(&quot;country&quot;)
+        if country and country not in baseline[&quot;typical_locations&quot;]:
+            anomalies.append({
+                &quot;type&quot;: &quot;NEW_COUNTRY&quot;,
+                &quot;severity&quot;: &quot;HIGH&quot;,
+                &quot;detail&quot;: f&quot;Login from new country: {country}&quot;
+            })
+
+    # New application
+    if event.get(&quot;app&quot;) and event[&quot;app&quot;] not in baseline[&quot;typical_apps&quot;]:
+        anomalies.append({
+            &quot;type&quot;: &quot;NEW_APPLICATION&quot;,
+            &quot;severity&quot;: &quot;LOW&quot;,
+            &quot;detail&quot;: f&quot;Access to new application: {event['app']}&quot;
+        })
+
+    # New device
+    if event.get(&quot;device&quot;) and event[&quot;device&quot;] not in baseline[&quot;typical_devices&quot;]:
+        anomalies.append({
+            &quot;type&quot;: &quot;NEW_DEVICE&quot;,
+            &quot;severity&quot;: &quot;MEDIUM&quot;,
+            &quot;detail&quot;: f&quot;Login from new device: {event['device']}&quot;
+        })
+
+    # Weekend login for weekday-only users
+    if event_time.dayofweek &gt;= 5 and 5 not in baseline[&quot;typical_days&quot;] and 6 not in baseline[&quot;typical_days&quot;]:
+        anomalies.append({
+            &quot;type&quot;: &quot;WEEKEND_LOGIN&quot;,
+            &quot;severity&quot;: &quot;LOW&quot;,
+            &quot;detail&quot;: f&quot;Weekend login detected (typical days: {baseline['typical_days']})&quot;
+        })
+
+    return anomalies
+
+def isolation_forest_anomaly_detection(df):
+    &quot;&quot;&quot;Use Isolation Forest for multivariate anomaly detection.&quot;&quot;&quot;
+    # Feature engineering
+    features_df = df.copy()
+    features_df[&quot;timestamp&quot;] = pd.to_datetime(features_df[&quot;timestamp&quot;])
+    features_df[&quot;hour&quot;] = features_df[&quot;timestamp&quot;].dt.hour
+    features_df[&quot;day_of_week&quot;] = features_df[&quot;timestamp&quot;].dt.dayofweek
+    features_df[&quot;is_failure&quot;] = (features_df[&quot;result&quot;] == &quot;failure&quot;).astype(int)
+
+    # Encode categorical features
+    features_df[&quot;ip_frequency&quot;] = features_df.groupby(&quot;source_ip&quot;)[&quot;source_ip&quot;].transform(&quot;count&quot;)
+    features_df[&quot;user_frequency&quot;] = features_df.groupby(&quot;user&quot;)[&quot;user&quot;].transform(&quot;count&quot;)
+
+    feature_columns = [&quot;hour&quot;, &quot;day_of_week&quot;, &quot;is_failure&quot;, &quot;ip_frequency&quot;, &quot;user_frequency&quot;]
+    X = features_df[feature_columns].fillna(0)
+
+    # Train Isolation Forest
+    model = IsolationForest(
+        n_estimators=200,
+        contamination=0.01,  # Expect 1% anomaly rate
+        random_state=42,
+        n_jobs=-1
+    )
+    features_df[&quot;anomaly_score&quot;] = model.fit_predict(X)
+    features_df[&quot;anomaly_probability&quot;] = model.score_samples(X)
+
+    # Extract anomalies (labeled as -1)
+    anomalies = features_df[features_df[&quot;anomaly_score&quot;] == -1]
+
+    return anomalies.sort_values(&quot;anomaly_probability&quot;)</code></pre>
+<h3 id="s-step-5-implement-siem-detection-rules">Step 5: Implement SIEM Detection Rules</h3>
+<p>Deploy detection rules for common authentication attack patterns:</p>
+<pre tabindex="0"><code># Splunk SPL queries for authentication anomaly detection
+
+# 1. Brute Force Detection
+# name: Authentication Brute Force - Multiple Failed Logins
+# severity: high
+brute_force_spl: |
+  index=auth sourcetype IN (&quot;azure:aad:signin&quot;, &quot;okta:im:log&quot;, &quot;WinEventLog:Security&quot;)
+  (result=&quot;failure&quot; OR EventCode=4625)
+  | bin _time span=10m
+  | stats count as failed_attempts dc(src_ip) as unique_ips
+    values(src_ip) as source_ips
+    latest(_time) as last_attempt
+    by user _time
+  | where failed_attempts &gt;= 10
+  | eval alert_type=if(unique_ips &gt; 3, &quot;Distributed Brute Force&quot;, &quot;Standard Brute Force&quot;)
+
+# 2. Password Spray Detection
+# name: Password Spray Attack - Multiple Users Same Source
+# severity: critical
+password_spray_spl: |
+  index=auth sourcetype IN (&quot;azure:aad:signin&quot;, &quot;okta:im:log&quot;)
+  result=&quot;failure&quot;
+  | bin _time span=30m
+  | stats dc(user) as targeted_users count as total_attempts
+    values(user) as users_targeted
+    by src_ip _time
+  | where targeted_users &gt;= 10
+  | eval attempts_per_user = round(total_attempts / targeted_users, 1)
+  | where attempts_per_user &lt;= 3
+  | eval severity=if(targeted_users &gt; 50, &quot;CRITICAL&quot;, &quot;HIGH&quot;)
+
+# 3. Impossible Travel Detection
+# name: Impossible Travel - Geographically Inconsistent Logins
+# severity: high
+impossible_travel_spl: |
+  index=auth result=&quot;success&quot;
+  | iplocation src_ip
+  | sort user _time
+  | streamstats current=f last(lat) as prev_lat last(lon) as prev_lon
+    last(_time) as prev_time last(City) as prev_city last(Country) as prev_country
+    by user
+  | where isnotnull(prev_lat) AND isnotnull(lat)
+  | eval distance_km = 6371 * 2 * asin(sqrt(
+      pow(sin((lat - prev_lat) * pi() / 360), 2) +
+      cos(prev_lat * pi() / 180) * cos(lat * pi() / 180) *
+      pow(sin((lon - prev_lon) * pi() / 360), 2)))
+  | eval time_hours = (_time - prev_time) / 3600
+  | eval required_speed = distance_km / time_hours
+  | where required_speed &gt; 900 AND distance_km &gt; 100
+
+# 4. Credential Stuffing Detection
+# name: Credential Stuffing - High Volume Failed Logins with Some Successes
+# severity: critical
+credential_stuffing_spl: |
+  index=auth
+  | bin _time span=1h
+  | stats count(eval(result=&quot;failure&quot;)) as failures
+    count(eval(result=&quot;success&quot;)) as successes
+    dc(user) as unique_users
+    dc(src_ip) as unique_ips
+    by src_ip _time
+  | where failures &gt; 100 AND successes &gt; 0 AND unique_users &gt; 20
+  | eval success_rate = round(successes / (failures + successes) * 100, 2)
+  | where success_rate &lt; 5</code></pre>
+<h3 id="s-step-6-correlate-and-score-authentication-anomalies">Step 6: Correlate and Score Authentication Anomalies</h3>
+<p>Combine multiple detection signals into risk scores:</p>
+<pre tabindex="0"><code>def calculate_auth_risk_score(user, alerts, baseline):
+    &quot;&quot;&quot;
+    Calculate composite risk score for authentication events.
+    Combines multiple anomaly signals with weighted scoring.
+    &quot;&quot;&quot;
+    score = 0
+    risk_factors = []
+
+    weights = {
+        &quot;IMPOSSIBLE_TRAVEL&quot;: 40,
+        &quot;PASSWORD_SPRAY&quot;: 35,
+        &quot;BRUTE_FORCE&quot;: 30,
+        &quot;CREDENTIAL_STUFFING&quot;: 35,
+        &quot;NEW_COUNTRY&quot;: 25,
+        &quot;OFF_HOURS_LOGIN&quot;: 15,
+        &quot;NEW_SOURCE_IP&quot;: 10,
+        &quot;NEW_DEVICE&quot;: 10,
+        &quot;NEW_APPLICATION&quot;: 5,
+        &quot;WEEKEND_LOGIN&quot;: 5,
+        &quot;MFA_BYPASS&quot;: 45,
+        &quot;LEGACY_PROTOCOL&quot;: 20
+    }
+
+    for alert in alerts:
+        alert_type = alert.get(&quot;type&quot;) or alert.get(&quot;alert_type&quot;)
+        weight = weights.get(alert_type, 10)
+
+        # Adjust weight based on severity
+        severity_multiplier = {
+            &quot;CRITICAL&quot;: 2.0,
+            &quot;HIGH&quot;: 1.5,
+            &quot;MEDIUM&quot;: 1.0,
+            &quot;LOW&quot;: 0.5
+        }
+        severity = alert.get(&quot;severity&quot;, &quot;MEDIUM&quot;)
+        adjusted_weight = weight * severity_multiplier.get(severity, 1.0)
+
+        score += adjusted_weight
+        risk_factors.append({
+            &quot;factor&quot;: alert_type,
+            &quot;weight&quot;: adjusted_weight,
+            &quot;detail&quot;: alert.get(&quot;detail&quot;, alert.get(&quot;details&quot;, &quot;&quot;))
+        })
+
+    # Normalize score to 0-100
+    normalized_score = min(100, score)
+
+    # Determine risk level
+    if normalized_score &gt;= 80:
+        risk_level = &quot;CRITICAL&quot;
+        recommended_action = &quot;Immediate account suspension and investigation&quot;
+    elif normalized_score &gt;= 60:
+        risk_level = &quot;HIGH&quot;
+        recommended_action = &quot;Force MFA re-enrollment and notify SOC&quot;
+    elif normalized_score &gt;= 40:
+        risk_level = &quot;MEDIUM&quot;
+        recommended_action = &quot;Require step-up authentication&quot;
+    elif normalized_score &gt;= 20:
+        risk_level = &quot;LOW&quot;
+        recommended_action = &quot;Monitor and log for trend analysis&quot;
+    else:
+        risk_level = &quot;INFORMATIONAL&quot;
+        recommended_action = &quot;No action required&quot;
+
+    return {
+        &quot;user&quot;: user,
+        &quot;risk_score&quot;: normalized_score,
+        &quot;risk_level&quot;: risk_level,
+        &quot;recommended_action&quot;: recommended_action,
+        &quot;risk_factors&quot;: sorted(risk_factors, key=lambda x: x[&quot;weight&quot;], reverse=True),
+        &quot;timestamp&quot;: datetime.utcnow().isoformat()
+    }</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>Impossible Travel</strong></td>
+<td>Authentication anomaly where a user logs in from two geographically distant locations within a timeframe that makes physical travel impossible</td>
+</tr>
+<tr>
+<td><strong>Password Spraying</strong></td>
+<td>Credential attack that tries a small number of commonly used passwords against many accounts to avoid lockout thresholds</td>
+</tr>
+<tr>
+<td><strong>Credential Stuffing</strong></td>
+<td>Automated attack using stolen username/password pairs from data breaches to gain unauthorized access to accounts</td>
+</tr>
+<tr>
+<td><strong>UEBA</strong></td>
+<td>User and Entity Behavior Analytics technology that builds behavioral baselines and detects deviations using machine learning and statistical analysis</td>
+</tr>
+<tr>
+<td><strong>Behavioral Baseline</strong></td>
+<td>Statistical profile of a user&#39;s normal authentication patterns including typical hours, locations, devices, and applications</td>
+</tr>
+<tr>
+<td><strong>Isolation Forest</strong></td>
+<td>Unsupervised machine learning algorithm that detects anomalies by isolating observations that differ from the majority of data points</td>
+</tr>
+<tr>
+<td><strong>Risk Score</strong></td>
+<td>Composite numerical value aggregating multiple anomaly signals with weighted scoring to prioritize authentication threats</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>Microsoft Sentinel UEBA</strong>: Cloud-native SIEM with built-in entity behavior analytics for Azure AD and multi-cloud authentication anomaly detection</li>
+<li><strong>Exabeam Advanced Analytics</strong>: UEBA platform using machine learning for user session analysis and automated threat timeline construction</li>
+<li><strong>Splunk UBA</strong>: Behavioral analytics add-on for Splunk providing pre-built authentication anomaly models and risk scoring</li>
+<li><strong>Elastic SIEM ML Jobs</strong>: Machine learning anomaly detection jobs for authentication log analysis in the Elastic Stack</li>
+</ul>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<h3 id="s-scenario-detecting-compromised-executive-account-after-password-spray">Scenario: Detecting Compromised Executive Account After Password Spray</h3>
+<p><strong>Context</strong>: SOC observes a spike in failed authentication attempts from a cloud VPS IP address targeting 200+ accounts. Two hours later, an executive account shows successful authentication from the same IP range followed by mailbox rule creation and data exfiltration.</p>
+<p><strong>Approach</strong>:</p>
+<ol>
+<li>Run password spray detection across the timeframe to identify all targeted accounts</li>
+<li>Cross-reference targeted accounts with subsequent successful logins from related IP ranges</li>
+<li>Build behavioral baseline for the executive account and flag all deviations</li>
+<li>Check for impossible travel between the executive&#39;s last legitimate login and the attacker&#39;s session</li>
+<li>Identify post-compromise activity: mailbox rules, file downloads, delegated access changes</li>
+<li>Calculate composite risk score combining password spray, new IP, off-hours login, and new device signals</li>
+<li>Trigger automated response: force session termination, disable account, notify manager</li>
+</ol>
+<p><strong>Pitfalls</strong>:</p>
+<ul>
+<li>Relying on single-signal detection (failed logins only) misses successful spray results</li>
+<li>Not correlating across identity providers when users have accounts in multiple IdPs</li>
+<li>Static thresholds that do not account for legitimate VPN IP changes or travel</li>
+<li>Ignoring successful authentications after the spray window closes (attackers may wait before using credentials)</li>
+</ul>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>AUTHENTICATION ANOMALY DETECTION REPORT
+=========================================
+Analysis Period:   2026-02-01 to 2026-02-24
+Total Auth Events: 2,847,392
+Users Monitored:   3,847
+Alert Sources:     Azure AD, Okta, Windows AD
+
+THREAT DETECTION SUMMARY
+Password Spray Attacks:    3
+Brute Force Attacks:       12
+Impossible Travel:         8
+Credential Stuffing:       1
+Behavioral Anomalies:      47
+
+HIGH-RISK ACCOUNTS
+[CRITICAL] j.smith@corp.com     Score: 92
+  - Impossible travel: Chicago -&gt; Moscow (7,876 km in 0.5h)
+  - Password spray target followed by successful login
+  - New device and browser fingerprint
+  - Off-hours access to SharePoint and email
+  Action: Account suspended, SOC investigation initiated
+
+[HIGH] m.johnson@corp.com       Score: 67
+  - Login from new country (Brazil)
+  - New source IP not matching VPN ranges
+  - Access to HR application outside normal pattern
+  Action: MFA re-enrollment required, manager notified
+
+[MEDIUM] a.williams@corp.com    Score: 38
+  - Weekend login at 03:00 UTC
+  - New device (Linux, typically Windows user)
+  Action: Step-up authentication applied
+
+ATTACK CAMPAIGN DETAILS
+Password Spray Campaign #1:
+  Source:            185.220.101.x/24 (Tor exit node)
+  Targeted Users:    247
+  Success Rate:      0.8% (2 accounts compromised)
+  Compromised:       j.smith@corp.com, r.davis@corp.com
+  Duration:          45 minutes
+  Pattern:           2 attempts per user, 3-second interval</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/identity-access-management">Identity access management</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>detecting-anomalous-authentication-patterns</code></li>
+<li>MITRE ATT&amp;CK: T1110, T1110.003, T1110.004, T1078, T1021</li>
+<li>NIST CSF: PR.AA-01, PR.AA-02, PR.AA-05, PR.AA-06</li>
+<li>Tools: <a href="/wiki/security-tools#t-microsoft-sentinel-ueba">Microsoft Sentinel UEBA</a>, <a href="/wiki/security-tools#t-exabeam-advanced-analytics">Exabeam Advanced Analytics</a>, <a href="/wiki/security-tools#t-splunk-uba">Splunk UBA</a>, <a href="/wiki/security-tools#t-elastic-siem-ml-jobs">Elastic SIEM ML Jobs</a></li>
+<li><a href="/skills/detecting-anomalous-authentication-patterns/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/detecting-business-email-compromise-with-ai">Detecting Business Email Compromise with AI</a></li><li><a href="/wiki/guides/hunting-credential-stuffing-attacks">Hunting Credential Stuffing Attacks</a></li><li><a href="/wiki/guides/detecting-rdp-brute-force-attacks">Detecting RDP Brute Force Attacks</a></li><li><a href="/wiki/guides/performing-api-rate-limiting-bypass">Performing API Rate Limiting Bypass</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/detecting-insider-data-exfiltration-via-dlp">Detecting Insider Data Exfiltration via DLP</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

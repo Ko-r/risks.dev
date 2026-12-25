@@ -1,0 +1,314 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Implementing Kubernetes Network Policy with Calico | risks.dev</title>
+<meta name="description" content="Installs Calico as the cluster CNI and writes standard Kubernetes NetworkPolicy under it, covering default-deny baselines, policy ordering and...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/implementing-kubernetes-network-policy-with-calico">
+<meta property="og:title" content="Implementing Kubernetes Network Policy with Calico | risks.dev">
+<meta property="og:description" content="Installs Calico as the cluster CNI and writes standard Kubernetes NetworkPolicy under it, covering default-deny baselines, policy ordering and...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/implementing-kubernetes-network-policy-with-calico">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/container-security">Container security</a></nav>
+<h1>Implementing Kubernetes Network Policy with Calico</h1>
+<p class="lead">Installs Calico as the cluster CNI and writes standard Kubernetes NetworkPolicy under it, covering default-deny baselines, policy ordering and precedence, service-account-based selectors, and verifying that policy is genuinely being enforced. Use when adopting Calico as the enforcement CNI, establishing a default-deny baseline, or debugging why a NetworkPolicy is not taking effect under Calico. Keywords: Calico CNI, NetworkPolicy, default deny, policy order, Felix, service account selector. Do not use for Calico-only CRDs such as GlobalNetworkPolicy or DNS egress - use implementing-container-network-policies-with-calico; for CNI-agnostic policy use implementing-network-policies-for-kubernetes.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-installing-calico">Installing Calico</a></li><li><a href="#s-kubernetes-networkpolicy">Kubernetes NetworkPolicy</a></li><li><a href="#s-calico-specific-policies">Calico-Specific Policies</a></li><li><a href="#s-calico-policy-tiers">Calico Policy Tiers</a></li><li><a href="#s-monitoring-and-troubleshooting">Monitoring and Troubleshooting</a></li><li><a href="#s-best-practices">Best Practices</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 19, 2026: installs now use fixed versions and check downloads before running them.</p>
+</blockquote>
+<h2 id="s-overview">Overview</h2>
+<p>Calico is an open-source CNI plugin that provides fine-grained network policy enforcement for Kubernetes clusters. It implements the full Kubernetes NetworkPolicy API and extends it with Calico-specific GlobalNetworkPolicy, supporting policy ordering, deny rules, and service-account-based selectors.</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When deploying or configuring implementing kubernetes network policy with calico capabilities in your environment</li>
+<li>When establishing security controls aligned to compliance requirements</li>
+<li>When building or improving security architecture for this domain</li>
+<li>When conducting security assessments that require this implementation</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Kubernetes cluster (v1.24+)</li>
+<li>Calico CNI installed (v3.26+)</li>
+<li><code>kubectl</code> and <code>calicoctl</code> CLI tools</li>
+<li>Cluster admin RBAC permissions</li>
+</ul>
+<h2 id="s-installing-calico">Installing Calico</h2>
+<h3 id="s-operator-based-installation-recommended">Operator-based Installation (Recommended)</h3>
+<pre tabindex="0"><code># Download the manifests and read them before applying anything to the cluster.
+# v3.27.0 is an older release: pick one that supports your Kubernetes version, and
+# follow that version's own install steps, at https://docs.tigera.io/calico/latest/
+for f in tigera-operator custom-resources calicoctl; do
+  curl -fsSLO &quot;https://raw.githubusercontent.com/projectcalico/calico/v3.27.0/manifests/$f.yaml&quot;
+done
+less tigera-operator.yaml custom-resources.yaml calicoctl.yaml
+
+# Install the Tigera operator
+kubectl create -f tigera-operator.yaml
+
+# Install Calico custom resources
+kubectl create -f custom-resources.yaml
+
+# Verify installation
+kubectl get pods -n calico-system
+watch kubectl get pods -n calico-system
+
+# Install calicoctl
+kubectl apply -f calicoctl.yaml</code></pre>
+<h3 id="s-verify-calico-is-running">Verify Calico is Running</h3>
+<pre tabindex="0"><code># Check Calico pods
+kubectl get pods -n calico-system
+
+# Check Calico node status
+kubectl exec -n calico-system calicoctl -- calicoctl node status
+
+# Check IP pools
+kubectl exec -n calico-system calicoctl -- calicoctl get ippool -o wide</code></pre>
+<h2 id="s-kubernetes-networkpolicy">Kubernetes NetworkPolicy</h2>
+<h3 id="s-default-deny-all-traffic">Default Deny All Traffic</h3>
+<pre tabindex="0"><code># deny-all-ingress.yaml
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress
+  namespace: production
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+
+---
+# deny-all-egress.yaml
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-egress
+  namespace: production
+spec:
+  podSelector: {}
+  policyTypes:
+    - Egress</code></pre>
+<h3 id="s-allow-specific-pod-to-pod-communication">Allow Specific Pod-to-Pod Communication</h3>
+<pre tabindex="0"><code># allow-frontend-to-backend.yaml
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-frontend-to-backend
+  namespace: production
+spec:
+  podSelector:
+    matchLabels:
+      app: backend
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: frontend
+      ports:
+        - protocol: TCP
+          port: 8080</code></pre>
+<h3 id="s-allow-dns-egress">Allow DNS Egress</h3>
+<pre tabindex="0"><code># allow-dns-egress.yaml
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-dns-egress
+  namespace: production
+spec:
+  podSelector: {}
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector: {}
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53</code></pre>
+<h3 id="s-namespace-isolation">Namespace Isolation</h3>
+<pre tabindex="0"><code># allow-same-namespace.yaml
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-same-namespace
+  namespace: production
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector: {}</code></pre>
+<h2 id="s-calico-specific-policies">Calico-Specific Policies</h2>
+<h3 id="s-globalnetworkpolicy-cluster-wide">GlobalNetworkPolicy (Cluster-Wide)</h3>
+<pre tabindex="0"><code># global-deny-external.yaml
+apiVersion: projectcalico.org/v3
+kind: GlobalNetworkPolicy
+metadata:
+  name: deny-external-ingress
+spec:
+  order: 100
+  selector: &quot;projectcalico.org/namespace != 'ingress-nginx'&quot;
+  types:
+    - Ingress
+  ingress:
+    - action: Deny
+      source:
+        nets:
+          - 0.0.0.0/0
+      destination: {}</code></pre>
+<h3 id="s-calico-networkpolicy-with-deny-rules">Calico NetworkPolicy with Deny Rules</h3>
+<pre tabindex="0"><code># calico-deny-policy.yaml
+apiVersion: projectcalico.org/v3
+kind: NetworkPolicy
+metadata:
+  name: deny-database-from-frontend
+  namespace: production
+spec:
+  order: 10
+  selector: app == 'database'
+  types:
+    - Ingress
+  ingress:
+    - action: Deny
+      source:
+        selector: app == 'frontend'
+    - action: Allow
+      source:
+        selector: app == 'backend'
+      destination:
+        ports:
+          - 5432</code></pre>
+<h3 id="s-service-account-based-policy">Service Account Based Policy</h3>
+<pre tabindex="0"><code># sa-based-policy.yaml
+apiVersion: projectcalico.org/v3
+kind: NetworkPolicy
+metadata:
+  name: allow-by-service-account
+  namespace: production
+spec:
+  selector: app == 'api'
+  ingress:
+    - action: Allow
+      source:
+        serviceAccounts:
+          names:
+            - frontend-sa
+            - monitoring-sa
+  egress:
+    - action: Allow
+      destination:
+        serviceAccounts:
+          names:
+            - database-sa</code></pre>
+<h3 id="s-host-endpoint-protection">Host Endpoint Protection</h3>
+<pre tabindex="0"><code># host-endpoint-policy.yaml
+apiVersion: projectcalico.org/v3
+kind: GlobalNetworkPolicy
+metadata:
+  name: restrict-host-ssh
+spec:
+  order: 10
+  selector: &quot;has(kubernetes.io/hostname)&quot;
+  applyOnForward: false
+  types:
+    - Ingress
+  ingress:
+    - action: Allow
+      protocol: TCP
+      source:
+        nets:
+          - 10.0.0.0/8
+      destination:
+        ports:
+          - 22
+    - action: Deny
+      protocol: TCP
+      destination:
+        ports:
+          - 22</code></pre>
+<h2 id="s-calico-policy-tiers">Calico Policy Tiers</h2>
+<pre tabindex="0"><code># security-tier.yaml
+apiVersion: projectcalico.org/v3
+kind: Tier
+metadata:
+  name: security
+spec:
+  order: 100
+
+---
+# platform-tier.yaml
+apiVersion: projectcalico.org/v3
+kind: Tier
+metadata:
+  name: platform
+spec:
+  order: 200</code></pre>
+<h2 id="s-monitoring-and-troubleshooting">Monitoring and Troubleshooting</h2>
+<pre tabindex="0"><code># List all network policies
+kubectl get networkpolicy --all-namespaces
+
+# List Calico-specific policies
+kubectl exec -n calico-system calicoctl -- calicoctl get networkpolicy --all-namespaces -o wide
+kubectl exec -n calico-system calicoctl -- calicoctl get globalnetworkpolicy -o wide
+
+# Check policy evaluation for a specific endpoint
+kubectl exec -n calico-system calicoctl -- calicoctl get workloadendpoint -n production -o yaml
+
+# View Calico logs
+kubectl logs -n calico-system -l k8s-app=calico-node --tail=100
+
+# Test connectivity
+kubectl exec -n production frontend-pod -- wget -qO- --timeout=2 http://backend-svc:8080/health</code></pre>
+<h2 id="s-best-practices">Best Practices</h2>
+<ol>
+<li><strong>Start with default deny</strong> - Apply deny-all policies to every namespace, then allow specific traffic</li>
+<li><strong>Use labels consistently</strong> - Define a labeling standard for app, tier, environment</li>
+<li><strong>Order policies</strong> - Use Calico policy ordering (<code>order</code> field) to control evaluation precedence</li>
+<li><strong>Allow DNS first</strong> - Always create DNS egress rules before applying egress deny policies</li>
+<li><strong>Use GlobalNetworkPolicy</strong> for cluster-wide security baselines</li>
+<li><strong>Test policies in staging</strong> - Validate network connectivity after applying policies</li>
+<li><strong>Monitor denied traffic</strong> - Enable Calico flow logs for visibility into blocked connections</li>
+<li><strong>Use tiers</strong> - Organize policies into security, platform, and application tiers</li>
+</ol>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/container-security">Container security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>implementing-kubernetes-network-policy-with-calico</code></li>
+<li>MITRE ATT&amp;CK: T1610, T1611, T1609, T1525</li>
+<li>NIST CSF: PR.PS-01, PR.IR-01, ID.AM-08, DE.CM-01</li>
+<li><a href="/skills/implementing-kubernetes-network-policy-with-calico/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/implementing-container-network-policies-with-calico">Implementing Container Network Policies with Calico</a></li><li><a href="/wiki/guides/implementing-microsegmentation-with-guardicore">Implementing Microsegmentation with Guardicore</a></li><li><a href="/wiki/guides/implementing-network-segmentation-with-firewall-zones">Implementing Network Segmentation with Firewall Zones</a></li><li><a href="/wiki/guides/configuring-network-segmentation-with-vlans">Configuring Network Segmentation with VLANs</a></li><li><a href="/wiki/guides/configuring-pfsense-firewall-rules">Configuring pfSense Firewall Rules</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

@@ -1,0 +1,405 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Analyzing Command-and-Control Communication | risks.dev</title>
+<meta name="description" content="Analyzes malware C2 communication over HTTP, HTTPS, DNS, and custom protocols to reverse-engineer beacon patterns, command structures, data encoding,...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/analyzing-command-and-control-communication">
+<meta property="og:title" content="Analyzing Command-and-Control Communication | risks.dev">
+<meta property="og:description" content="Analyzes malware C2 communication over HTTP, HTTPS, DNS, and custom protocols to reverse-engineer beacon patterns, command structures, data encoding,...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/analyzing-command-and-control-communication">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/malware-analysis">Malware analysis</a></nav>
+<h1>Analyzing Command-and-Control Communication</h1>
+<p class="lead">Analyzes malware C2 communication over HTTP, HTTPS, DNS, and custom protocols to reverse-engineer beacon patterns, command structures, data encoding, and infrastructure (primary servers, fallback domains, dead drops). Use after reverse engineering reveals network traffic needing protocol analysis or when building detection signatures for a framework like Cobalt Strike, Metasploit, or Sliver.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 20, 2026: replaced the CobaltStrikeParser install and example, which used a package name the tool&#39;s author doesn&#39;t own; escaped a semicolon in a Suricata rule; added the line-ending backslashes that Suricata needs in rules split over several lines.</p>
+</blockquote>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>Reverse engineering a malware sample has revealed network communication that needs protocol analysis</li>
+<li>Building network-level detection signatures for a specific C2 framework (Cobalt Strike, Metasploit, Sliver)</li>
+<li>Mapping C2 infrastructure including primary servers, fallback domains, and dead drops</li>
+<li>Analyzing encrypted or encoded C2 traffic to understand the command set and data format</li>
+<li>Attributing malware to a threat actor based on C2 infrastructure patterns and tooling</li>
+</ul>
+<p><strong>Do not use</strong> for general network anomaly detection; this is specifically for understanding known or suspected C2 protocols from malware analysis.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>PCAP capture of malware network traffic (from sandbox, network tap, or full packet capture)</li>
+<li>Wireshark/tshark for packet-level analysis</li>
+<li>Reverse engineering tools (Ghidra, dnSpy) for understanding C2 code in the malware binary</li>
+<li>Python 3.8+ with <code>scapy</code>, <code>dpkt</code>, and <code>requests</code> for protocol analysis and replay</li>
+<li>Threat intelligence databases for C2 infrastructure correlation (VirusTotal, Shodan, Censys)</li>
+<li>JA3/JA3S fingerprint databases for TLS-based C2 identification</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-identify-the-c2-channel">Step 1: Identify the C2 Channel</h3>
+<p>Determine the protocol and transport used for C2 communication:</p>
+<pre tabindex="0"><code>C2 Communication Channels:
+━━━━━━━━━━━━━━━━━━━━━━━━━
+HTTP/HTTPS:     Most common; uses standard web traffic to blend in
+                Indicators: Regular POST/GET requests, specific URI patterns, custom headers
+
+DNS:            Tunneling data through DNS queries and responses
+                Indicators: High-volume TXT queries, long subdomain names, high entropy
+
+Custom TCP/UDP: Proprietary binary protocol on non-standard port
+                Indicators: Non-HTTP traffic on high ports, unknown protocol
+
+ICMP:           Data encoded in ICMP echo/reply payloads
+                Indicators: ICMP packets with large or non-standard payloads
+
+WebSocket:      Persistent bidirectional connection for real-time C2
+                Indicators: WebSocket upgrade followed by binary frames
+
+Cloud Services: Using legitimate APIs (Telegram, Discord, Slack, GitHub)
+                Indicators: API calls to cloud services from unexpected processes
+
+Email:          SMTP/IMAP for C2 commands and data exfiltration
+                Indicators: Automated email operations from non-email processes</code></pre>
+<h3 id="s-step-2-analyze-beacon-pattern">Step 2: Analyze Beacon Pattern</h3>
+<p>Characterize the periodic communication pattern:</p>
+<pre tabindex="0"><code>from scapy.all import rdpcap, IP, TCP
+from collections import defaultdict
+import statistics
+import json
+
+packets = rdpcap(&quot;c2_traffic.pcap&quot;)
+
+# Group TCP SYN packets by destination
+connections = defaultdict(list)
+for pkt in packets:
+    if IP in pkt and TCP in pkt and (pkt[TCP].flags &amp; 0x02):
+        key = f&quot;{pkt[IP].dst}:{pkt[TCP].dport}&quot;
+        connections[key].append(float(pkt.time))
+
+# Analyze each destination for beaconing
+for dst, times in sorted(connections.items()):
+    if len(times) &lt; 3:
+        continue
+
+    intervals = [times[i+1] - times[i] for i in range(len(times)-1)]
+    avg_interval = statistics.mean(intervals)
+    stdev = statistics.stdev(intervals) if len(intervals) &gt; 1 else 0
+    jitter_pct = (stdev / avg_interval * 100) if avg_interval &gt; 0 else 0
+    duration = times[-1] - times[0]
+
+    beacon_data = {
+        &quot;destination&quot;: dst,
+        &quot;connections&quot;: len(times),
+        &quot;duration_seconds&quot;: round(duration, 1),
+        &quot;avg_interval_seconds&quot;: round(avg_interval, 1),
+        &quot;stdev_seconds&quot;: round(stdev, 1),
+        &quot;jitter_percent&quot;: round(jitter_pct, 1),
+        &quot;is_beacon&quot;: 5 &lt; avg_interval &lt; 7200 and jitter_pct &lt; 25,
+    }
+
+    if beacon_data[&quot;is_beacon&quot;]:
+        print(f&quot;[!] BEACON DETECTED: {dst}&quot;)
+        print(f&quot;    Interval: {avg_interval:.0f}s +/- {stdev:.0f}s ({jitter_pct:.0f}% jitter)&quot;)
+        print(f&quot;    Sessions: {len(times)} over {duration:.0f}s&quot;)</code></pre>
+<h3 id="s-step-3-decode-c2-protocol-structure">Step 3: Decode C2 Protocol Structure</h3>
+<p>Reverse engineer the message format from captured traffic:</p>
+<pre tabindex="0"><code># HTTP-based C2 protocol analysis
+import dpkt
+import base64
+
+with open(&quot;c2_traffic.pcap&quot;, &quot;rb&quot;) as f:
+    pcap = dpkt.pcap.Reader(f)
+
+for ts, buf in pcap:
+    eth = dpkt.ethernet.Ethernet(buf)
+    if not isinstance(eth.data, dpkt.ip.IP):
+        continue
+    ip = eth.data
+    if not isinstance(ip.data, dpkt.tcp.TCP):
+        continue
+    tcp = ip.data
+
+    if tcp.dport == 80 or tcp.dport == 443:
+        if len(tcp.data) &gt; 0:
+            try:
+                http = dpkt.http.Request(tcp.data)
+                print(f&quot;\n--- C2 REQUEST ---&quot;)
+                print(f&quot;Method: {http.method}&quot;)
+                print(f&quot;URI: {http.uri}&quot;)
+                print(f&quot;Headers: {dict(http.headers)}&quot;)
+                if http.body:
+                    print(f&quot;Body ({len(http.body)} bytes):&quot;)
+                    # Try Base64 decode
+                    try:
+                        decoded = base64.b64decode(http.body)
+                        print(f&quot;  Decoded: {decoded[:200]}&quot;)
+                    except:
+                        print(f&quot;  Raw: {http.body[:200]}&quot;)
+            except:
+                pass</code></pre>
+<h3 id="s-step-4-identify-c2-framework">Step 4: Identify C2 Framework</h3>
+<p>Match observed patterns to known C2 frameworks:</p>
+<pre tabindex="0"><code>Known C2 Framework Signatures:
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+Cobalt Strike:
+  - Default URIs: /pixel, /submit.php, /___utm.gif, /ca, /dpixel
+  - Malleable C2 profiles customize all traffic characteristics
+  - JA3: varies by profile, catalog at ja3er.com
+  - Watermark in beacon config (unique per license)
+  - Config extraction: use CobaltStrikeParser or 1768.py
+
+Metasploit/Meterpreter:
+  - Default staging URI patterns: random 4-char checksum
+  - Reverse HTTP(S) handler patterns
+  - Meterpreter TLV (Type-Length-Value) protocol structure
+
+Sliver:
+  - mTLS, HTTP, DNS, WireGuard transport options
+  - Protobuf-encoded messages
+  - Unique implant ID in communication
+
+Covenant:
+  - .NET-based C2 framework
+  - HTTP with customizable profiles
+  - Task-based command execution
+
+PoshC2:
+  - PowerShell/C# based
+  - HTTP with encrypted payloads
+  - Cookie-based session management</code></pre>
+<pre tabindex="0"><code># Extract Cobalt Strike beacon configuration from PCAP or sample
+# CobaltStrikeParser is a script, not a PyPI package
+git clone https://github.com/Sentinel-One/CobaltStrikeParser.git
+python3 -m pip install -r CobaltStrikeParser/requirements.txt
+python3 CobaltStrikeParser/parse_beacon_config.py --json suspect.exe</code></pre>
+<h3 id="s-step-5-map-c2-infrastructure">Step 5: Map C2 Infrastructure</h3>
+<p>Document the full C2 infrastructure and failover mechanisms:</p>
+<pre tabindex="0"><code># Infrastructure mapping
+import requests
+import json
+
+c2_indicators = {
+    &quot;primary_c2&quot;: &quot;185.220.101.42&quot;,
+    &quot;domains&quot;: [&quot;update.malicious.com&quot;, &quot;backup.evil.net&quot;],
+    &quot;ports&quot;: [443, 8443],
+    &quot;failover_dns&quot;: [&quot;ns1.malicious-dns.com&quot;],
+}
+
+# Enrich with Shodan
+def shodan_lookup(ip, api_key):
+    resp = requests.get(f&quot;https://api.shodan.io/shodan/host/{ip}?key={api_key}&quot;)
+    if resp.status_code == 200:
+        data = resp.json()
+        return {
+            &quot;ip&quot;: ip,
+            &quot;ports&quot;: data.get(&quot;ports&quot;, []),
+            &quot;os&quot;: data.get(&quot;os&quot;),
+            &quot;org&quot;: data.get(&quot;org&quot;),
+            &quot;asn&quot;: data.get(&quot;asn&quot;),
+            &quot;country&quot;: data.get(&quot;country_code&quot;),
+            &quot;hostnames&quot;: data.get(&quot;hostnames&quot;, []),
+            &quot;last_update&quot;: data.get(&quot;last_update&quot;),
+        }
+    return None
+
+# Enrich with passive DNS
+def pdns_lookup(domain):
+    # Using VirusTotal passive DNS
+    resp = requests.get(
+        f&quot;https://www.virustotal.com/api/v3/domains/{domain}/resolutions&quot;,
+        headers={&quot;x-apikey&quot;: VT_API_KEY}
+    )
+    if resp.status_code == 200:
+        data = resp.json()
+        resolutions = []
+        for r in data.get(&quot;data&quot;, []):
+            resolutions.append({
+                &quot;ip&quot;: r[&quot;attributes&quot;][&quot;ip_address&quot;],
+                &quot;date&quot;: r[&quot;attributes&quot;][&quot;date&quot;],
+            })
+        return resolutions
+    return []</code></pre>
+<h3 id="s-step-6-create-network-detection-signatures">Step 6: Create Network Detection Signatures</h3>
+<p>Build detection rules based on analyzed C2 characteristics:</p>
+<pre tabindex="0"><code># Suricata rules for the analyzed C2
+cat &lt;&lt; 'EOF' &gt; c2_detection.rules
+# HTTP beacon pattern
+alert http $HOME_NET any -&gt; $EXTERNAL_NET any ( \
+    msg:&quot;MALWARE MalwareX C2 HTTP Beacon&quot;; \
+    flow:established,to_server; \
+    http.method; content:&quot;POST&quot;; \
+    http.uri; content:&quot;/gate.php&quot;; startswith; \
+    http.header; content:&quot;User-Agent: Mozilla/5.0 (compatible\; MSIE 10.0)&quot;; \
+    threshold:type threshold, track by_src, count 5, seconds 600; \
+    sid:9000010; rev:1; \
+)
+
+# JA3 fingerprint match
+alert tls $HOME_NET any -&gt; $EXTERNAL_NET any ( \
+    msg:&quot;MALWARE MalwareX TLS JA3 Fingerprint&quot;; \
+    ja3.hash; content:&quot;a0e9f5d64349fb13191bc781f81f42e1&quot;; \
+    sid:9000011; rev:1; \
+)
+
+# DNS beacon detection (high-entropy subdomain)
+alert dns $HOME_NET any -&gt; any any ( \
+    msg:&quot;MALWARE Suspected DNS C2 Tunneling&quot;; \
+    dns.query; pcre:&quot;/^[a-z0-9]{20,}\./&quot;; \
+    threshold:type threshold, track by_src, count 10, seconds 60; \
+    sid:9000012; rev:1; \
+)
+
+# Certificate-based detection
+alert tls $HOME_NET any -&gt; $EXTERNAL_NET any ( \
+    msg:&quot;MALWARE MalwareX Self-Signed C2 Certificate&quot;; \
+    tls.cert_subject; content:&quot;CN=update.malicious.com&quot;; \
+    sid:9000013; rev:1; \
+)
+EOF</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>Beaconing</strong></td>
+<td>Periodic check-in communication from malware to C2 server at regular intervals, often with jitter to avoid pattern detection</td>
+</tr>
+<tr>
+<td><strong>Jitter</strong></td>
+<td>Randomization applied to beacon interval (e.g., 60s +/- 15%) to make the timing pattern less predictable and harder to detect</td>
+</tr>
+<tr>
+<td><strong>Malleable C2</strong></td>
+<td>Cobalt Strike feature allowing operators to customize all aspects of C2 traffic (URIs, headers, encoding) to mimic legitimate services</td>
+</tr>
+<tr>
+<td><strong>Dead Drop</strong></td>
+<td>Intermediate location (paste site, cloud storage, social media) where C2 commands are posted for the malware to retrieve</td>
+</tr>
+<tr>
+<td><strong>Domain Fronting</strong></td>
+<td>Using a trusted CDN domain in the TLS SNI while routing to a different backend, making C2 traffic appear to go to a legitimate service</td>
+</tr>
+<tr>
+<td><strong>Fast Flux</strong></td>
+<td>Rapidly changing DNS records for C2 domains to distribute across many IPs and resist takedown efforts</td>
+</tr>
+<tr>
+<td><strong>C2 Framework</strong></td>
+<td>Software toolkit providing C2 server, implant generator, and operator interface (Cobalt Strike, Metasploit, Sliver, Covenant)</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>Wireshark</strong>: Packet analyzer for detailed C2 protocol analysis at the packet level</li>
+<li><strong>RITA (Real Intelligence Threat Analytics)</strong>: Open-source tool analyzing Zeek logs for beacon detection and DNS tunneling</li>
+<li><strong>CobaltStrikeParser</strong>: Tool extracting Cobalt Strike beacon configuration from samples and memory dumps</li>
+<li><strong>JA3/JA3S</strong>: TLS fingerprinting method for identifying C2 frameworks by their TLS implementation characteristics</li>
+<li><strong>Shodan/Censys</strong>: Internet scanning platforms for mapping C2 infrastructure and identifying related servers</li>
+</ul>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<h3 id="s-scenario-reverse-engineering-a-custom-c2-protocol">Scenario: Reverse Engineering a Custom C2 Protocol</h3>
+<p><strong>Context</strong>: A malware sample communicates with its C2 server using an unknown binary protocol over TCP port 8443. The protocol needs to be decoded to understand the command set and build detection signatures.</p>
+<p><strong>Approach</strong>:</p>
+<ol>
+<li>Filter PCAP for TCP port 8443 conversations and extract the TCP streams</li>
+<li>Analyze the first few exchanges to identify the handshake/authentication mechanism</li>
+<li>Map the message structure (length prefix, type field, payload encoding)</li>
+<li>Cross-reference with Ghidra disassembly of the send/receive functions in the malware</li>
+<li>Identify the command dispatcher and document each command code&#39;s function</li>
+<li>Build a protocol decoder in Python for ongoing traffic analysis</li>
+<li>Create Suricata rules matching the protocol handshake or static header bytes</li>
+</ol>
+<p><strong>Pitfalls</strong>:</p>
+<ul>
+<li>Assuming the protocol is static; some C2 frameworks negotiate encryption during the handshake</li>
+<li>Not capturing enough traffic to see all command types (some commands are rare)</li>
+<li>Missing fallback C2 channels (DNS, ICMP) that activate when the primary channel fails</li>
+<li>Confusing encrypted payload data with the protocol framing structure</li>
+</ul>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>C2 COMMUNICATION ANALYSIS REPORT
+===================================
+Sample:           malware.exe (SHA-256: e3b0c44...)
+C2 Framework:     Cobalt Strike 4.9
+
+BEACON CONFIGURATION
+C2 Server:        hxxps://185.220.101[.]42/updates
+Beacon Type:      HTTPS (reverse)
+Sleep:            60 seconds
+Jitter:           15%
+User-Agent:       Mozilla/5.0 (Windows NT 10.0; Win64; x64)
+URI (GET):        /dpixel
+URI (POST):       /submit.php
+Watermark:        1234567890
+
+PROTOCOL ANALYSIS
+Transport:        HTTPS (TLS 1.2)
+JA3 Hash:         a0e9f5d64349fb13191bc781f81f42e1
+Certificate:      CN=Microsoft Update (self-signed)
+Encoding:         Base64 with XOR key 0x69
+Command Format:   [4B length][4B command_id][payload]
+
+COMMAND SET
+0x01 - Sleep          Change beacon interval
+0x02 - Shell          Execute cmd.exe command
+0x03 - Download       Transfer file from C2
+0x04 - Upload         Exfiltrate file to C2
+0x05 - Inject         Process injection
+0x06 - Keylog         Start keylogger
+0x07 - Screenshot     Capture screen
+
+INFRASTRUCTURE
+Primary:          185.220.101[.]42 (AS12345, Hosting Co, NL)
+Failover:         91.215.85[.]17 (AS67890, VPS Provider, RU)
+DNS:              update.malicious[.]com -&gt; 185.220.101[.]42
+Registrar:        NameCheap
+Registration:     2025-09-01
+
+DETECTION SIGNATURES
+SID 9000010:      HTTP beacon pattern
+SID 9000011:      JA3 TLS fingerprint
+SID 9000013:      C2 certificate match</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/malware-analysis">Malware analysis</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>analyzing-command-and-control-communication</code></li>
+<li>MITRE ATT&amp;CK: T1071.001, T1573, T1571, T1008, T1095</li>
+<li>NIST CSF: DE.AE-02, RS.AN-03, ID.RA-01, DE.CM-01</li>
+<li>Tools: <a href="/wiki/security-tools#t-wireshark">Wireshark</a>, <a href="/wiki/security-tools#t-rita-real-intelligence-threat-analytics">RITA (Real Intelligence Threat Analytics)</a>, <a href="/wiki/security-tools#t-cobaltstrikeparser">CobaltStrikeParser</a>, <a href="/wiki/security-tools#t-ja3-ja3s">JA3/JA3S</a>, <a href="/wiki/security-tools#t-shodan-censys">Shodan/Censys</a></li>
+<li><a href="/skills/analyzing-command-and-control-communication/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/analyzing-cobalt-strike-beacon-configuration">Analyzing Cobalt Strike Beacon Configuration</a></li><li><a href="/wiki/guides/hunting-for-cobalt-strike-beacons">Hunting for Cobalt Strike Beacons</a></li><li><a href="/wiki/guides/building-c2-infrastructure-with-sliver-framework">Building C2 Infrastructure with Sliver Framework</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/building-red-team-c2-infrastructure-with-havoc">Building Red Team C2 Infrastructure with Havoc</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/detecting-dnp3-protocol-anomalies">Detecting DNP3 Protocol Anomalies</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

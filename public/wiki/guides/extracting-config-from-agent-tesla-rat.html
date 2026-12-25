@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Extracting Config from Agent Tesla RAT | risks.dev</title>
+<meta name="description" content="Extracts embedded configuration from Agent Tesla RAT samples, including SMTP/FTP/Telegram exfiltration credentials, keylogger settings, and C2...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/extracting-config-from-agent-tesla-rat">
+<meta property="og:title" content="Extracting Config from Agent Tesla RAT | risks.dev">
+<meta property="og:description" content="Extracts embedded configuration from Agent Tesla RAT samples, including SMTP/FTP/Telegram exfiltration credentials, keylogger settings, and C2...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/extracting-config-from-agent-tesla-rat">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/malware-analysis">Malware analysis</a></nav>
+<h1>Extracting Config from Agent Tesla RAT</h1>
+<p class="lead">Extracts embedded configuration from Agent Tesla RAT samples, including SMTP/FTP/Telegram exfiltration credentials, keylogger settings, and C2 endpoints, via .NET decompilation and memory analysis. Use when analyzing a suspected or confirmed Agent Tesla sample and you need to recover its exfiltration channel and C2 configuration for threat intelligence or incident response.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-validation-criteria">Validation Criteria</a></li><li><a href="#s-references">References</a></li></ul></details>
+<h2 id="s-overview">Overview</h2>
+<p>Agent Tesla is a .NET-based Remote Access Trojan (RAT) and keylogger that ranked among the top 10 malware variants in 2024, impacting 6.3% of corporate networks globally. It exfiltrates stolen credentials via SMTP email, FTP upload, Telegram bot API, or Discord webhooks. The malware configuration is embedded in the .NET assembly, typically obfuscated using string encryption, resource encryption, or custom loaders that decrypt and execute Agent Tesla in memory via .NET Reflection (fileless). Configuration extraction involves decompiling the .NET assembly with dnSpy or ILSpy, identifying the decryption routine for configuration strings, and extracting SMTP server addresses, credentials, FTP endpoints, Telegram bot tokens, and targeted applications.</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When performing authorized security testing that involves extracting config from agent tesla rat</li>
+<li>When analyzing malware samples or attack artifacts in a controlled environment</li>
+<li>When conducting red team exercises or penetration testing engagements</li>
+<li>When building detection capabilities based on offensive technique understanding</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>dnSpy or ILSpy for .NET decompilation</li>
+<li>Python 3.9+ with <code>dnlib</code> or <code>pythonnet</code> for automated extraction</li>
+<li>de4dot for .NET deobfuscation</li>
+<li>Understanding of .NET IL code and Reflection</li>
+<li>Sandbox for dynamic analysis (ANY.RUN, CAPE)</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-deobfuscate-and-extract-configuration">Step 1: Deobfuscate and Extract Configuration</h3>
+<pre tabindex="0"><code>#!/usr/bin/env python3
+&quot;&quot;&quot;Extract Agent Tesla RAT configuration from .NET assemblies.&quot;&quot;&quot;
+import re
+import sys
+import json
+import base64
+import hashlib
+from pathlib import Path
+
+
+def extract_strings_from_dotnet(filepath):
+    &quot;&quot;&quot;Extract readable strings from .NET binary for config analysis.&quot;&quot;&quot;
+    with open(filepath, 'rb') as f:
+        data = f.read()
+
+    # Extract US (User Strings) heap from .NET metadata
+    strings = []
+
+    # Look for common Agent Tesla config patterns
+    patterns = {
+        &quot;smtp_server&quot;: re.compile(rb'smtp[\.\-][\w\.\-]+\.\w{2,}', re.I),
+        &quot;email&quot;: re.compile(rb'[\w\.\-]+@[\w\.\-]+\.\w{2,}'),
+        &quot;ftp_url&quot;: re.compile(rb'ftp://[\w\.\-:/]+', re.I),
+        &quot;telegram_token&quot;: re.compile(rb'\d{8,10}:[A-Za-z0-9_-]{35}'),
+        &quot;telegram_chat&quot;: re.compile(rb'(?:chat_id=|chatid[=:])[\-]?\d{5,15}', re.I),
+        &quot;discord_webhook&quot;: re.compile(rb'https://discord\.com/api/webhooks/\d+/[\w-]+'),
+        &quot;password&quot;: re.compile(rb'(?:pass(?:word)?|pwd)[=:]\s*[\w!@#$%^&amp;*]{4,}', re.I),
+        &quot;port&quot;: re.compile(rb'(?:port|smtp_port)[=:]\s*\d{2,5}', re.I),
+    }
+
+    results = {}
+    for name, pattern in patterns.items():
+        matches = pattern.findall(data)
+        if matches:
+            results[name] = [m.decode('utf-8', errors='replace') for m in matches]
+
+    # Extract Base64-encoded strings (common obfuscation)
+    b64_pattern = re.compile(rb'[A-Za-z0-9+/]{20,}={0,2}')
+    b64_decoded = []
+    for match in b64_pattern.finditer(data):
+        try:
+            decoded = base64.b64decode(match.group())
+            text = decoded.decode('utf-8', errors='strict')
+            if text.isprintable() and len(text) &gt; 5:
+                b64_decoded.append(text)
+        except Exception:
+            pass
+
+    if b64_decoded:
+        results[&quot;base64_decoded_strings&quot;] = b64_decoded[:30]
+
+    return results
+
+
+def decrypt_agenttesla_strings(data, key_hex):
+    &quot;&quot;&quot;Decrypt Agent Tesla encrypted configuration strings.&quot;&quot;&quot;
+    key = bytes.fromhex(key_hex)
+    # Agent Tesla V1: Simple XOR with key
+    decrypted_strings = []
+
+    # Find encrypted blobs (high-entropy byte sequences)
+    blob_pattern = re.compile(rb'[\x80-\xff]{16,256}')
+    for match in blob_pattern.finditer(data):
+        blob = match.group()
+        # Try XOR decryption
+        decrypted = bytes(b ^ key[i % len(key)] for i, b in enumerate(blob))
+        try:
+            text = decrypted.decode('utf-8', errors='strict')
+            if text.isprintable() and len(text.strip()) &gt; 3:
+                decrypted_strings.append(text.strip())
+        except UnicodeDecodeError:
+            pass
+
+    # V2: SHA256-based key derivation then AES
+    sha256_key = hashlib.sha256(key).digest()
+
+    return decrypted_strings
+
+
+def analyze_exfiltration_config(config):
+    &quot;&quot;&quot;Analyze extracted configuration for exfiltration methods.&quot;&quot;&quot;
+    methods = []
+
+    if config.get(&quot;smtp_server&quot;):
+        methods.append({
+            &quot;type&quot;: &quot;SMTP&quot;,
+            &quot;servers&quot;: config[&quot;smtp_server&quot;],
+            &quot;emails&quot;: config.get(&quot;email&quot;, []),
+        })
+
+    if config.get(&quot;ftp_url&quot;):
+        methods.append({
+            &quot;type&quot;: &quot;FTP&quot;,
+            &quot;urls&quot;: config[&quot;ftp_url&quot;],
+        })
+
+    if config.get(&quot;telegram_token&quot;):
+        methods.append({
+            &quot;type&quot;: &quot;Telegram&quot;,
+            &quot;tokens&quot;: config[&quot;telegram_token&quot;],
+            &quot;chat_ids&quot;: config.get(&quot;telegram_chat&quot;, []),
+        })
+
+    if config.get(&quot;discord_webhook&quot;):
+        methods.append({
+            &quot;type&quot;: &quot;Discord&quot;,
+            &quot;webhooks&quot;: config[&quot;discord_webhook&quot;],
+        })
+
+    return methods
+
+
+if __name__ == &quot;__main__&quot;:
+    if len(sys.argv) &lt; 2:
+        print(f&quot;Usage: {sys.argv[0]} &lt;agent_tesla_sample&gt;&quot;)
+        sys.exit(1)
+
+    config = extract_strings_from_dotnet(sys.argv[1])
+    methods = analyze_exfiltration_config(config)
+
+    report = {&quot;raw_config&quot;: config, &quot;exfiltration_methods&quot;: methods}
+    print(json.dumps(report, indent=2))</code></pre>
+<h2 id="s-validation-criteria">Validation Criteria</h2>
+<ul>
+<li>Exfiltration method identified (SMTP/FTP/Telegram/Discord)</li>
+<li>Server addresses and credentials extracted from config</li>
+<li>Targeted applications list recovered</li>
+<li>Keylogger and screenshot capture settings documented</li>
+<li>Persistence mechanism identified</li>
+<li>IOCs suitable for network blocking extracted</li>
+</ul>
+<h2 id="s-references">References</h2>
+<ul>
+<li><a href="https://www.splunk.com/en_us/blog/security/inside-the-mind-of-a-rat-agent-tesla-detection-and-analysis.html" rel="nofollow noopener">Splunk - Agent Tesla Detection and Analysis</a></li>
+<li><a href="https://blog.qualys.com/vulnerabilities-threat-research/2022/02/02/catching-the-rat-called-agent-tesla" rel="nofollow noopener">Qualys - Catching the RAT Agent Tesla</a></li>
+<li><a href="https://any.run/malware-trends/agenttesla/" rel="nofollow noopener">ANY.RUN Agent Tesla Analysis</a></li>
+<li><a href="https://www.trustwave.com/en-us/resources/blogs/spiderlabs-blog/agent-teslas-new-ride-the-rise-of-a-novel-loader/" rel="nofollow noopener">Trustwave - Agent Tesla Novel Loader</a></li>
+<li><a href="https://malpedia.caad.fkie.fraunhofer.de/details/win.agent_tesla" rel="nofollow noopener">Malpedia - Agent Tesla</a></li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/malware-analysis">Malware analysis</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>extracting-config-from-agent-tesla-rat</code></li>
+<li>MITRE ATT&amp;CK: T1027, T1055, T1140, T1497, T1003</li>
+<li>NIST CSF: DE.AE-02, RS.AN-03, ID.RA-01, DE.CM-01</li>
+<li><a href="/skills/extracting-config-from-agent-tesla-rat/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/analyzing-cobalt-strike-beacon-configuration">Analyzing Cobalt Strike Beacon Configuration</a></li><li><a href="/wiki/guides/reverse-engineering-dotnet-malware-with-dnspy">Reverse Engineering .NET Malware with dnSpy</a></li><li><a href="/wiki/guides/detecting-dcsync-attack-in-active-directory">Detecting DCSync Attack in Active Directory</a></li><li><a href="/wiki/guides/detecting-golden-ticket-forgery">Detecting Golden Ticket Forgery</a></li><li><a href="/wiki/guides/detecting-pass-the-ticket-attacks">Detecting Pass-the-Ticket Attacks</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

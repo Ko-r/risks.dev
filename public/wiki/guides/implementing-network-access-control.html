@@ -1,0 +1,457 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Implementing Network Access Control | risks.dev</title>
+<meta name="description" content="Implements 802.1X port-based network access control using RADIUS authentication, PacketFence NAC, and switch configuration to enforce identity-based...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/implementing-network-access-control">
+<meta property="og:title" content="Implementing Network Access Control | risks.dev">
+<meta property="og:description" content="Implements 802.1X port-based network access control using RADIUS authentication, PacketFence NAC, and switch configuration to enforce identity-based...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/implementing-network-access-control">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/network-security">Network security</a></nav>
+<h1>Implementing Network Access Control</h1>
+<p class="lead">Implements 802.1X port-based network access control using RADIUS authentication, PacketFence NAC, and switch configuration to enforce identity-based access policies, posture assessment, and automatic VLAN assignment for authorized devices. Use when enforcing zero-trust access at the network edge, quarantining non-compliant endpoints, meeting PCI-DSS/HIPAA/SOC 2 access requirements, or onboarding BYOD devices with automated provisioning.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>Enforcing identity-based network access where only authenticated and compliant devices connect to the network</li>
+<li>Implementing zero-trust networking at the access layer with dynamic VLAN assignment based on user role</li>
+<li>Quarantining non-compliant devices that fail endpoint posture checks (missing patches, disabled AV)</li>
+<li>Meeting compliance requirements (PCI-DSS, HIPAA, SOC 2) for network access controls</li>
+<li>Onboarding BYOD devices with automated provisioning and limited network access</li>
+</ul>
+<p><strong>Do not use</strong> as a standalone security solution without complementary controls, for networks with devices that do not support 802.1X supplicants, or without proper fallback mechanisms for critical infrastructure.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>RADIUS server (FreeRADIUS, Microsoft NPS, or Cisco ISE) configured with user/device authentication</li>
+<li>Managed switches supporting 802.1X port-based authentication</li>
+<li>Certificate Authority for EAP-TLS certificate distribution (optional but recommended)</li>
+<li>PacketFence or similar NAC platform for posture assessment and remediation</li>
+<li>Active Directory or LDAP directory for centralized user authentication</li>
+<li>DHCP server integration for dynamic IP assignment per VLAN</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-install-and-configure-freeradius">Step 1: Install and Configure FreeRADIUS</h3>
+<pre tabindex="0"><code># Install FreeRADIUS
+sudo apt install -y freeradius freeradius-utils freeradius-ldap
+
+# Configure RADIUS clients (switches that authenticate against RADIUS)
+sudo tee /etc/freeradius/3.0/clients.conf &lt;&lt; 'EOF'
+client switch-core-01 {
+    ipaddr = 10.10.100.1
+    secret = R4d1u5_S3cr3t_K3y!
+    shortname = core-switch
+    nastype = cisco
+}
+
+client switch-access-01 {
+    ipaddr = 10.10.100.10
+    secret = R4d1u5_S3cr3t_K3y!
+    shortname = access-switch-01
+    nastype = cisco
+}
+
+client switch-access-02 {
+    ipaddr = 10.10.100.11
+    secret = R4d1u5_S3cr3t_K3y!
+    shortname = access-switch-02
+    nastype = cisco
+}
+EOF
+
+# Configure LDAP module for Active Directory integration
+sudo tee /etc/freeradius/3.0/mods-available/ldap &lt;&lt; 'EOF'
+ldap {
+    server = 'ldap://dc01.corp.example.com'
+    identity = 'CN=radius-svc,OU=Service Accounts,DC=corp,DC=example,DC=com'
+    password = 'ServiceAccountPassword123!'
+    base_dn = 'DC=corp,DC=example,DC=com'
+
+    user {
+        base_dn = &quot;${..base_dn}&quot;
+        filter = &quot;(sAMAccountName=%{%{Stripped-User-Name}:-%{User-Name}})&quot;
+    }
+
+    group {
+        base_dn = &quot;${..base_dn}&quot;
+        filter = &quot;(objectClass=group)&quot;
+        membership_attribute = 'memberOf'
+    }
+}
+EOF
+
+sudo ln -s /etc/freeradius/3.0/mods-available/ldap /etc/freeradius/3.0/mods-enabled/ldap</code></pre>
+<h3 id="s-step-2-configure-vlan-assignment-policies">Step 2: Configure VLAN Assignment Policies</h3>
+<pre tabindex="0"><code># Configure authorization policies for dynamic VLAN assignment
+sudo tee /etc/freeradius/3.0/policy.d/vlan-assignment &lt;&lt; 'EOF'
+# VLAN assignment based on group membership
+vlan_assignment {
+    if (&amp;LDAP-Group[*] == &quot;CN=IT-Staff,OU=Groups,DC=corp,DC=example,DC=com&quot;) {
+        update reply {
+            Tunnel-Type = VLAN
+            Tunnel-Medium-Type = IEEE-802
+            Tunnel-Private-Group-ID = &quot;10&quot;
+        }
+    }
+    elsif (&amp;LDAP-Group[*] == &quot;CN=Developers,OU=Groups,DC=corp,DC=example,DC=com&quot;) {
+        update reply {
+            Tunnel-Type = VLAN
+            Tunnel-Medium-Type = IEEE-802
+            Tunnel-Private-Group-ID = &quot;15&quot;
+        }
+    }
+    elsif (&amp;LDAP-Group[*] == &quot;CN=Finance,OU=Groups,DC=corp,DC=example,DC=com&quot;) {
+        update reply {
+            Tunnel-Type = VLAN
+            Tunnel-Medium-Type = IEEE-802
+            Tunnel-Private-Group-ID = &quot;20&quot;
+        }
+    }
+    else {
+        # Default: Guest VLAN for unknown users
+        update reply {
+            Tunnel-Type = VLAN
+            Tunnel-Medium-Type = IEEE-802
+            Tunnel-Private-Group-ID = &quot;40&quot;
+        }
+    }
+}
+EOF
+
+# Add vlan_assignment to the authorize section
+# Edit /etc/freeradius/3.0/sites-enabled/default
+# In the authorize section, add: vlan_assignment
+
+# Configure EAP for 802.1X authentication
+sudo tee /etc/freeradius/3.0/mods-available/eap &lt;&lt; 'EAPEOF'
+eap {
+    default_eap_type = peap
+    timer_expire = 60
+    max_sessions = 4096
+
+    tls-config tls-common {
+        private_key_file = /etc/freeradius/3.0/certs/server.key
+        certificate_file = /etc/freeradius/3.0/certs/server.pem
+        ca_file = /etc/freeradius/3.0/certs/ca.pem
+        dh_file = /etc/freeradius/3.0/certs/dh
+        cipher_list = &quot;HIGH:!aNULL:!MD5&quot;
+        tls_min_version = &quot;1.2&quot;
+    }
+
+    peap {
+        tls = tls-common
+        default_eap_type = mschapv2
+        virtual_server = inner-tunnel
+    }
+
+    tls {
+        tls = tls-common
+    }
+}
+EAPEOF
+
+# Start FreeRADIUS in debug mode for testing
+sudo freeradius -X
+
+# Test authentication
+radtest testuser TestPassword123 localhost 0 testing123</code></pre>
+<h3 id="s-step-3-configure-802-1x-on-cisco-switches">Step 3: Configure 802.1X on Cisco Switches</h3>
+<pre tabindex="0"><code>! Enable AAA on the switch
+enable
+configure terminal
+
+aaa new-model
+aaa authentication dot1x default group radius
+aaa authorization network default group radius
+aaa accounting dot1x default start-stop group radius
+
+! Configure RADIUS server
+radius server FREERADIUS
+  address ipv4 10.10.100.200 auth-port 1812 acct-port 1813
+  key R4d1u5_S3cr3t_K3y!
+  exit
+
+! Enable 802.1X globally
+dot1x system-auth-control
+
+! Configure access ports for 802.1X
+interface range GigabitEthernet1/0/1-24
+  switchport mode access
+  switchport access vlan 999
+  authentication port-control auto
+  authentication order dot1x mab
+  authentication priority dot1x mab
+  dot1x pae authenticator
+  dot1x timeout tx-period 10
+  mab
+  authentication event fail action authorize vlan 999
+  authentication event no-response action authorize vlan 40
+  authentication host-mode multi-auth
+  spanning-tree portfast
+  exit
+
+! Configure MAB (MAC Authentication Bypass) for devices without 802.1X
+! Devices like printers, IP phones that cannot run a supplicant
+interface range GigabitEthernet1/0/25-36
+  switchport mode access
+  switchport access vlan 999
+  authentication port-control auto
+  authentication order mab
+  mab
+  authentication event fail action authorize vlan 999
+  authentication host-mode single-host
+  spanning-tree portfast
+  exit
+
+! Configure guest VLAN for unauthenticated devices
+interface range GigabitEthernet1/0/1-24
+  authentication event no-response action authorize vlan 40
+  authentication event fail action authorize vlan 999
+  exit
+
+! Configure critical VLAN for RADIUS server unavailability
+interface range GigabitEthernet1/0/1-36
+  authentication event server dead action authorize vlan 10
+  authentication event server alive action reinitialize
+  exit</code></pre>
+<h3 id="s-step-4-deploy-packetfence-nac-for-posture-assessment">Step 4: Deploy PacketFence NAC for Posture Assessment</h3>
+<pre tabindex="0"><code># Install PacketFence
+curl -fsSL https://inverse.ca/downloads/GPG_PUBLIC_KEY | sudo gpg --dearmor -o /etc/apt/keyrings/inverse.gpg
+echo &quot;deb [signed-by=/etc/apt/keyrings/inverse.gpg] https://inverse.ca/downloads/PacketFence/debian bookworm bookworm&quot; | \
+  sudo tee /etc/apt/sources.list.d/packetfence.list
+sudo apt update &amp;&amp; sudo apt install -y packetfence
+
+# Run the PacketFence configurator
+sudo /usr/local/pf/bin/pfcmd configreload
+
+# Access web admin: https://&lt;packetfence-ip&gt;:1443
+
+# Configure PacketFence connection profiles
+# Admin UI: Configuration &gt; Policies and Access Control &gt; Connection Profiles
+
+# Create compliance check (Windows Update status)
+# Admin UI: Configuration &gt; Compliance &gt; Scan Engines
+# Add: Windows Update compliance check
+# Remediation VLAN: 999 (quarantine)
+
+# Configure RADIUS integration
+# PacketFence acts as a RADIUS proxy, receiving requests from switches
+# and enforcing posture-based VLAN assignment
+
+# Edit /usr/local/pf/conf/switches.conf
+sudo tee -a /usr/local/pf/conf/switches.conf &lt;&lt; 'EOF'
+[10.10.100.10]
+description=Access Switch 01
+type=Cisco::Catalyst_2960
+mode=production
+radiusSecret=R4d1u5_S3cr3t_K3y!
+SNMPVersion=2c
+SNMPCommunityRead=public
+SNMPCommunityWrite=private
+VlanMap=Y
+registrationVlan=40
+isolationVlan=999
+normalVlan=10
+EOF</code></pre>
+<h3 id="s-step-5-configure-supplicant-on-endpoints">Step 5: Configure Supplicant on Endpoints</h3>
+<pre tabindex="0"><code># Windows Group Policy for 802.1X configuration
+# Computer Configuration &gt; Policies &gt; Windows Settings &gt; Security Settings
+# &gt; System Services &gt; Wired AutoConfig: Automatic
+# &gt; Network Policies:
+#   Authentication method: Microsoft: Protected EAP (PEAP)
+#   Inner method: EAP-MSCHAPv2
+#   Trusted Root CA: Corporate CA
+
+# Linux 802.1X configuration with wpa_supplicant
+sudo tee /etc/wpa_supplicant/wpa_supplicant-wired.conf &lt;&lt; 'EOF'
+ctrl_interface=/var/run/wpa_supplicant
+ap_scan=0
+
+network={
+    key_mgmt=IEEE8021X
+    eap=PEAP
+    identity=&quot;testuser@corp.example.com&quot;
+    password=&quot;UserPassword123&quot;
+    ca_cert=&quot;/etc/ssl/certs/corporate-ca.pem&quot;
+    phase2=&quot;auth=MSCHAPV2&quot;
+}
+EOF
+
+# Start wpa_supplicant for wired 802.1X
+sudo wpa_supplicant -i eth0 -D wired -c /etc/wpa_supplicant/wpa_supplicant-wired.conf -B
+
+# Verify authentication status
+wpa_cli -i eth0 status
+
+# macOS: System Preferences &gt; Network &gt; Ethernet &gt; 802.1X
+# Configure with PEAP and corporate credentials</code></pre>
+<h3 id="s-step-6-test-and-validate-nac-deployment">Step 6: Test and Validate NAC Deployment</h3>
+<pre tabindex="0"><code># Test 1: Authenticated device gets correct VLAN
+# Connect a corporate laptop with 802.1X configured
+# Verify VLAN assignment on the switch:
+# show authentication sessions interface Gi1/0/1
+
+# Expected:
+# Session ID: 0A0A0A01000000010001
+# Status: Authorized
+# Domain: DATA
+# Oper host mode: multi-auth
+# Oper control dir: both
+# Authorized By: Authentication Server
+# Vlan Policy: 10
+
+# Test 2: Unauthenticated device goes to guest VLAN
+# Connect a device without 802.1X supplicant
+# show authentication sessions interface Gi1/0/2
+# Expected: Vlan Policy: 40 (Guest)
+
+# Test 3: Failed authentication goes to quarantine
+# Attempt authentication with wrong credentials
+# Expected: Vlan Policy: 999 (Quarantine)
+
+# Test 4: RADIUS server failure - critical VLAN
+# Stop FreeRADIUS temporarily
+# Connect a new device
+# Expected: Vlan Policy: 10 (Critical/failover)
+
+# Test 5: MAC Authentication Bypass
+# Connect a printer (no supplicant)
+# MAB should authenticate based on MAC address in RADIUS
+# show authentication sessions interface Gi1/0/25
+
+# Generate authentication report
+# show authentication sessions | include Auth
+# show dot1x all summary</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>802.1X</strong></td>
+<td>IEEE standard for port-based network access control that authenticates devices before granting network access via EAP and RADIUS</td>
+</tr>
+<tr>
+<td><strong>RADIUS</strong></td>
+<td>Remote Authentication Dial-In User Service protocol used by network devices to authenticate users and receive authorization attributes (VLAN, ACL)</td>
+</tr>
+<tr>
+<td><strong>MAB (MAC Authentication Bypass)</strong></td>
+<td>Fallback authentication method that uses a device&#39;s MAC address as credentials for devices that cannot run an 802.1X supplicant</td>
+</tr>
+<tr>
+<td><strong>EAP-PEAP</strong></td>
+<td>Protected Extensible Authentication Protocol that wraps EAP in a TLS tunnel, commonly used with MSCHAPv2 for username/password authentication</td>
+</tr>
+<tr>
+<td><strong>Posture Assessment</strong></td>
+<td>Evaluation of endpoint compliance status (OS patches, antivirus, encryption) before granting full network access</td>
+</tr>
+<tr>
+<td><strong>Dynamic VLAN Assignment</strong></td>
+<td>RADIUS-driven automatic VLAN placement based on user identity, group membership, or device type, eliminating static port-based VLAN configuration</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>FreeRADIUS</strong>: Open-source RADIUS server supporting EAP-TLS, PEAP, LDAP integration, and dynamic VLAN assignment</li>
+<li><strong>PacketFence</strong>: Open-source NAC solution providing 802.1X integration, posture assessment, captive portal, and device registration</li>
+<li><strong>Cisco ISE</strong>: Enterprise NAC platform with profiling, posture, guest management, and TrustSec integration</li>
+<li><strong>wpa_supplicant</strong>: Open-source 802.1X supplicant for Linux and embedded systems supporting EAP-TLS, PEAP, and TTLS</li>
+<li><strong>Microsoft NPS</strong>: Windows Server RADIUS implementation integrating natively with Active Directory for 802.1X authentication</li>
+</ul>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<h3 id="s-scenario-deploying-802-1x-nac-in-a-hospital-network">Scenario: Deploying 802.1X NAC in a Hospital Network</h3>
+<p><strong>Context</strong>: A hospital needs to enforce network access control to meet HIPAA requirements. The network includes clinical workstations (domain-joined), medical devices (no 802.1X support), physician BYOD devices, and guest WiFi. The deployment must not disrupt patient care if the RADIUS server becomes unavailable.</p>
+<p><strong>Approach</strong>:</p>
+<ol>
+<li>Deploy FreeRADIUS integrated with Active Directory for user authentication and group-based VLAN assignment</li>
+<li>Configure domain-joined workstations for EAP-PEAP via Group Policy with auto-enrollment</li>
+<li>Register medical devices (infusion pumps, monitors) for MAB authentication using their MAC addresses in the RADIUS database</li>
+<li>Configure switches with authentication order dot1x then mab, with critical VLAN fallback to the clinical VLAN if RADIUS is unreachable</li>
+<li>Deploy PacketFence captive portal for physician BYOD onboarding with limited-access VLAN</li>
+<li>Configure posture checks requiring Windows Update compliance and BitLocker encryption for full access</li>
+<li>Test failover scenarios by stopping RADIUS and verifying devices remain on critical VLAN without disruption</li>
+</ol>
+<p><strong>Pitfalls</strong>:</p>
+<ul>
+<li>Not configuring critical VLAN fallback, causing devices to lose network access when RADIUS is unavailable</li>
+<li>MAB MAC address databases becoming stale as medical devices are replaced or moved</li>
+<li>802.1X timeouts causing delays at workstation login, especially with slow RADIUS responses</li>
+<li>Not testing multi-host mode on ports with IP phones and workstations daisy-chained</li>
+</ul>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>## NAC Deployment Report
+
+**RADIUS Server**: freeradius-01 (10.10.100.200)
+**NAC Platform**: PacketFence 13.1
+**Switches Configured**: 12 access switches
+**Total Ports**: 576 access ports
+
+### Authentication Summary (24-hour)
+
+| Auth Type | Success | Failure | Total |
+|-----------|---------|---------|-------|
+| 802.1X (PEAP) | 342 | 12 | 354 |
+| MAB | 87 | 3 | 90 |
+| Guest Portal | 23 | 5 | 28 |
+
+### VLAN Assignment Distribution
+
+| VLAN | Name | Assigned Devices |
+|------|------|------------------|
+| 10 | Corporate | 245 |
+| 15 | Development | 67 |
+| 20 | Finance | 30 |
+| 40 | Guest | 23 |
+| 50 | Medical Devices | 87 |
+| 999 | Quarantine | 15 (posture fail) |
+
+### Compliance Status
+- 802.1X coverage: 100% of access ports
+- Posture pass rate: 95.8% (15 devices quarantined for missing patches)
+- RADIUS failover tested: Successful (critical VLAN activated in 3 seconds)</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/network-security">Network security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>implementing-network-access-control</code></li>
+<li>MITRE ATT&amp;CK: T1046, T1040, T1557, T1071</li>
+<li>NIST CSF: PR.IR-01, DE.CM-01, ID.AM-03, PR.DS-02</li>
+<li>Tools: <a href="/wiki/security-tools#t-freeradius">FreeRADIUS</a>, <a href="/wiki/security-tools#t-packetfence">PacketFence</a>, <a href="/wiki/security-tools#t-cisco-ise">Cisco ISE</a>, <a href="/wiki/security-tools#t-wpa-supplicant">wpa_supplicant</a>, <a href="/wiki/security-tools#t-microsoft-nps">Microsoft NPS</a></li>
+<li><a href="/skills/implementing-network-access-control/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/implementing-network-access-control-with-cisco-ise">Implementing Network Access Control with Cisco ISE</a></li><li><a href="/wiki/guides/analyzing-network-traffic-with-wireshark">Analyzing Network Traffic with Wireshark</a></li><li><a href="/wiki/guides/conducting-man-in-the-middle-attack-simulation">Conducting Man-in-the-Middle Attack Simulation</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/configuring-network-segmentation-with-vlans">Configuring Network Segmentation with VLANs</a></li><li><a href="/wiki/guides/configuring-pfsense-firewall-rules">Configuring pfSense Firewall Rules</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

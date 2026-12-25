@@ -1,0 +1,638 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Performing OAuth Scope Minimization Review | risks.dev</title>
+<meta name="description" content="Performs OAuth 2.0 scope minimization review to identify over-permissioned third-party application integrations, excessive API scopes, unused token...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/performing-oauth-scope-minimization-review">
+<meta property="og:title" content="Performing OAuth Scope Minimization Review | risks.dev">
+<meta property="og:description" content="Performs OAuth 2.0 scope minimization review to identify over-permissioned third-party application integrations, excessive API scopes, unused token...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/performing-oauth-scope-minimization-review">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/identity-access-management">Identity access management</a></nav>
+<h1>Performing OAuth Scope Minimization Review</h1>
+<p class="lead">Performs OAuth 2.0 scope minimization review to identify over-permissioned third-party application integrations, excessive API scopes, unused token grants, and risky OAuth consent patterns across identity providers and SaaS platforms. Activates for requests involving OAuth scope audit, API permission review, third-party app risk assessment, or consent grant minimization.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 19, 2026: added imports that a Python sample needs to run.</p>
+</blockquote>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>Annual or quarterly review of third-party application OAuth permissions</li>
+<li>After a security incident involving compromised OAuth tokens or unauthorized data access</li>
+<li>Compliance audit requiring documentation of third-party data access (GDPR Article 28, SOC 2)</li>
+<li>Discovery of shadow IT applications accessing organizational data via OAuth grants</li>
+<li>Migration or consolidation of SaaS applications requiring permission cleanup</li>
+<li>Implementing least-privilege principle for API integrations</li>
+</ul>
+<p><strong>Do not use</strong> for reviewing first-party application permissions within the same trust boundary; OAuth scope minimization focuses on third-party and cross-boundary consent grants.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Admin access to identity providers (Microsoft Entra ID, Okta, Google Workspace)</li>
+<li>Microsoft Graph API permissions: Application.Read.All, OAuth2PermissionGrant.ReadWrite.All</li>
+<li>Inventory of approved third-party integrations from procurement or IT governance</li>
+<li>OAuth scope risk classification framework</li>
+<li>Tools for token analysis (jwt.io for manual review, automated scripts for bulk analysis)</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-inventory-all-oauth-grants-and-consent-permissions">Step 1: Inventory All OAuth Grants and Consent Permissions</h3>
+<p>Enumerate all OAuth application registrations and delegated permissions:</p>
+<pre tabindex="0"><code>&quot;&quot;&quot;
+OAuth Grant Inventory - Microsoft Entra ID
+Enumerates all application registrations, service principals,
+and delegated/application permission grants.
+&quot;&quot;&quot;
+import requests
+import json
+from collections import defaultdict
+
+class EntraOAuthAuditor:
+    def __init__(self, tenant_id, client_id, client_secret):
+        self.tenant_id = tenant_id
+        self.base_url = &quot;https://graph.microsoft.com/v1.0&quot;
+        self.token = self._get_token(client_id, client_secret)
+        self.headers = {&quot;Authorization&quot;: f&quot;Bearer {self.token}&quot;}
+
+    def _get_token(self, client_id, client_secret):
+        url = f&quot;https://login.microsoftonline.com/{self.tenant_id}/oauth2/v2.0/token&quot;
+        response = requests.post(url, data={
+            &quot;grant_type&quot;: &quot;client_credentials&quot;,
+            &quot;client_id&quot;: client_id,
+            &quot;client_secret&quot;: client_secret,
+            &quot;scope&quot;: &quot;https://graph.microsoft.com/.default&quot;
+        })
+        return response.json()[&quot;access_token&quot;]
+
+    def get_all_service_principals(self):
+        &quot;&quot;&quot;Get all service principals (enterprise applications).&quot;&quot;&quot;
+        apps = []
+        url = f&quot;{self.base_url}/servicePrincipals?$top=999&amp;$select=id,appId,displayName,appOwnerOrganizationId,servicePrincipalType,accountEnabled,createdDateTime&quot;
+
+        while url:
+            response = requests.get(url, headers=self.headers)
+            data = response.json()
+            apps.extend(data.get(&quot;value&quot;, []))
+            url = data.get(&quot;@odata.nextLink&quot;)
+
+        return apps
+
+    def get_oauth2_permission_grants(self):
+        &quot;&quot;&quot;Get all delegated permission grants (user consent).&quot;&quot;&quot;
+        grants = []
+        url = f&quot;{self.base_url}/oauth2PermissionGrants?$top=999&quot;
+
+        while url:
+            response = requests.get(url, headers=self.headers)
+            data = response.json()
+            grants.extend(data.get(&quot;value&quot;, []))
+            url = data.get(&quot;@odata.nextLink&quot;)
+
+        return grants
+
+    def get_app_role_assignments(self, sp_id):
+        &quot;&quot;&quot;Get application permission assignments for a service principal.&quot;&quot;&quot;
+        url = f&quot;{self.base_url}/servicePrincipals/{sp_id}/appRoleAssignments&quot;
+        response = requests.get(url, headers=self.headers)
+        return response.json().get(&quot;value&quot;, [])
+
+    def build_permission_inventory(self):
+        &quot;&quot;&quot;Build comprehensive OAuth permission inventory.&quot;&quot;&quot;
+        service_principals = self.get_all_service_principals()
+        delegated_grants = self.get_oauth2_permission_grants()
+
+        # Map service principal IDs to names
+        sp_map = {sp[&quot;id&quot;]: sp for sp in service_principals}
+
+        inventory = []
+
+        # Process delegated permissions
+        for grant in delegated_grants:
+            sp = sp_map.get(grant[&quot;clientId&quot;], {})
+            scopes = grant.get(&quot;scope&quot;, &quot;&quot;).split()
+
+            for scope in scopes:
+                if not scope:
+                    continue
+                inventory.append({
+                    &quot;app_name&quot;: sp.get(&quot;displayName&quot;, &quot;Unknown&quot;),
+                    &quot;app_id&quot;: grant.get(&quot;clientId&quot;),
+                    &quot;publisher_tenant&quot;: sp.get(&quot;appOwnerOrganizationId&quot;),
+                    &quot;is_third_party&quot;: sp.get(&quot;appOwnerOrganizationId&quot;) != self.tenant_id,
+                    &quot;permission_type&quot;: &quot;Delegated&quot;,
+                    &quot;scope&quot;: scope,
+                    &quot;consent_type&quot;: grant.get(&quot;consentType&quot;),  # AllPrincipals or Principal
+                    &quot;principal_id&quot;: grant.get(&quot;principalId&quot;),
+                    &quot;granted_date&quot;: sp.get(&quot;createdDateTime&quot;),
+                    &quot;is_enabled&quot;: sp.get(&quot;accountEnabled&quot;, True)
+                })
+
+        # Process application permissions
+        for sp in service_principals:
+            app_roles = self.get_app_role_assignments(sp[&quot;id&quot;])
+            for role in app_roles:
+                inventory.append({
+                    &quot;app_name&quot;: sp.get(&quot;displayName&quot;),
+                    &quot;app_id&quot;: sp.get(&quot;id&quot;),
+                    &quot;publisher_tenant&quot;: sp.get(&quot;appOwnerOrganizationId&quot;),
+                    &quot;is_third_party&quot;: sp.get(&quot;appOwnerOrganizationId&quot;) != self.tenant_id,
+                    &quot;permission_type&quot;: &quot;Application&quot;,
+                    &quot;scope&quot;: role.get(&quot;appRoleId&quot;),
+                    &quot;consent_type&quot;: &quot;AdminConsent&quot;,
+                    &quot;granted_date&quot;: role.get(&quot;createdDateTime&quot;),
+                    &quot;is_enabled&quot;: sp.get(&quot;accountEnabled&quot;, True)
+                })
+
+        return inventory</code></pre>
+<h3 id="s-step-2-classify-oauth-scopes-by-risk-level">Step 2: Classify OAuth Scopes by Risk Level</h3>
+<p>Categorize permissions based on data access sensitivity:</p>
+<pre tabindex="0"><code>&quot;&quot;&quot;
+OAuth Scope Risk Classification
+Maps API scopes to risk levels based on data sensitivity and access breadth.
+&quot;&quot;&quot;
+
+MICROSOFT_GRAPH_SCOPE_RISK = {
+    # CRITICAL - Full administrative or unrestricted access
+    &quot;critical&quot;: {
+        &quot;scopes&quot;: [
+            &quot;Directory.ReadWrite.All&quot;,
+            &quot;RoleManagement.ReadWrite.Directory&quot;,
+            &quot;Application.ReadWrite.All&quot;,
+            &quot;AppRoleAssignment.ReadWrite.All&quot;,
+            &quot;Mail.ReadWrite&quot;,
+            &quot;Mail.Send&quot;,
+            &quot;Files.ReadWrite.All&quot;,
+            &quot;Sites.FullControl.All&quot;,
+            &quot;User.ReadWrite.All&quot;,
+            &quot;Group.ReadWrite.All&quot;,
+            &quot;MailboxSettings.ReadWrite&quot;,
+            &quot;full_access_as_app&quot;,
+        ],
+        &quot;risk_description&quot;: &quot;Can read/write all data, modify directory, or impersonate users&quot;,
+        &quot;review_frequency&quot;: &quot;Monthly&quot;,
+        &quot;requires_admin_consent&quot;: True
+    },
+    # HIGH - Broad read access or sensitive data write
+    &quot;high&quot;: {
+        &quot;scopes&quot;: [
+            &quot;Mail.Read&quot;,
+            &quot;Mail.Read.Shared&quot;,
+            &quot;Calendars.ReadWrite&quot;,
+            &quot;Contacts.ReadWrite&quot;,
+            &quot;Files.Read.All&quot;,
+            &quot;Sites.Read.All&quot;,
+            &quot;User.Read.All&quot;,
+            &quot;Group.Read.All&quot;,
+            &quot;Directory.Read.All&quot;,
+            &quot;AuditLog.Read.All&quot;,
+            &quot;SecurityEvents.ReadWrite.All&quot;,
+            &quot;TeamSettings.ReadWrite.All&quot;,
+        ],
+        &quot;risk_description&quot;: &quot;Broad read access to sensitive organizational data&quot;,
+        &quot;review_frequency&quot;: &quot;Quarterly&quot;,
+        &quot;requires_admin_consent&quot;: True
+    },
+    # MEDIUM - Scoped data access
+    &quot;medium&quot;: {
+        &quot;scopes&quot;: [
+            &quot;Calendars.Read&quot;,
+            &quot;Contacts.Read&quot;,
+            &quot;Files.ReadWrite&quot;,
+            &quot;Sites.ReadWrite.All&quot;,
+            &quot;Tasks.ReadWrite&quot;,
+            &quot;Notes.ReadWrite.All&quot;,
+            &quot;Chat.ReadWrite&quot;,
+            &quot;ChannelMessage.Send&quot;,
+            &quot;Team.ReadBasic.All&quot;,
+        ],
+        &quot;risk_description&quot;: &quot;Scoped access to specific data types with write capability&quot;,
+        &quot;review_frequency&quot;: &quot;Semi-annually&quot;
+    },
+    # LOW - Minimal or user-profile only access
+    &quot;low&quot;: {
+        &quot;scopes&quot;: [
+            &quot;User.Read&quot;,
+            &quot;openid&quot;,
+            &quot;profile&quot;,
+            &quot;email&quot;,
+            &quot;offline_access&quot;,
+            &quot;Calendars.Read.Shared&quot;,
+            &quot;People.Read&quot;,
+            &quot;User.ReadBasic.All&quot;,
+        ],
+        &quot;risk_description&quot;: &quot;Basic user profile or minimal scoped access&quot;,
+        &quot;review_frequency&quot;: &quot;Annually&quot;
+    }
+}
+
+def classify_scope_risk(scope):
+    &quot;&quot;&quot;Classify a single OAuth scope by risk level.&quot;&quot;&quot;
+    for risk_level, config in MICROSOFT_GRAPH_SCOPE_RISK.items():
+        if scope in config[&quot;scopes&quot;]:
+            return {
+                &quot;scope&quot;: scope,
+                &quot;risk_level&quot;: risk_level,
+                &quot;description&quot;: config[&quot;risk_description&quot;],
+                &quot;review_frequency&quot;: config[&quot;review_frequency&quot;]
+            }
+    # Unknown scopes default to HIGH risk
+    return {
+        &quot;scope&quot;: scope,
+        &quot;risk_level&quot;: &quot;high&quot;,
+        &quot;description&quot;: &quot;Unknown scope - requires manual classification&quot;,
+        &quot;review_frequency&quot;: &quot;Quarterly&quot;
+    }
+
+def analyze_app_risk(app_permissions):
+    &quot;&quot;&quot;Calculate aggregate risk score for an application's permissions.&quot;&quot;&quot;
+    risk_weights = {&quot;critical&quot;: 40, &quot;high&quot;: 20, &quot;medium&quot;: 10, &quot;low&quot;: 2}
+    total_score = 0
+    classified_scopes = []
+
+    for perm in app_permissions:
+        classification = classify_scope_risk(perm[&quot;scope&quot;])
+        classified_scopes.append(classification)
+        total_score += risk_weights.get(classification[&quot;risk_level&quot;], 10)
+
+    # Bonus risk for application (vs delegated) permissions
+    app_type_permissions = [p for p in app_permissions if p[&quot;permission_type&quot;] == &quot;Application&quot;]
+    total_score += len(app_type_permissions) * 15
+
+    # Bonus risk for admin-consented broad access
+    admin_consent = [p for p in app_permissions if p[&quot;consent_type&quot;] == &quot;AllPrincipals&quot;]
+    total_score += len(admin_consent) * 10
+
+    if total_score &gt;= 100:
+        aggregate_risk = &quot;CRITICAL&quot;
+    elif total_score &gt;= 60:
+        aggregate_risk = &quot;HIGH&quot;
+    elif total_score &gt;= 30:
+        aggregate_risk = &quot;MEDIUM&quot;
+    else:
+        aggregate_risk = &quot;LOW&quot;
+
+    return {
+        &quot;total_score&quot;: total_score,
+        &quot;aggregate_risk&quot;: aggregate_risk,
+        &quot;scope_count&quot;: len(app_permissions),
+        &quot;critical_scopes&quot;: len([s for s in classified_scopes if s[&quot;risk_level&quot;] == &quot;critical&quot;]),
+        &quot;high_scopes&quot;: len([s for s in classified_scopes if s[&quot;risk_level&quot;] == &quot;high&quot;]),
+        &quot;classified_scopes&quot;: classified_scopes
+    }</code></pre>
+<h3 id="s-step-3-identify-over-permissioned-applications">Step 3: Identify Over-Permissioned Applications</h3>
+<p>Detect apps requesting more permissions than functionally needed:</p>
+<pre tabindex="0"><code>&quot;&quot;&quot;
+Over-Permission Detection
+Identifies applications with excessive OAuth scopes relative to their function.
+&quot;&quot;&quot;
+
+def detect_over_permissions(inventory, approved_apps_catalog):
+    &quot;&quot;&quot;
+    Compare actual permissions against approved scope catalog
+    to find over-permissioned applications.
+    &quot;&quot;&quot;
+    findings = []
+
+    # Group permissions by application
+    app_permissions = defaultdict(list)
+    for perm in inventory:
+        app_permissions[perm[&quot;app_name&quot;]].append(perm)
+
+    for app_name, permissions in app_permissions.items():
+        # Check against approved catalog
+        approved = approved_apps_catalog.get(app_name)
+
+        if not approved:
+            # Unknown/unapproved application
+            findings.append({
+                &quot;app_name&quot;: app_name,
+                &quot;finding_type&quot;: &quot;UNAPPROVED_APPLICATION&quot;,
+                &quot;severity&quot;: &quot;HIGH&quot;,
+                &quot;detail&quot;: f&quot;Application not in approved catalog with {len(permissions)} permission grants&quot;,
+                &quot;scopes&quot;: [p[&quot;scope&quot;] for p in permissions],
+                &quot;recommendation&quot;: &quot;Review and approve or revoke all permissions&quot;
+            })
+            continue
+
+        approved_scopes = set(approved.get(&quot;approved_scopes&quot;, []))
+        actual_scopes = set(p[&quot;scope&quot;] for p in permissions)
+
+        # Find excessive scopes (granted but not approved)
+        excessive = actual_scopes - approved_scopes
+        if excessive:
+            risk = analyze_app_risk([p for p in permissions if p[&quot;scope&quot;] in excessive])
+            findings.append({
+                &quot;app_name&quot;: app_name,
+                &quot;finding_type&quot;: &quot;EXCESSIVE_SCOPES&quot;,
+                &quot;severity&quot;: risk[&quot;aggregate_risk&quot;],
+                &quot;detail&quot;: f&quot;{len(excessive)} scopes beyond approved list&quot;,
+                &quot;excessive_scopes&quot;: list(excessive),
+                &quot;approved_scopes&quot;: list(approved_scopes),
+                &quot;recommendation&quot;: &quot;Remove excessive scopes or update approved catalog&quot;
+            })
+
+        # Find unused scopes (approved but activity logs show no API calls)
+        # This requires API activity log correlation
+        unused = approved_scopes - actual_scopes
+        if unused:
+            findings.append({
+                &quot;app_name&quot;: app_name,
+                &quot;finding_type&quot;: &quot;UNUSED_APPROVED_SCOPES&quot;,
+                &quot;severity&quot;: &quot;LOW&quot;,
+                &quot;detail&quot;: f&quot;{len(unused)} approved scopes not currently granted&quot;,
+                &quot;unused_scopes&quot;: list(unused)
+            })
+
+        # Check for overly broad permissions
+        broad_patterns = [
+            (&quot;Mail.ReadWrite&quot;, &quot;Mail.Read&quot;, &quot;Write access to mail when only read needed&quot;),
+            (&quot;Files.ReadWrite.All&quot;, &quot;Files.Read.All&quot;, &quot;Write access to all files when only read needed&quot;),
+            (&quot;Directory.ReadWrite.All&quot;, &quot;Directory.Read.All&quot;, &quot;Write access to directory when only read needed&quot;),
+            (&quot;User.ReadWrite.All&quot;, &quot;User.Read.All&quot;, &quot;Write access to users when only read needed&quot;),
+        ]
+
+        for broad, narrow, description in broad_patterns:
+            if broad in actual_scopes:
+                findings.append({
+                    &quot;app_name&quot;: app_name,
+                    &quot;finding_type&quot;: &quot;OVERLY_BROAD_SCOPE&quot;,
+                    &quot;severity&quot;: &quot;MEDIUM&quot;,
+                    &quot;detail&quot;: description,
+                    &quot;current_scope&quot;: broad,
+                    &quot;recommended_scope&quot;: narrow,
+                    &quot;recommendation&quot;: f&quot;Downgrade from {broad} to {narrow}&quot;
+                })
+
+    return findings</code></pre>
+<h3 id="s-step-4-audit-token-usage-and-detect-stale-grants">Step 4: Audit Token Usage and Detect Stale Grants</h3>
+<p>Identify OAuth tokens that are no longer actively used:</p>
+<pre tabindex="0"><code>&quot;&quot;&quot;
+Token Usage Audit
+Analyzes sign-in logs and API activity to identify stale OAuth grants.
+&quot;&quot;&quot;
+from datetime import datetime, timedelta
+
+def audit_token_usage(auditor, days_inactive=90):
+    &quot;&quot;&quot;Identify OAuth grants with no recent API activity.&quot;&quot;&quot;
+    # Get sign-in activity for service principals
+    url = f&quot;{auditor.base_url}/auditLogs/signIns&quot;
+    params = {
+        &quot;$filter&quot;: f&quot;createdDateTime ge {(datetime.utcnow() - timedelta(days=days_inactive)).isoformat()}Z and signInEventTypes/any(t: t eq 'servicePrincipal')&quot;,
+        &quot;$top&quot;: 999
+    }
+
+    active_apps = set()
+    while url:
+        response = requests.get(url, headers=auditor.headers, params=params)
+        data = response.json()
+        for signin in data.get(&quot;value&quot;, []):
+            active_apps.add(signin.get(&quot;appId&quot;))
+        url = data.get(&quot;@odata.nextLink&quot;)
+        params = {}
+
+    # Compare against all granted apps
+    all_grants = auditor.get_oauth2_permission_grants()
+    sp_map = {sp[&quot;id&quot;]: sp for sp in auditor.get_all_service_principals()}
+
+    stale_grants = []
+    for grant in all_grants:
+        sp = sp_map.get(grant[&quot;clientId&quot;], {})
+        app_id = sp.get(&quot;appId&quot;)
+
+        if app_id and app_id not in active_apps:
+            stale_grants.append({
+                &quot;app_name&quot;: sp.get(&quot;displayName&quot;, &quot;Unknown&quot;),
+                &quot;app_id&quot;: app_id,
+                &quot;scopes&quot;: grant.get(&quot;scope&quot;, &quot;&quot;).split(),
+                &quot;consent_type&quot;: grant.get(&quot;consentType&quot;),
+                &quot;is_third_party&quot;: sp.get(&quot;appOwnerOrganizationId&quot;) != auditor.tenant_id,
+                &quot;days_inactive&quot;: days_inactive,
+                &quot;recommendation&quot;: &quot;Revoke - no API activity in {days_inactive} days&quot;
+            })
+
+    return sorted(stale_grants, key=lambda x: len(x[&quot;scopes&quot;]), reverse=True)</code></pre>
+<h3 id="s-step-5-generate-remediation-plan-and-execute-scope-reduction">Step 5: Generate Remediation Plan and Execute Scope Reduction</h3>
+<p>Create and execute the scope minimization remediation plan:</p>
+<pre tabindex="0"><code>&quot;&quot;&quot;
+OAuth Scope Remediation
+Generates and executes scope reduction actions.
+&quot;&quot;&quot;
+
+def generate_remediation_plan(findings, stale_grants):
+    &quot;&quot;&quot;Create prioritized remediation plan.&quot;&quot;&quot;
+    plan = []
+
+    # Priority 1: Revoke unapproved applications
+    for f in findings:
+        if f[&quot;finding_type&quot;] == &quot;UNAPPROVED_APPLICATION&quot;:
+            plan.append({
+                &quot;priority&quot;: 1,
+                &quot;action&quot;: &quot;REVOKE_ALL_PERMISSIONS&quot;,
+                &quot;app_name&quot;: f[&quot;app_name&quot;],
+                &quot;reason&quot;: &quot;Unapproved third-party application&quot;,
+                &quot;impact&quot;: f&quot;Removes {len(f['scopes'])} permission grants&quot;,
+                &quot;risk_if_not_addressed&quot;: &quot;CRITICAL&quot;
+            })
+
+    # Priority 2: Remove excessive scopes from approved apps
+    for f in findings:
+        if f[&quot;finding_type&quot;] == &quot;EXCESSIVE_SCOPES&quot;:
+            plan.append({
+                &quot;priority&quot;: 2,
+                &quot;action&quot;: &quot;REMOVE_EXCESSIVE_SCOPES&quot;,
+                &quot;app_name&quot;: f[&quot;app_name&quot;],
+                &quot;scopes_to_remove&quot;: f[&quot;excessive_scopes&quot;],
+                &quot;reason&quot;: &quot;Scopes beyond approved catalog&quot;,
+                &quot;risk_if_not_addressed&quot;: f[&quot;severity&quot;]
+            })
+
+    # Priority 3: Downgrade overly broad scopes
+    for f in findings:
+        if f[&quot;finding_type&quot;] == &quot;OVERLY_BROAD_SCOPE&quot;:
+            plan.append({
+                &quot;priority&quot;: 3,
+                &quot;action&quot;: &quot;DOWNGRADE_SCOPE&quot;,
+                &quot;app_name&quot;: f[&quot;app_name&quot;],
+                &quot;current_scope&quot;: f[&quot;current_scope&quot;],
+                &quot;target_scope&quot;: f[&quot;recommended_scope&quot;],
+                &quot;reason&quot;: f[&quot;detail&quot;],
+                &quot;risk_if_not_addressed&quot;: &quot;MEDIUM&quot;
+            })
+
+    # Priority 4: Revoke stale grants
+    for grant in stale_grants:
+        plan.append({
+            &quot;priority&quot;: 4,
+            &quot;action&quot;: &quot;REVOKE_STALE_GRANT&quot;,
+            &quot;app_name&quot;: grant[&quot;app_name&quot;],
+            &quot;scopes_to_revoke&quot;: grant[&quot;scopes&quot;],
+            &quot;reason&quot;: f&quot;No API activity in {grant['days_inactive']} days&quot;,
+            &quot;risk_if_not_addressed&quot;: &quot;MEDIUM&quot;
+        })
+
+    return sorted(plan, key=lambda x: x[&quot;priority&quot;])
+
+def execute_scope_reduction(auditor, grant_id, scopes_to_remove):
+    &quot;&quot;&quot;Remove specific scopes from an OAuth permission grant.&quot;&quot;&quot;
+    # Get current grant
+    url = f&quot;{auditor.base_url}/oauth2PermissionGrants/{grant_id}&quot;
+    response = requests.get(url, headers=auditor.headers)
+    current_grant = response.json()
+
+    current_scopes = set(current_grant.get(&quot;scope&quot;, &quot;&quot;).split())
+    updated_scopes = current_scopes - set(scopes_to_remove)
+
+    if not updated_scopes:
+        # Remove entire grant
+        requests.delete(url, headers=auditor.headers)
+        return {&quot;action&quot;: &quot;grant_deleted&quot;, &quot;grant_id&quot;: grant_id}
+    else:
+        # Update with reduced scopes
+        update_body = {&quot;scope&quot;: &quot; &quot;.join(updated_scopes)}
+        requests.patch(url, headers=auditor.headers, json=update_body)
+        return {
+            &quot;action&quot;: &quot;scopes_reduced&quot;,
+            &quot;grant_id&quot;: grant_id,
+            &quot;removed&quot;: list(scopes_to_remove),
+            &quot;remaining&quot;: list(updated_scopes)
+        }</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>OAuth Scope</strong></td>
+<td>Permission string defining the specific API access level granted to a client application (e.g., Mail.Read, Files.ReadWrite.All)</td>
+</tr>
+<tr>
+<td><strong>Delegated Permission</strong></td>
+<td>OAuth scope exercised on behalf of a signed-in user, limited by both the app&#39;s permissions and the user&#39;s own access rights</td>
+</tr>
+<tr>
+<td><strong>Application Permission</strong></td>
+<td>OAuth scope granted directly to the application without user context, providing access to all users&#39; data (high risk)</td>
+</tr>
+<tr>
+<td><strong>Admin Consent</strong></td>
+<td>Tenant-wide permission grant made by an administrator that applies to all users without individual consent</td>
+</tr>
+<tr>
+<td><strong>Scope Minimization</strong></td>
+<td>Security principle of reducing OAuth permissions to the minimum set required for application functionality</td>
+</tr>
+<tr>
+<td><strong>Stale Grant</strong></td>
+<td>OAuth permission that remains active but has no recent API usage, indicating the integration is abandoned or deprecated</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>Microsoft Entra Admin Center</strong>: Portal for reviewing enterprise applications, consent permissions, and OAuth grant management</li>
+<li><strong>Nudge Security</strong>: SaaS security platform for discovering OAuth grants, assessing third-party risk, and automating scope reviews</li>
+<li><strong>Cerby</strong>: Non-SSO application management platform for auditing OAuth integrations and managing shared accounts</li>
+<li><strong>Microsoft Graph API</strong>: Programmatic interface for enumerating and modifying OAuth permission grants at scale</li>
+</ul>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<h3 id="s-scenario-post-breach-oauth-scope-audit">Scenario: Post-Breach OAuth Scope Audit</h3>
+<p><strong>Context</strong>: After a phishing attack compromised an admin account, investigation reveals the attacker registered a malicious OAuth application with Mail.ReadWrite and Files.ReadWrite.All scopes, exfiltrating 6 months of email. The organization needs a comprehensive OAuth scope review.</p>
+<p><strong>Approach</strong>:</p>
+<ol>
+<li>Immediately revoke all OAuth grants from the compromised admin session</li>
+<li>Enumerate all service principals and permission grants across the tenant</li>
+<li>Flag all applications registered in the last 90 days for manual review</li>
+<li>Classify all third-party application scopes using the risk framework</li>
+<li>Identify applications with critical scopes (Mail.ReadWrite, Files.ReadWrite.All, Directory.ReadWrite.All)</li>
+<li>Cross-reference against approved application catalog from IT procurement</li>
+<li>Revoke all unapproved applications immediately</li>
+<li>Downgrade over-permissioned approved applications to minimum required scopes</li>
+<li>Implement admin consent workflow to prevent future uncontrolled OAuth grants</li>
+<li>Enable consent policy requiring admin approval for high-risk scopes</li>
+</ol>
+<p><strong>Pitfalls</strong>:</p>
+<ul>
+<li>Revoking permissions for business-critical integrations without coordination causes service disruption</li>
+<li>Not checking for application-level permissions (vs delegated) which are higher risk and often overlooked</li>
+<li>Missing multi-tenant applications where the publisher tenant differs from the consuming tenant</li>
+<li>Not implementing ongoing monitoring to detect new unauthorized OAuth grants after remediation</li>
+</ul>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>OAUTH SCOPE MINIMIZATION REVIEW REPORT
+=========================================
+Tenant:              corp.onmicrosoft.com
+Review Period:       2026-02-01 to 2026-02-24
+Total Applications:  147
+Third-Party Apps:    98
+First-Party Apps:    49
+
+PERMISSION INVENTORY
+Total OAuth Grants:          487
+  Delegated Permissions:     312
+  Application Permissions:   175
+  Admin-Consented:           89
+  User-Consented:            223
+
+RISK CLASSIFICATION
+Critical Risk Apps:     7
+  - UnknownCRMApp (Mail.ReadWrite, Files.ReadWrite.All - UNAPPROVED)
+  - LegacySync (Directory.ReadWrite.All - EXCESSIVE)
+  - DevToolX (Application.ReadWrite.All - OVERLY BROAD)
+High Risk Apps:         18
+Medium Risk Apps:       34
+Low Risk Apps:          88
+
+FINDINGS
+Unapproved Applications:        12 (REVOKE IMMEDIATELY)
+Excessive Scopes:               23 apps with scopes beyond approved list
+Overly Broad Permissions:       15 apps that can be downgraded
+Stale Grants (90+ days):        31 apps with no recent API activity
+
+REMEDIATION PLAN
+Priority 1 (Immediate):    12 unapproved app revocations
+Priority 2 (This Week):    23 excessive scope removals
+Priority 3 (This Month):   15 scope downgrades
+Priority 4 (Next Quarter): 31 stale grant revocations
+
+Estimated Scope Reduction:  34% of total permissions</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/identity-access-management">Identity access management</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>performing-oauth-scope-minimization-review</code></li>
+<li>MITRE ATT&amp;CK: T1078, T1110, T1556, T1098</li>
+<li>NIST CSF: PR.AA-01, PR.AA-02, PR.AA-05, PR.AA-06</li>
+<li>Tools: <a href="/wiki/security-tools#t-microsoft-entra-admin-center">Microsoft Entra Admin Center</a>, <a href="/wiki/security-tools#t-nudge-security">Nudge Security</a>, <a href="/wiki/security-tools#t-cerby">Cerby</a>, <a href="/wiki/security-tools#t-microsoft-graph-api">Microsoft Graph API</a></li>
+<li><a href="/skills/performing-oauth-scope-minimization-review/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/managing-third-party-vendor-risk">Managing Third-Party Vendor Risk</a></li><li><a href="/wiki/guides/attacking-oauth-with-device-code-phishing">Attacking OAuth with Device-Code Phishing</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/implementing-google-workspace-admin-security">Implementing Google Workspace Admin Security</a></li><li><a href="/wiki/guides/analyzing-office365-audit-logs-for-compromise">Analyzing Office 365 Audit Logs for Compromise</a></li><li><a href="/wiki/guides/detecting-oauth-token-theft">Detecting OAuth Token Theft</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

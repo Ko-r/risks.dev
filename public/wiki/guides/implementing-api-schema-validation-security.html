@@ -1,0 +1,469 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Implementing API Schema Validation Security | risks.dev</title>
+<meta name="description" content="Implements API schema validation using OpenAPI Specification and JSON Schema documents, enforced both at the API gateway (runtime) and during...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/implementing-api-schema-validation-security">
+<meta property="og:title" content="Implementing API Schema Validation Security | risks.dev">
+<meta property="og:description" content="Implements API schema validation using OpenAPI Specification and JSON Schema documents, enforced both at the API gateway (runtime) and during...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/implementing-api-schema-validation-security">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/api-security">API security</a></nav>
+<h1>Implementing API Schema Validation Security</h1>
+<p class="lead">Implements API schema validation using OpenAPI Specification and JSON Schema documents, enforced both at the API gateway (runtime) and during development (shift-left), to lock down request/response contracts and reject unknown properties. Use when preventing injection attacks (SQLi, XSS, XXE), blocking mass assignment, or stopping data leakage through unvalidated API responses.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-core-implementation">Core Implementation</a></li><li><a href="#s-security-anti-patterns-to-detect">Security Anti-Patterns to Detect</a></li><li><a href="#s-references">References</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 19, 2026: removed a pipeline step that ran a script nobody published.</p>
+</blockquote>
+<h2 id="s-overview">Overview</h2>
+<p>API schema validation enforces that all data exchanged through APIs conforms to a predefined structure defined in OpenAPI Specification (OAS) or JSON Schema documents. This prevents injection attacks (SQLi, XSS, XXE), blocks mass assignment by rejecting unknown properties, prevents data leakage by validating response schemas, and ensures type safety across all API interactions. Schema validation operates at both the API gateway level (runtime enforcement) and during development (shift-left security).</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When deploying or configuring implementing api schema validation security capabilities in your environment</li>
+<li>When establishing security controls aligned to compliance requirements</li>
+<li>When building or improving security architecture for this domain</li>
+<li>When conducting security assessments that require this implementation</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>OpenAPI Specification v3.0 or v3.1 for all API endpoints</li>
+<li>API gateway with schema validation support (Cloudflare API Shield, Kong, AWS API Gateway)</li>
+<li>JSON Schema draft-07 or later understanding</li>
+<li>Development environment with OpenAPI validation libraries</li>
+<li>CI/CD pipeline for automated schema compliance testing</li>
+</ul>
+<h2 id="s-core-implementation">Core Implementation</h2>
+<h3 id="s-openapi-schema-with-security-constraints">OpenAPI Schema with Security Constraints</h3>
+<pre tabindex="0"><code>openapi: 3.1.0
+info:
+  title: Secure E-Commerce API
+  version: 2.0.0
+servers:
+  - url: https://api.example.com/v2
+    description: Production (HTTPS enforced)
+security:
+  - OAuth2:
+      - read:products
+      - write:orders
+
+paths:
+  /products:
+    post:
+      operationId: createProduct
+      security:
+        - OAuth2: [write:products]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProductCreate'
+      responses:
+        '201':
+          description: Product created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Product'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /products/{productId}:
+    get:
+      operationId: getProduct
+      parameters:
+        - name: productId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Product'
+
+components:
+  schemas:
+    ProductCreate:
+      type: object
+      required: [name, price, category]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 200
+          pattern: '^[a-zA-Z0-9\s\-\.]+$'  # No special chars for injection prevention
+        description:
+          type: string
+          maxLength: 2000
+          # Sanitize HTML entities
+        price:
+          type: number
+          format: float
+          minimum: 0.01
+          maximum: 999999.99
+          exclusiveMinimum: 0
+        category:
+          type: string
+          enum: [electronics, clothing, food, furniture, other]
+        tags:
+          type: array
+          items:
+            type: string
+            maxLength: 50
+            pattern: '^[a-zA-Z0-9\-]+$'
+          maxItems: 10
+          uniqueItems: true
+      additionalProperties: false  # CRITICAL: Prevents mass assignment
+
+    Product:
+      type: object
+      required: [id, name, price]
+      properties:
+        id:
+          type: string
+          format: uuid
+          readOnly: true
+        name:
+          type: string
+        price:
+          type: number
+        category:
+          type: string
+        tags:
+          type: array
+          items:
+            type: string
+        createdAt:
+          type: string
+          format: date-time
+          readOnly: true
+      additionalProperties: false  # Prevents data leakage of internal fields
+
+    ValidationErrorResponse:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          enum: [VALIDATION_ERROR]
+        message:
+          type: string
+          maxLength: 500
+        details:
+          type: array
+          items:
+            type: object
+            properties:
+              field:
+                type: string
+              error:
+                type: string
+            additionalProperties: false
+          maxItems: 50
+      additionalProperties: false
+
+  responses:
+    ValidationError:
+      description: Request validation failed
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ValidationErrorResponse'
+    Unauthorized:
+      description: Authentication required
+
+  securitySchemes:
+    OAuth2:
+      type: oauth2
+      flows:
+        authorizationCode:
+          authorizationUrl: https://auth.example.com/authorize
+          tokenUrl: https://auth.example.com/token
+          scopes:
+            read:products: Read product data
+            write:products: Create and update products
+            write:orders: Create orders</code></pre>
+<h3 id="s-server-side-schema-validation-python-fastapi">Server-Side Schema Validation (Python/FastAPI)</h3>
+<pre tabindex="0"><code>&quot;&quot;&quot;API Schema Validation Middleware for FastAPI
+
+Enforces strict schema validation on all request and response payloads
+to prevent injection, mass assignment, and data leakage attacks.
+&quot;&quot;&quot;
+
+from fastapi import FastAPI, Request, Response, HTTPException
+from fastapi.middleware import Middleware
+from pydantic import BaseModel, Field, field_validator, ConfigDict
+from typing import List, Optional
+import re
+import json
+from starlette.middleware.base import BaseHTTPMiddleware
+
+app = FastAPI()
+
+
+# Strict Pydantic models with security constraints
+class ProductCreate(BaseModel):
+    model_config = ConfigDict(extra='forbid')  # Reject unknown fields (mass assignment)
+
+    name: str = Field(min_length=1, max_length=200, pattern=r'^[a-zA-Z0-9\s\-\.]+$')
+    description: Optional[str] = Field(default=None, max_length=2000)
+    price: float = Field(gt=0, le=999999.99)
+    category: str = Field(pattern=r'^(electronics|clothing|food|furniture|other)$')
+    tags: Optional[List[str]] = Field(default=None, max_length=10)
+
+    @field_validator('name')
+    @classmethod
+    def sanitize_name(cls, v):
+        # Prevent XSS via HTML entities
+        dangerous_patterns = ['&lt;script', 'javascript:', 'onerror=', 'onload=']
+        lower_v = v.lower()
+        for pattern in dangerous_patterns:
+            if pattern in lower_v:
+                raise ValueError(f'Invalid characters in name')
+        return v
+
+    @field_validator('description')
+    @classmethod
+    def sanitize_description(cls, v):
+        if v is None:
+            return v
+        # Strip potential SQL injection patterns
+        sql_patterns = [
+            r&quot;('|--|;|/\*|\*/|xp_|exec\s|union\s+select|drop\s+table)&quot;,
+        ]
+        for pattern in sql_patterns:
+            if re.search(pattern, v, re.IGNORECASE):
+                raise ValueError('Invalid content in description')
+        return v
+
+    @field_validator('tags')
+    @classmethod
+    def validate_tags(cls, v):
+        if v is None:
+            return v
+        if len(v) &gt; 10:
+            raise ValueError('Maximum 10 tags allowed')
+        for tag in v:
+            if not re.match(r'^[a-zA-Z0-9\-]+$', tag) or len(tag) &gt; 50:
+                raise ValueError(f'Invalid tag format: {tag}')
+        return v
+
+
+class ProductResponse(BaseModel):
+    &quot;&quot;&quot;Response model that explicitly defines allowed output fields.
+    Prevents leakage of internal fields like internal_notes, cost_price, etc.&quot;&quot;&quot;
+    model_config = ConfigDict(extra='forbid')
+
+    id: str
+    name: str
+    price: float
+    category: str
+    tags: List[str] = []
+    created_at: str
+
+
+class ResponseValidationMiddleware(BaseHTTPMiddleware):
+    &quot;&quot;&quot;Middleware to validate response payloads against schema.
+    Prevents accidental data leakage by checking response content.&quot;&quot;&quot;
+
+    SCHEMA_MAP = {
+        '/api/v2/products': {
+            'POST': {'response_model': ProductResponse},
+            'GET': {'response_model': ProductResponse},
+        }
+    }
+
+    async def dispatch(self, request: Request, call_next):
+        response = await call_next(request)
+
+        # Only validate JSON responses
+        content_type = response.headers.get('content-type', '')
+        if 'application/json' not in content_type:
+            return response
+
+        # Check if endpoint has a registered response schema
+        path = request.url.path
+        method = request.method
+
+        route_config = self.SCHEMA_MAP.get(path, {}).get(method)
+        if not route_config:
+            return response
+
+        # Read and validate response body
+        body = b&quot;&quot;
+        async for chunk in response.body_iterator:
+            body += chunk
+
+        try:
+            data = json.loads(body)
+            model = route_config['response_model']
+            if isinstance(data, list):
+                for item in data:
+                    model.model_validate(item)
+            else:
+                model.model_validate(data)
+        except Exception as e:
+            # Log the validation failure for security monitoring
+            print(f&quot;SECURITY: Response schema violation on {method} {path}: {e}&quot;)
+            # Return a safe error instead of potentially leaked data
+            return Response(
+                content=json.dumps({&quot;error&quot;: &quot;Internal server error&quot;}),
+                status_code=500,
+                media_type=&quot;application/json&quot;
+            )
+
+        return Response(
+            content=body,
+            status_code=response.status_code,
+            headers=dict(response.headers),
+            media_type=response.media_type
+        )
+
+
+app.add_middleware(ResponseValidationMiddleware)
+
+
+@app.post(&quot;/api/v2/products&quot;, response_model=ProductResponse, status_code=201)
+async def create_product(product: ProductCreate):
+    # ProductCreate model with extra='forbid' automatically rejects
+    # any unknown fields, preventing mass assignment attacks
+    # (e.g., attacker trying to set is_admin=true or price=0)
+    pass</code></pre>
+<h3 id="s-cloudflare-api-shield-schema-validation">Cloudflare API Shield Schema Validation</h3>
+<pre tabindex="0"><code># Upload OpenAPI schema to Cloudflare API Shield
+curl -X POST &quot;https://api.cloudflare.com/client/v4/zones/{zone_id}/api_gateway/user_schemas&quot; \
+  -H &quot;Authorization: Bearer ${CF_API_TOKEN}&quot; \
+  -H &quot;Content-Type: multipart/form-data&quot; \
+  -F &quot;file=@openapi.yaml&quot; \
+  -F &quot;kind=openapi_v3&quot;
+
+# Enable schema validation with blocking mode
+curl -X PATCH &quot;https://api.cloudflare.com/client/v4/zones/{zone_id}/api_gateway/settings/schema_validation&quot; \
+  -H &quot;Authorization: Bearer ${CF_API_TOKEN}&quot; \
+  -H &quot;Content-Type: application/json&quot; \
+  -d '{
+    &quot;validation_default_mitigation_action&quot;: &quot;block&quot;,
+    &quot;validation_override_mitigation_action&quot;: null
+  }'</code></pre>
+<h3 id="s-ci-cd-schema-compliance-testing">CI/CD Schema Compliance Testing</h3>
+<pre tabindex="0"><code># GitHub Actions workflow for schema validation in CI
+name: API Schema Security Check
+on:
+  pull_request:
+    paths: ['api/**', 'openapi/**']
+
+jobs:
+  schema-security:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate OpenAPI Schema
+        run: |
+          npm install -g @stoplight/spectral-cli
+          spectral lint openapi.yaml --ruleset .spectral-security.yaml
+
+      - name: Run Contract Tests
+        run: |
+          npm install -g dredd
+          dredd openapi.yaml http://localhost:3000 --hookfiles=./test/hooks.js</code></pre>
+<h2 id="s-security-anti-patterns-to-detect">Security Anti-Patterns to Detect</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Anti-Pattern</th>
+<th>Risk</th>
+<th>Fix</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>additionalProperties: true</code> or missing</td>
+<td>Mass assignment</td>
+<td>Set <code>additionalProperties: false</code></td>
+</tr>
+<tr>
+<td>No <code>maxLength</code> on strings</td>
+<td>Buffer overflow, DoS</td>
+<td>Add appropriate <code>maxLength</code> constraints</td>
+</tr>
+<tr>
+<td>No <code>pattern</code> on string fields</td>
+<td>Injection attacks</td>
+<td>Add regex patterns to restrict input</td>
+</tr>
+<tr>
+<td>No <code>enum</code> for fixed-value fields</td>
+<td>Unexpected input processing</td>
+<td>Use <code>enum</code> for fields with known values</td>
+</tr>
+<tr>
+<td><code>format: password</code> without TLS</td>
+<td>Credential exposure</td>
+<td>Enforce HTTPS-only server URLs</td>
+</tr>
+<tr>
+<td>Missing error response schemas</td>
+<td>Information leakage</td>
+<td>Define all 4xx/5xx response schemas</td>
+</tr>
+<tr>
+<td><code>readOnly</code> fields in request body</td>
+<td>Data manipulation</td>
+<td>Enforce <code>readOnly</code> server-side</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-references">References</h2>
+<ul>
+<li>OpenAPI Specification v3.1: <a href="https://spec.openapis.org/oas/v3.1.0" rel="nofollow noopener">https://spec.openapis.org/oas/v3.1.0</a></li>
+<li>Cloudflare API Shield Schema Validation: <a href="https://developers.cloudflare.com/api-shield/security/schema-validation/" rel="nofollow noopener">https://developers.cloudflare.com/api-shield/security/schema-validation/</a></li>
+<li>Redocly API Security by Design: <a href="https://redocly.com/learn/security" rel="nofollow noopener">https://redocly.com/learn/security</a></li>
+<li>Impart Security API Validation: <a href="https://www.impart.ai/blog/detect-and-fix-api-vulnerabilities-using-validation-secure-principles-and-real-time-response" rel="nofollow noopener">https://www.impart.ai/blog/detect-and-fix-api-vulnerabilities-using-validation-secure-principles-and-real-time-response</a></li>
+<li>OWASP API Security Top 10 2023: <a href="https://owasp.org/API-Security/editions/2023/en/0x00-header/" rel="nofollow noopener">https://owasp.org/API-Security/editions/2023/en/0x00-header/</a></li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/api-security">API security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>implementing-api-schema-validation-security</code></li>
+<li>MITRE ATT&amp;CK: T1190, T1059.007, T1552.001, T1055, T1059</li>
+<li>NIST CSF: PR.PS-01, ID.RA-01, PR.DS-10, DE.CM-01</li>
+<li><a href="/skills/implementing-api-schema-validation-security/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/implementing-api-security-testing-with-42crunch">Implementing API Security Testing with 42Crunch</a></li><li><a href="/wiki/guides/performing-api-fuzzing-with-restler">Performing API Fuzzing with RESTler</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/detecting-broken-object-property-level-authorization">Detecting Broken Object Property Level Authorization</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/testing-api-for-mass-assignment-vulnerability">Testing API for Mass Assignment Vulnerability</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/exploiting-mass-assignment-in-rest-apis">Exploiting Mass Assignment in REST APIs</a> <span class="badge">Authorized testing</span></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

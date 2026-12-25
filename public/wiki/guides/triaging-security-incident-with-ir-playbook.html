@@ -1,0 +1,296 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Triaging Security Incidents with IR Playbooks | risks.dev</title>
+<meta name="description" content="Classifies and prioritizes security incidents using structured IR playbooks and SIEM/case-management queries (Splunk, TheHive) to determine severity,...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/triaging-security-incident-with-ir-playbook">
+<meta property="og:title" content="Triaging Security Incidents with IR Playbooks | risks.dev">
+<meta property="og:description" content="Classifies and prioritizes security incidents using structured IR playbooks and SIEM/case-management queries (Splunk, TheHive) to determine severity,...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/triaging-security-incident-with-ir-playbook">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/incident-response">Incident response</a></nav>
+<h1>Triaging Security Incidents with IR Playbooks</h1>
+<p class="lead">Classifies and prioritizes security incidents using structured IR playbooks and SIEM/case-management queries (Splunk, TheHive) to determine severity, assign response teams, and initiate the appropriate response procedures. Use when a new SOC alert needs triage, multiple concurrent incidents require prioritization, or automated triage rules need validation or tuning.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 18, 2026: added approval warnings to steps that can disrupt real systems or alert people.</p>
+</blockquote>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>New security alert received from SIEM, EDR, or other detection sources</li>
+<li>SOC analyst needs to determine if an alert is a true positive requiring response</li>
+<li>Incident needs severity classification and team assignment</li>
+<li>Multiple concurrent incidents require prioritization</li>
+<li>Automated triage rules need validation or tuning</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>SIEM platform with alert correlation (Splunk, Elastic, QRadar, Sentinel)</li>
+<li>Incident response playbook library (by incident type)</li>
+<li>Severity classification matrix approved by CISO</li>
+<li>On-call rotation and escalation procedures</li>
+<li>Ticketing system for incident tracking (ServiceNow, Jira, TheHive)</li>
+<li>Threat intelligence feeds for IOC enrichment</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-receive-and-acknowledge-alert">Step 1: Receive and Acknowledge Alert</h3>
+<pre tabindex="0"><code># Query Splunk for new critical/high severity alerts
+index=notable status=new severity IN (&quot;critical&quot;,&quot;high&quot;)
+| table _time, rule_name, src, dest, severity, description
+| sort -_time
+
+# Query TheHive for new cases
+curl -s -H &quot;Authorization: Bearer $THEHIVE_API_KEY&quot; \
+  &quot;https://thehive.local/api/v1/query?name=list-alerts&quot; \
+  -H &quot;Content-Type: application/json&quot; \
+  -d '{&quot;query&quot;:[{&quot;_name&quot;:&quot;listAlert&quot;},{&quot;_name&quot;:&quot;filter&quot;,&quot;_field&quot;:&quot;status&quot;,&quot;_value&quot;:&quot;New&quot;}]}'
+
+# GET APPROVAL FIRST: this tells the rest of the team that someone is handling
+# the alert. Only run it when a named person has agreed to take it.
+# Acknowledge alert in SIEM to prevent duplicate triage
+curl -X POST &quot;https://splunk.local:8089/services/notable_update&quot; \
+  -H &quot;Authorization: Bearer $SPLUNK_TOKEN&quot; \
+  -d &quot;ruleUIDs=$RULE_UID&amp;status=1&amp;comment=Triage+initiated+by+analyst&quot;</code></pre>
+<h3 id="s-step-2-enrich-alert-data">Step 2: Enrich Alert Data</h3>
+<pre tabindex="0"><code># Enrich source IP with VirusTotal
+curl -s &quot;https://www.virustotal.com/api/v3/ip_addresses/$SRC_IP&quot; \
+  -H &quot;x-apikey: $VT_API_KEY&quot; | jq '.data.attributes.last_analysis_stats'
+
+# Check IP reputation with AbuseIPDB
+curl -s &quot;https://api.abuseipdb.com/api/v2/check?ipAddress=$SRC_IP&amp;maxAgeInDays=90&quot; \
+  -H &quot;Key: $ABUSEIPDB_KEY&quot; -H &quot;Accept: application/json&quot; | jq '.data'
+
+# Enrich file hash with threat intelligence
+curl -s &quot;https://www.virustotal.com/api/v3/files/$FILE_HASH&quot; \
+  -H &quot;x-apikey: $VT_API_KEY&quot; | jq '.data.attributes.last_analysis_stats'
+
+# Query internal asset database for affected systems
+curl -s &quot;https://cmdb.local/api/assets?ip=$DEST_IP&quot; \
+  -H &quot;Authorization: Bearer $CMDB_TOKEN&quot; | jq '.asset_criticality, .owner, .environment'</code></pre>
+<h3 id="s-step-3-classify-incident-type">Step 3: Classify Incident Type</h3>
+<pre tabindex="0"><code># Map alert to incident category using playbook lookup
+# Categories: Malware, Phishing, Unauthorized Access, Data Exfiltration,
+# DoS/DDoS, Insider Threat, Ransomware, Account Compromise, Web Attack
+
+# Check if alert matches known playbook trigger conditions
+grep -i &quot;$ALERT_SIGNATURE&quot; /opt/ir/playbooks/trigger_conditions.yaml
+
+# Determine incident type from MITRE ATT&amp;CK technique
+curl -s &quot;https://attack.mitre.org/api/techniques/$TECHNIQUE_ID&quot; | jq '.name, .tactic'</code></pre>
+<h3 id="s-step-4-assign-severity-level">Step 4: Assign Severity Level</h3>
+<pre tabindex="0"><code># Severity matrix factors:
+# 1. Asset criticality (Critical/High/Medium/Low)
+# 2. Data sensitivity (PII/PHI/PCI/Confidential/Public)
+# 3. Number of affected systems
+# 4. Active vs historical threat
+# 5. Confirmed vs suspected compromise
+
+# Automated severity calculation
+python3 -c &quot;
+severity_score = 0
+# Asset criticality: Critical=4, High=3, Medium=2, Low=1
+severity_score += 4  # Critical server
+# Data sensitivity: PII/PHI=4, PCI=3, Confidential=2, Public=1
+severity_score += 3  # PCI data
+# Scope: Enterprise=4, Department=3, Single system=2, Single user=1
+severity_score += 2  # Single system
+# Threat status: Active=4, Recent=3, Historical=2, Potential=1
+severity_score += 4  # Active threat
+
+if severity_score &gt;= 12: print('CRITICAL - P1')
+elif severity_score &gt;= 9: print('HIGH - P2')
+elif severity_score &gt;= 6: print('MEDIUM - P3')
+else: print('LOW - P4')
+print(f'Score: {severity_score}/16')
+&quot;</code></pre>
+<h3 id="s-step-5-select-and-initiate-playbook">Step 5: Select and Initiate Playbook</h3>
+<blockquote>
+<p><strong>Get approval first.</strong> The last command creates a case that the whole team can see. Show the title, severity and affected systems, and wait for a clear yes before creating it.</p>
+</blockquote>
+<pre tabindex="0"><code># Load appropriate playbook based on incident type
+cat /opt/ir/playbooks/ransomware_playbook.yaml
+cat /opt/ir/playbooks/phishing_playbook.yaml
+cat /opt/ir/playbooks/unauthorized_access_playbook.yaml
+
+# Create incident ticket in TheHive
+curl -X POST &quot;https://thehive.local/api/v1/case&quot; \
+  -H &quot;Authorization: Bearer $THEHIVE_API_KEY&quot; \
+  -H &quot;Content-Type: application/json&quot; \
+  -d '{
+    &quot;title&quot;: &quot;IR-2024-XXX: [Incident Type] - [Brief Description]&quot;,
+    &quot;description&quot;: &quot;Triage summary and initial findings&quot;,
+    &quot;severity&quot;: 3,
+    &quot;tlp&quot;: 2,
+    &quot;pap&quot;: 2,
+    &quot;tags&quot;: [&quot;ransomware&quot;, &quot;triage-complete&quot;],
+    &quot;customFields&quot;: {
+      &quot;playbook&quot;: {&quot;string&quot;: &quot;ransomware_v2&quot;},
+      &quot;affected_systems&quot;: {&quot;integer&quot;: 5}
+    }
+  }'</code></pre>
+<h3 id="s-step-6-assign-response-team">Step 6: Assign Response Team</h3>
+<blockquote>
+<p><strong>Get approval first.</strong> The second command pages people, possibly waking them up. Show who will be paged, the severity and the message, and wait for a clear yes before sending it. Replace every example value first.</p>
+</blockquote>
+<pre tabindex="0"><code># Check on-call schedule
+curl -s &quot;https://pagerduty.com/api/v2/oncalls?schedule_ids[]=$SCHEDULE_ID&quot; \
+  -H &quot;Authorization: Token token=$PD_TOKEN&quot; | jq '.oncalls[].user.summary'
+
+# Page incident responders based on severity
+# P1/Critical: Page IR lead + senior analysts + CISO
+# P2/High: Page IR lead + available analysts
+# P3/Medium: Assign to next available analyst
+# P4/Low: Queue for business hours processing
+
+curl -X POST &quot;https://events.pagerduty.com/v2/enqueue&quot; \
+  -H &quot;Content-Type: application/json&quot; \
+  -d '{
+    &quot;routing_key&quot;: &quot;'$PD_ROUTING_KEY'&quot;,
+    &quot;event_action&quot;: &quot;trigger&quot;,
+    &quot;payload&quot;: {
+      &quot;summary&quot;: &quot;P1 Security Incident: Ransomware detected on PROD-DB-01&quot;,
+      &quot;severity&quot;: &quot;critical&quot;,
+      &quot;source&quot;: &quot;SIEM-Splunk&quot;,
+      &quot;custom_details&quot;: {&quot;incident_id&quot;: &quot;IR-2024-042&quot;, &quot;playbook&quot;: &quot;ransomware_v2&quot;}
+    }
+  }'</code></pre>
+<h3 id="s-step-7-document-triage-decision-and-hand-off">Step 7: Document Triage Decision and Hand Off</h3>
+<pre tabindex="0"><code># Update incident ticket with triage summary
+curl -X PATCH &quot;https://thehive.local/api/v1/case/$CASE_ID&quot; \
+  -H &quot;Authorization: Bearer $THEHIVE_API_KEY&quot; \
+  -H &quot;Content-Type: application/json&quot; \
+  -d '{
+    &quot;status&quot;: &quot;InProgress&quot;,
+    &quot;customFields&quot;: {
+      &quot;triage_analyst&quot;: {&quot;string&quot;: &quot;analyst_name&quot;},
+      &quot;triage_time&quot;: {&quot;date&quot;: '$(date +%s000)'},
+      &quot;severity_justification&quot;: {&quot;string&quot;: &quot;Critical asset + active threat + PCI data&quot;}
+    }
+  }'</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Concept</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>True Positive</td>
+<td>Alert correctly identifying a real security incident</td>
+</tr>
+<tr>
+<td>False Positive</td>
+<td>Alert incorrectly flagging benign activity as malicious</td>
+</tr>
+<tr>
+<td>Severity Classification</td>
+<td>Ranking incident priority based on impact and urgency</td>
+</tr>
+<tr>
+<td>Playbook Selection</td>
+<td>Choosing the appropriate response procedure based on incident type</td>
+</tr>
+<tr>
+<td>IOC Enrichment</td>
+<td>Adding context to indicators from threat intelligence sources</td>
+</tr>
+<tr>
+<td>Escalation Threshold</td>
+<td>Criteria triggering escalation to higher severity or management</td>
+</tr>
+<tr>
+<td>Triage SLA</td>
+<td>Time target for initial assessment (typically 15-30 min for critical)</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Tool</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Splunk/Elastic/QRadar</td>
+<td>SIEM alert correlation and querying</td>
+</tr>
+<tr>
+<td>TheHive/SIRP</td>
+<td>Incident case management and playbook tracking</td>
+</tr>
+<tr>
+<td>VirusTotal/AbuseIPDB</td>
+<td>IOC reputation and enrichment</td>
+</tr>
+<tr>
+<td>PagerDuty/OpsGenie</td>
+<td>On-call management and alerting</td>
+</tr>
+<tr>
+<td>MITRE ATT&amp;CK</td>
+<td>Technique classification and mapping</td>
+</tr>
+<tr>
+<td>Cortex XSOAR</td>
+<td>SOAR platform for automated triage workflows</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<ol>
+<li><strong>Brute Force Alert</strong>: Multiple failed logins from single IP. Enrich IP reputation, check geo-location, verify if account was compromised, assign P3 if unsuccessful.</li>
+<li><strong>Malware Detection on Endpoint</strong>: AV/EDR quarantined malware. Verify quarantine success, check for lateral movement, assign P2 if persistence detected.</li>
+<li><strong>Suspicious Outbound Traffic</strong>: Large data transfer to unknown external IP. Check if known cloud service, verify data classification, assign P1 if exfiltration confirmed.</li>
+<li><strong>Phishing Email Reported</strong>: User reports suspicious email. Extract IOCs, check if others received it, assign P2 if credentials were entered.</li>
+<li><strong>Privilege Escalation</strong>: User gained admin rights unexpectedly. Verify if authorized change, check for exploitation, assign P1 if unauthorized.</li>
+</ol>
+<h2 id="s-output-format">Output Format</h2>
+<ul>
+<li>Triage decision document with severity justification</li>
+<li>Incident ticket with assigned playbook and team</li>
+<li>IOC enrichment summary attached to case</li>
+<li>Escalation notification to appropriate stakeholders</li>
+<li>Initial timeline of events from alert data</li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/incident-response">Incident response</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>triaging-security-incident-with-ir-playbook</code></li>
+<li>MITRE ATT&amp;CK: T1486, T1490, T1070, T1078</li>
+<li>NIST CSF: RS.MA-01, RS.MA-02, RS.AN-03, RC.RP-01</li>
+<li>Tools: <a href="/wiki/security-tools#t-splunk-elastic-qradar">Splunk/Elastic/QRadar</a>, <a href="/wiki/security-tools#t-thehive-sirp">TheHive/SIRP</a>, <a href="/wiki/security-tools#t-virustotal-abuseipdb">VirusTotal/AbuseIPDB</a>, <a href="/wiki/security-tools#t-pagerduty-opsgenie">PagerDuty/OpsGenie</a>, <a href="/wiki/security-tools#t-mitre-att-ck">MITRE ATT&amp;CK</a>, <a href="/wiki/security-tools#t-cortex-xsoar">Cortex XSOAR</a></li>
+<li><a href="/skills/triaging-security-incident-with-ir-playbook/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/triaging-security-incident">Triaging Security Incidents</a></li><li><a href="/wiki/guides/building-soc-escalation-matrix">Building SOC Escalation Matrix</a></li><li><a href="/wiki/guides/triaging-windows-with-kape">Triaging Windows with KAPE</a></li><li><a href="/wiki/guides/building-soc-playbook-for-ransomware">Building SOC Playbook for Ransomware</a></li><li><a href="/wiki/guides/implementing-soar-automation-with-phantom">Implementing SOAR Automation with Phantom</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

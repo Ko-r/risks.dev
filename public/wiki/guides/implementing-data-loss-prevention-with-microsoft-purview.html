@@ -1,0 +1,569 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Implementing Data Loss Prevention with Microsoft Purview | risks.dev</title>
+<meta name="description" content="Implements DLP policies using Microsoft Purview PowerShell cmdlets and the Graph API to protect data across Exchange Online, SharePoint, OneDrive,...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/implementing-data-loss-prevention-with-microsoft-purview">
+<meta property="og:title" content="Implementing Data Loss Prevention with Microsoft Purview | risks.dev">
+<meta property="og:description" content="Implements DLP policies using Microsoft Purview PowerShell cmdlets and the Graph API to protect data across Exchange Online, SharePoint, OneDrive,...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/implementing-data-loss-prevention-with-microsoft-purview">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/data-protection">Data protection</a></nav>
+<h1>Implementing Data Loss Prevention with Microsoft Purview</h1>
+<p class="lead">Implements DLP policies using Microsoft Purview PowerShell cmdlets and the Graph API to protect data across Exchange Online, SharePoint, OneDrive, Teams, endpoints, and Power BI, including sensitivity labels, custom sensitive information types with regex, endpoint DLP rules, and Activity Explorer monitoring. Use when stopping PII/PHI/PCI exfiltration, configuring sensitivity labels, or investigating DLP incidents for policy tuning.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 20, 2026: corrected Microsoft Purview commands that used options that don&#39;t exist.</p>
+</blockquote>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>Deploying DLP policies to prevent sensitive data (PII, PHI, PCI, intellectual property) from leaving the organization through email, cloud storage, chat, or endpoint file operations</li>
+<li>Configuring sensitivity labels with encryption, content marking, and auto-labeling to classify documents and emails by confidentiality level</li>
+<li>Creating custom sensitive information types with regex patterns to detect organization-specific data formats (employee IDs, project codes, internal account numbers)</li>
+<li>Deploying endpoint DLP to control copy-to-USB, print, upload-to-cloud, and copy-to-clipboard actions for labeled or sensitive content on managed devices</li>
+<li>Investigating DLP incidents through Activity Explorer to analyze policy match events, user activity patterns, and false positive rates for policy tuning</li>
+</ul>
+<p><strong>Do not use</strong> without appropriate Microsoft 365 E5, E5 Compliance, or E5 Information Protection licensing. Do not deploy DLP policies directly to production enforcement mode without a simulation period. Do not configure endpoint DLP without coordinating with the endpoint management team responsible for device onboarding.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Microsoft 365 E5 or E5 Compliance / E5 Information Protection add-on license assigned to target users</li>
+<li>Global Administrator, Compliance Administrator, or Compliance Data Administrator role in the Microsoft Purview portal</li>
+<li>Exchange Online PowerShell module (ExchangeOnlineManagement v3.x) and Security &amp; Compliance PowerShell for policy automation</li>
+<li>Devices onboarded to Microsoft Purview endpoint DLP through Microsoft Intune or Configuration Manager (Windows 10/11 21H2+, macOS 12+)</li>
+<li>Data classification scan completed or content explorer populated to understand existing sensitive data distribution</li>
+<li>Stakeholder agreement on sensitivity label taxonomy (classification levels, encryption requirements, scope)</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-design-the-sensitivity-label-taxonomy">Step 1: Design the Sensitivity Label Taxonomy</h3>
+<p>Define the classification hierarchy that maps to organizational data handling requirements:</p>
+<ul>
+<li><strong>Establish label tiers</strong>: Create a label hierarchy reflecting data sensitivity levels. A standard enterprise taxonomy includes:<pre tabindex="0"><code>Public           -&gt; No protection, external sharing allowed
+General          -&gt; No encryption, internal watermark &quot;GENERAL&quot;
+Confidential     -&gt; Encryption (all employees), header/footer marking
+  ├─ Confidential - All Employees
+  ├─ Confidential - Finance
+  └─ Confidential - HR
+Highly Confidential -&gt; Encryption (specific users/groups), watermark, no forwarding
+  ├─ Highly Confidential - Project X
+  └─ Highly Confidential - Board Only</code></pre>
+</li>
+<li><strong>Define protection settings per label</strong>: For each label, configure encryption scope (all employees, specific groups, or custom permissions), content marking (headers, footers, watermarks), and auto-labeling conditions:<pre tabindex="0"><code># Connect to Security &amp; Compliance PowerShell
+Connect-IPPSSession -UserPrincipalName admin@contoso.com
+
+# Create parent label
+New-Label -DisplayName &quot;Confidential&quot; `
+  -Name &quot;Confidential&quot; `
+  -Tooltip &quot;Business data that could cause damage if disclosed to unauthorized parties&quot; `
+  -Comment &quot;Apply to internal business documents, financial reports, and customer data&quot;
+
+# Create sub-label with encryption
+New-Label -DisplayName &quot;Confidential - Finance&quot; `
+  -Name &quot;Confidential-Finance&quot; `
+  -ParentId (Get-Label -Identity &quot;Confidential&quot;).Guid `
+  -Tooltip &quot;Financial data restricted to Finance department&quot; `
+  -EncryptionEnabled $true `
+  -EncryptionProtectionType &quot;Template&quot; `
+  -EncryptionRightsDefinitions &quot;finance-group@contoso.com:VIEW,VIEWRIGHTSDATA,DOCEDIT,EDIT,PRINT,EXTRACT,OBJMODEL&quot; `
+  -ContentType &quot;File, Email&quot;</code></pre>
+</li>
+<li><strong>Configure content marking</strong>: Apply visual indicators that persist with the document:<pre tabindex="0"><code>Set-Label -Identity &quot;Confidential-Finance&quot; `
+  -ApplyContentMarkingHeaderEnabled $true `
+  -ApplyContentMarkingHeaderText &quot;CONFIDENTIAL - FINANCE&quot; `
+  -ApplyContentMarkingHeaderFontSize 10 `
+  -ApplyContentMarkingHeaderFontColor &quot;#FF0000&quot; `
+  -ApplyContentMarkingHeaderAlignment &quot;Center&quot; `
+  -ApplyContentMarkingFooterEnabled $true `
+  -ApplyContentMarkingFooterText &quot;This document contains confidential financial information&quot; `
+  -ApplyWaterMarkingEnabled $true `
+  -ApplyWaterMarkingText &quot;CONFIDENTIAL&quot; `
+  -ApplyWaterMarkingFontSize 36</code></pre>
+</li>
+<li><strong>Publish labels via label policy</strong>: Labels must be published to users through a label policy that defines which users see the labels and whether a default label or mandatory labeling is enforced:<pre tabindex="0"><code>New-LabelPolicy -Name &quot;Corporate Label Policy&quot; `
+  -Labels &quot;Public&quot;,&quot;General&quot;,&quot;Confidential&quot;,&quot;Confidential-Finance&quot;,
+          &quot;Confidential-HR&quot;,&quot;HighlyConfidential&quot;,&quot;HighlyConfidential-ProjectX&quot; `
+  -ExchangeLocation &quot;All&quot; `
+  -ModernGroupLocation &quot;All&quot; `
+  -Comment &quot;Standard corporate sensitivity labels&quot;
+
+# Require justification for label downgrade
+Set-LabelPolicy -Identity &quot;Corporate Label Policy&quot; `
+  -AdvancedSettings @{RequireDowngradeJustification=&quot;True&quot;;
+                      DefaultLabelId=&quot;General&quot;}</code></pre>
+</li>
+</ul>
+<h3 id="s-step-2-create-dlp-policies-with-sensitive-information-types">Step 2: Create DLP Policies with Sensitive Information Types</h3>
+<p>Configure DLP policies that detect and protect sensitive content across Microsoft 365 workloads:</p>
+<ul>
+<li><strong>Create a DLP policy using built-in sensitive information types</strong>: Microsoft Purview includes 300+ built-in SITs for credit card numbers, Social Security numbers, passport numbers, and health records. Create a policy targeting financial data:<pre tabindex="0"><code># Create DLP policy scoped to Exchange, SharePoint, OneDrive
+New-DlpCompliancePolicy -Name &quot;Financial Data Protection&quot; `
+  -ExchangeLocation &quot;All&quot; `
+  -SharePointLocation &quot;All&quot; `
+  -OneDriveLocation &quot;All&quot; `
+  -TeamsLocation &quot;All&quot; `
+  -Mode &quot;TestWithNotifications&quot; `
+  -Comment &quot;Protects credit card numbers, bank account numbers, and financial identifiers&quot;
+
+# Create rule for high-volume credit card detection
+New-DlpComplianceRule -Name &quot;Block Bulk Credit Card Sharing&quot; `
+  -Policy &quot;Financial Data Protection&quot; `
+  -ContentContainsSensitiveInformation @{
+    Name = &quot;Credit Card Number&quot;;
+    MinCount = 5;
+    MinConfidence = 85
+  } `
+  -BlockAccess $true `
+  -BlockAccessScope &quot;All&quot; `
+  -NotifyUser &quot;SiteAdmin&quot;,&quot;LastModifier&quot; `
+  -NotifyUserType &quot;NotSet&quot; `
+  -GenerateIncidentReport &quot;SiteAdmin&quot; `
+  -IncidentReportContent &quot;All&quot; `
+  -ReportSeverityLevel &quot;High&quot;
+
+# Create rule for low-volume with user override
+New-DlpComplianceRule -Name &quot;Warn on Credit Card Sharing&quot; `
+  -Policy &quot;Financial Data Protection&quot; `
+  -ContentContainsSensitiveInformation @{
+    Name = &quot;Credit Card Number&quot;;
+    MinCount = 1;
+    MaxCount = 4;
+    MinConfidence = 75
+  } `
+  -NotifyUser &quot;LastModifier&quot; `
+  -NotifyUserType &quot;NotSet&quot; `
+  -GenerateAlert &quot;Low&quot; `
+  -NotifyOverride &quot;WithJustification&quot;</code></pre>
+</li>
+<li><strong>Create custom sensitive information types with regex</strong>: Define organization-specific patterns for data that built-in SITs do not cover:<pre tabindex="0"><code># Create custom SIT for employee ID format (EMP-XXXXXX)
+$rulePackXml = @&quot;
+&lt;RulePackage xmlns=&quot;http://schemas.microsoft.com/office/2011/mce&quot;&gt;
+  &lt;RulePack id=&quot;$(New-Guid)&quot;&gt;
+    &lt;Version major=&quot;1&quot; minor=&quot;0&quot; build=&quot;0&quot; revision=&quot;0&quot;/&gt;
+    &lt;Publisher id=&quot;$(New-Guid)&quot;/&gt;
+  &lt;/RulePack&gt;
+  &lt;Rules&gt;
+    &lt;Entity id=&quot;$(New-Guid)&quot; patternsProximity=&quot;300&quot;
+            recommendedConfidence=&quot;85&quot;&gt;
+      &lt;Pattern confidenceLevel=&quot;85&quot;&gt;
+        &lt;IdMatch idRef=&quot;EmployeeId_Regex&quot;/&gt;
+      &lt;/Pattern&gt;
+      &lt;Pattern confidenceLevel=&quot;95&quot;&gt;
+        &lt;IdMatch idRef=&quot;EmployeeId_Regex&quot;/&gt;
+        &lt;Match idRef=&quot;EmployeeId_Keyword&quot;/&gt;
+      &lt;/Pattern&gt;
+    &lt;/Entity&gt;
+    &lt;Regex id=&quot;EmployeeId_Regex&quot;&gt;EMP-[0-9]{6}&lt;/Regex&gt;
+    &lt;Keyword id=&quot;EmployeeId_Keyword&quot;&gt;
+      &lt;Group matchStyle=&quot;word&quot;&gt;
+        &lt;Term&gt;employee&lt;/Term&gt;
+        &lt;Term&gt;employee id&lt;/Term&gt;
+        &lt;Term&gt;emp id&lt;/Term&gt;
+        &lt;Term&gt;staff number&lt;/Term&gt;
+      &lt;/Group&gt;
+    &lt;/Keyword&gt;
+    &lt;LocalizedStrings&gt;
+      &lt;Resource idRef=&quot;EmployeeId_Regex&quot;&gt;
+        &lt;Name default=&quot;true&quot; langcode=&quot;en-us&quot;&gt;Contoso Employee ID&lt;/Name&gt;
+        &lt;Description default=&quot;true&quot; langcode=&quot;en-us&quot;&gt;
+          Detects Contoso employee IDs in format EMP-XXXXXX
+        &lt;/Description&gt;
+      &lt;/Resource&gt;
+    &lt;/LocalizedStrings&gt;
+  &lt;/Rules&gt;
+&lt;/RulePackage&gt;
+&quot;@
+
+# Save and import the rule package
+$rulePackXml | Out-File -FilePath &quot;EmployeeID_SIT.xml&quot; -Encoding utf8
+New-DlpSensitiveInformationTypeRulePackage -FileData (
+  [System.IO.File]::ReadAllBytes(&quot;EmployeeID_SIT.xml&quot;)
+)</code></pre>
+</li>
+<li><strong>Use sensitivity labels as DLP conditions</strong>: Create policies that apply different restrictions based on the label applied to the content:<pre tabindex="0"><code>New-DlpCompliancePolicy -Name &quot;Highly Confidential Sharing Control&quot; `
+  -ExchangeLocation &quot;All&quot; `
+  -SharePointLocation &quot;All&quot; `
+  -OneDriveLocation &quot;All&quot; `
+  -Mode &quot;Enable&quot;
+
+New-DlpComplianceRule -Name &quot;Block External Sharing of HC Content&quot; `
+  -Policy &quot;Highly Confidential Sharing Control&quot; `
+  -ContentContainsSensitiveInformation $null `
+  -ContentPropertyContainsWords &quot;MSIP_Label_$(
+    (Get-Label -Identity 'HighlyConfidential').Guid
+  )_Enabled=True&quot; `
+  -BlockAccess $true `
+  -BlockAccessScope &quot;NotInOrganization&quot; `
+  -NotifyUser &quot;LastModifier&quot; `
+  -GenerateIncidentReport &quot;SiteAdmin&quot; `
+  -ReportSeverityLevel &quot;High&quot;</code></pre>
+</li>
+</ul>
+<h3 id="s-step-3-deploy-endpoint-dlp-rules">Step 3: Deploy Endpoint DLP Rules</h3>
+<p>Extend DLP protection to managed Windows and macOS endpoints to control file operations:</p>
+<ul>
+<li><strong>Verify device onboarding</strong>: Confirm devices are onboarded to Microsoft Purview endpoint DLP through Microsoft Intune or the local onboarding script:<pre tabindex="0"><code># Check onboarding status via Intune Graph API
+# GET https://graph.microsoft.com/beta/deviceManagement/managedDevices
+# Filter for complianceState and dlpOnboardingStatus
+
+# Local verification on Windows endpoint
+# Check registry key:
+# HKLM\SOFTWARE\Microsoft\Windows Advanced Threat Protection\Status
+# OnboardingState should be 1</code></pre>
+</li>
+<li><strong>Configure endpoint DLP settings</strong>: Define global settings that control which applications and file types endpoint DLP monitors:<pre tabindex="0"><code># Configure unallowed apps (browsers, cloud sync clients)
+Set-PolicyConfig -EndpointDlpGlobalSettings @(
+  @{Setting=&quot;UnallowedBrowser&quot;; Value=&quot;Chrome&quot;; Executable=&quot;chrome.exe&quot;},
+  @{Setting=&quot;UnallowedBrowser&quot;; Value=&quot;Firefox&quot;; Executable=&quot;firefox.exe&quot;},
+  @{Setting=&quot;UnallowedApp&quot;; Value=&quot;Personal Dropbox&quot;; Executable=&quot;Dropbox.exe&quot;}
+)
+
+# Configure unallowed Bluetooth apps
+# In the Purview portal: Settings &gt; Data loss prevention &gt; Endpoint DLP settings
+#   Unallowed Bluetooth apps: add fsquirt.exe
+
+# Configure network share groups
+# In the same portal page, Network share groups: add \\server01\approved$ and \\server02\secure$
+
+# Configure sensitive service domains (allowed cloud destinations)
+# In the same portal page, Browser and domain restrictions to sensitive data &gt; Service domains:
+#   Block dropbox.com, box.com and drive.google.com</code></pre>
+</li>
+<li><strong>Create endpoint-specific DLP rules</strong>: Define rules that control copy-to-USB, print, upload, and clipboard operations for sensitive content:<pre tabindex="0"><code># Add endpoint location to existing policy
+Set-DlpCompliancePolicy -Identity &quot;Financial Data Protection&quot; `
+  -AddEndpointDlpLocation &quot;All&quot;
+
+# Create endpoint-specific rule
+New-DlpComplianceRule -Name &quot;Block USB Copy of Financial Data&quot; `
+  -Policy &quot;Financial Data Protection&quot; `
+  -ContentContainsSensitiveInformation @{
+    Name = &quot;Credit Card Number&quot;;
+    MinCount = 1;
+    MinConfidence = 85
+  } `
+  -EndpointDlpRestrictions @(
+    @{Setting=&quot;RemovableMedia&quot;; Value=&quot;Block&quot;},
+    @{Setting=&quot;NetworkShare&quot;; Value=&quot;Audit&quot;},
+    @{Setting=&quot;CopyPaste&quot;; Value=&quot;Block&quot;},
+    @{Setting=&quot;Print&quot;; Value=&quot;Warn&quot;}
+    # Set cloud upload and Bluetooth limits for this rule in the Purview portal
+  ) `
+  -NotifyUser &quot;LastModifier&quot; `
+  -GenerateIncidentReport &quot;SiteAdmin&quot;</code></pre>
+</li>
+<li><strong>Configure printer groups and USB device exceptions</strong>: Allow specific printers and approved USB devices while blocking unauthorized removable media:<pre tabindex="0"><code># Define authorized USB devices by vendor/product ID
+# In the Purview portal: Settings &gt; Data loss prevention &gt; Endpoint DLP settings
+#   Removable USB device groups: add vendor ID 0781, product ID 5583 (SanDisk Extreme)
+
+# Define authorized printers
+# In the same portal page, Printer groups: add your corporate printers by name</code></pre>
+</li>
+</ul>
+<h3 id="s-step-4-configure-auto-labeling-policies">Step 4: Configure Auto-Labeling Policies</h3>
+<p>Deploy service-side auto-labeling to automatically classify content at rest and in transit:</p>
+<ul>
+<li><strong>Create auto-labeling policy for email</strong>: Automatically label inbound and outbound emails containing sensitive information:<pre tabindex="0"><code>New-AutoSensitivityLabelPolicy -Name &quot;Auto-Label Financial Emails&quot; `
+  -ExchangeLocation &quot;All&quot; `
+  -ApplySensitivityLabel &quot;Confidential-Finance&quot; `
+  -Mode &quot;TestWithNotifications&quot; `
+  -Comment &quot;Automatically labels emails containing financial data as Confidential-Finance&quot;
+
+New-AutoSensitivityLabelRule -Name &quot;Financial SIT Match&quot; `
+  -Policy &quot;Auto-Label Financial Emails&quot; `
+  -ContentContainsSensitiveInformation @{
+    Name = &quot;Credit Card Number&quot;;
+    MinCount = 1;
+    MinConfidence = 85
+  },@{
+    Name = &quot;U.S. Bank Account Number&quot;;
+    MinCount = 1;
+    MinConfidence = 85
+  } `
+  -Workload &quot;Exchange&quot;</code></pre>
+</li>
+<li><strong>Create auto-labeling policy for SharePoint and OneDrive</strong>: Label existing files at rest that match sensitive information patterns:<pre tabindex="0"><code>New-AutoSensitivityLabelPolicy -Name &quot;Auto-Label SP Financial Docs&quot; `
+  -SharePointLocation &quot;https://contoso.sharepoint.com/sites/finance&quot; `
+  -OneDriveLocation &quot;All&quot; `
+  -ApplySensitivityLabel &quot;Confidential-Finance&quot; `
+  -Mode &quot;TestWithNotifications&quot;
+
+New-AutoSensitivityLabelRule -Name &quot;Financial Docs SIT Match&quot; `
+  -Policy &quot;Auto-Label SP Financial Docs&quot; `
+  -ContentContainsSensitiveInformation @{
+    Name = &quot;Credit Card Number&quot;; MinCount = 1; MinConfidence = 85
+  } `
+  -Workload &quot;SharePoint&quot;</code></pre>
+</li>
+<li><strong>Simulate before enforcing</strong>: Always run auto-labeling in simulation mode first. Review the simulation results in the Microsoft Purview portal under Information Protection &gt; Auto-labeling. The simulation shows estimated matches per location and sample content matches for validation. Only switch to enforcement mode after confirming accuracy:<pre tabindex="0"><code># Check simulation results
+Get-AutoSensitivityLabelPolicy -Identity &quot;Auto-Label Financial Emails&quot; |
+  Select-Object Name, Mode, WhenCreated, DistributionStatus
+
+# Switch to enforcement after validation
+Set-AutoSensitivityLabelPolicy -Identity &quot;Auto-Label Financial Emails&quot; `
+  -Mode &quot;Enable&quot;</code></pre>
+</li>
+</ul>
+<h3 id="s-step-5-monitor-with-activity-explorer-and-manage-dlp-alerts">Step 5: Monitor with Activity Explorer and Manage DLP Alerts</h3>
+<p>Use Activity Explorer and the DLP alerts dashboard to monitor policy effectiveness and investigate incidents:</p>
+<ul>
+<li><strong>Access Activity Explorer</strong>: Navigate to Microsoft Purview portal &gt; Data Classification &gt; Activity Explorer. Filter by activity type &quot;DLPRuleMatch&quot; to see all DLP policy matches. Key columns include:<ul>
+<li>Activity timestamp and user principal name</li>
+<li>Sensitive information type matched and confidence level</li>
+<li>Policy and rule name that triggered</li>
+<li>Action taken (Audit, Block, Warn with Override)</li>
+<li>Location (Exchange, SharePoint, OneDrive, Endpoint)</li>
+<li>File name and site URL</li>
+</ul>
+</li>
+<li><strong>Analyze false positive rates</strong>: Export Activity Explorer data filtered by &quot;Override&quot; actions with justification text to identify rules that users frequently override. A high override rate (&gt;20%) indicates the rule may be too aggressive or matching non-sensitive content:<pre tabindex="0"><code>Activity Explorer filter:
+  Activity type = DLPRuleMatch
+  Action = Override
+  Date range = Last 30 days
+  Policy name = Financial Data Protection
+
+Export to CSV for analysis of override justifications and
+affected file types to refine SIT confidence thresholds.</code></pre>
+</li>
+<li><strong>Configure DLP alerts</strong>: Set up alert policies in Microsoft Purview &gt; Data Loss Prevention &gt; Alerts to receive notifications for high-severity matches:<pre tabindex="0"><code># DLP alerts are configured within the DLP rule itself
+# Adjust alert volume thresholds on high-traffic rules
+Set-DlpComplianceRule -Identity &quot;Block Bulk Credit Card Sharing&quot; `
+  -GenerateAlert &quot;High&quot; `
+  -AlertProperties @{
+    AggregationType = &quot;SimpleAggregation&quot;;
+    Threshold = 1;
+    TimeWindow = &quot;00:05:00&quot;
+  }</code></pre>
+</li>
+<li><strong>Query DLP events via Microsoft Graph API</strong>: Programmatically retrieve DLP alerts and policy match details for integration with SIEM or custom dashboards:<pre tabindex="0"><code>import requests
+
+# Authenticate with Microsoft Graph (client credentials flow)
+token_url = &quot;https://login.microsoftonline.com/{tenant_id}/oauth2/v2.0/token&quot;
+token_response = requests.post(token_url, data={
+    &quot;client_id&quot;: client_id,
+    &quot;client_secret&quot;: client_secret,
+    &quot;scope&quot;: &quot;https://graph.microsoft.com/.default&quot;,
+    &quot;grant_type&quot;: &quot;client_credentials&quot;
+})
+access_token = token_response.json()[&quot;access_token&quot;]
+
+headers = {&quot;Authorization&quot;: f&quot;Bearer {access_token}&quot;}
+
+# Retrieve DLP alerts
+alerts_url = &quot;https://graph.microsoft.com/v1.0/security/alerts_v2&quot;
+params = {
+    &quot;$filter&quot;: &quot;serviceSource eq 'microsoftDataLossPrevention'&quot;,
+    &quot;$top&quot;: 50,
+    &quot;$orderby&quot;: &quot;createdDateTime desc&quot;
+}
+response = requests.get(alerts_url, headers=headers, params=params)
+alerts = response.json().get(&quot;value&quot;, [])
+
+for alert in alerts:
+    print(f&quot;Alert: {alert['title']}&quot;)
+    print(f&quot;  Severity: {alert['severity']}&quot;)
+    print(f&quot;  Status: {alert['status']}&quot;)
+    print(f&quot;  Created: {alert['createdDateTime']}&quot;)
+    print(f&quot;  User: {alert.get('userStates', [{}])[0].get('userPrincipalName', 'N/A')}&quot;)</code></pre>
+</li>
+<li><strong>Retrieve DLP policy match details for compliance reporting</strong>: Use the unified audit log to extract granular DLP match data including the matched content, SIT type, and confidence level:<pre tabindex="0"><code># Search unified audit log for DLP policy matches
+Search-UnifiedAuditLog -StartDate (Get-Date).AddDays(-7) `
+  -EndDate (Get-Date) `
+  -RecordType &quot;DLP&quot; `
+  -ResultSize 1000 |
+  Select-Object CreationDate, UserIds, Operations,
+    @{N='PolicyName';E={($_.AuditData | ConvertFrom-Json).PolicyDetails.PolicyName}},
+    @{N='RuleName';E={($_.AuditData | ConvertFrom-Json).PolicyDetails.Rules.RuleName}},
+    @{N='SITMatched';E={($_.AuditData | ConvertFrom-Json).SensitiveInfoDetections.SensitiveType}} |
+  Export-Csv -Path &quot;DLP_Audit_Report.csv&quot; -NoTypeInformation</code></pre>
+</li>
+</ul>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>Sensitivity Label</strong></td>
+<td>A classification tag applied to documents and emails that can enforce encryption, content marking (headers/footers/watermarks), and access restrictions. Labels persist with the content and travel with files when shared externally.</td>
+</tr>
+<tr>
+<td><strong>Sensitive Information Type (SIT)</strong></td>
+<td>A pattern-based classifier that detects specific data patterns (credit card numbers, SSNs, custom regex) in content. Each SIT has a confidence level (low/medium/high) determined by primary pattern match plus corroborating evidence (keywords, proximity).</td>
+</tr>
+<tr>
+<td><strong>DLP Policy</strong></td>
+<td>A set of rules that detect sensitive information in Microsoft 365 locations (Exchange, SharePoint, OneDrive, Teams, Endpoints) and apply protective actions (audit, warn with override, block) based on the sensitivity of matched content and the sharing context.</td>
+</tr>
+<tr>
+<td><strong>Endpoint DLP</strong></td>
+<td>Extension of DLP protection to managed Windows and macOS devices that monitors and controls file operations including copy-to-USB, print, upload-to-cloud, copy-to-clipboard, and access by unallowed applications for files containing sensitive information.</td>
+</tr>
+<tr>
+<td><strong>Activity Explorer</strong></td>
+<td>A monitoring dashboard in Microsoft Purview that displays a historical view (up to 30 days) of labeled content activities, DLP policy matches, and user interactions with classified data across all monitored locations.</td>
+</tr>
+<tr>
+<td><strong>Auto-Labeling</strong></td>
+<td>Service-side automatic classification that applies sensitivity labels to documents and emails matching specified SIT patterns without requiring user interaction. Runs in simulation mode first to preview matches before enforcement.</td>
+</tr>
+<tr>
+<td><strong>Content Marking</strong></td>
+<td>Visual indicators (headers, footers, watermarks) applied by sensitivity labels to documents and emails. Markings persist in the file and are visible when printed or shared, serving as a visual classification reminder.</td>
+</tr>
+<tr>
+<td><strong>DLP Alert</strong></td>
+<td>A notification generated when a DLP rule match meets the configured severity threshold. Alerts appear in the Microsoft Purview DLP alerts dashboard and can be routed to Microsoft Sentinel or other SIEM platforms.</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>Microsoft Purview Compliance Portal</strong>: Web-based administration interface for creating and managing sensitivity labels, DLP policies, auto-labeling rules, and reviewing Activity Explorer data and DLP alerts.</li>
+<li><strong>Security &amp; Compliance PowerShell</strong>: PowerShell module (Connect-IPPSSession) providing cmdlets for programmatic management of labels (New-Label, Set-Label), label policies (New-LabelPolicy), DLP policies (New-DlpCompliancePolicy, New-DlpComplianceRule), and sensitive information types.</li>
+<li><strong>Microsoft Graph Security API</strong>: REST API providing programmatic access to DLP alerts (security/alerts_v2), data classification insights, and protection scope evaluation for integrating Purview DLP with custom applications and SIEM platforms.</li>
+<li><strong>Microsoft Intune</strong>: Endpoint management platform used to onboard Windows and macOS devices to endpoint DLP, deploy configuration profiles, and manage device compliance states.</li>
+<li><strong>Microsoft Sentinel</strong>: Cloud-native SIEM that ingests DLP alerts and audit logs from Microsoft Purview via the Microsoft 365 Defender data connector for correlation with other security events and automated incident response.</li>
+<li><strong>Unified Audit Log</strong>: Microsoft 365 audit service recording all DLP policy match events (RecordType &quot;DLP&quot;) with detailed match metadata for compliance reporting and forensic investigation.</li>
+</ul>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<h3 id="s-scenario-protecting-financial-data-across-a-multinational-organization">Scenario: Protecting Financial Data Across a Multinational Organization</h3>
+<p><strong>Context</strong>: A financial services company with 15,000 users across 12 countries needs to prevent credit card numbers, bank account details, and financial statements from being shared externally through email, Teams, SharePoint, and endpoint file operations. The company must comply with PCI-DSS and GDPR.</p>
+<p><strong>Approach</strong>:</p>
+<ol>
+<li>Design a four-tier sensitivity label taxonomy: Public, Internal, Confidential (with sub-labels for Finance, Legal, HR), and Highly Confidential. Publish labels to all users with &quot;Internal&quot; as the default label and mandatory labeling enabled for email.</li>
+<li>Create a DLP policy &quot;PCI-DSS Financial Data Protection&quot; scoped to all Exchange, SharePoint, OneDrive, Teams, and Endpoint locations. Configure two rules: a warning rule for 1-4 credit card numbers (notify user, allow override with justification) and a blocking rule for 5+ credit card numbers (block external sharing, generate incident report to compliance team).</li>
+<li>Deploy endpoint DLP with rules blocking copy-to-USB and upload-to-unapproved-cloud for any file containing credit card numbers or labeled &quot;Confidential - Finance&quot;. Allow printing with audit logging. Configure approved USB device exceptions for encrypted corporate drives by vendor/product ID.</li>
+<li>Create auto-labeling policies that scan existing SharePoint finance sites and OneDrive locations, automatically applying &quot;Confidential - Finance&quot; to documents matching credit card number or bank account number SITs with confidence level 85+.</li>
+<li>Run all policies in simulation mode for 14 days. Review Activity Explorer for false positive rates, override patterns, and unprotected sensitive content locations. Tune SIT confidence thresholds from 75 to 85 on the credit card SIT after identifying false positives from partial number sequences in meeting notes.</li>
+<li>Switch to enforcement mode after stakeholder sign-off. Configure DLP alerts with Microsoft Sentinel integration for real-time incident correlation. Schedule monthly Activity Explorer reviews to track policy effectiveness metrics.</li>
+</ol>
+<p><strong>Pitfalls</strong>:</p>
+<ul>
+<li>Deploying DLP policies in enforcement mode without simulation, causing mass blocking of legitimate business communications and user productivity disruption</li>
+<li>Using low confidence thresholds (65) for SITs, generating excessive false positives that erode user trust and lead to policy override fatigue</li>
+<li>Not configuring endpoint DLP exceptions for approved encrypted USB devices, blocking legitimate data transfers to authorized external parties</li>
+<li>Forgetting to publish sensitivity labels via a label policy after creation, resulting in labels being invisible to end users in Office applications</li>
+<li>Not coordinating auto-labeling deployment with document library owners, leading to unexpected label changes on existing content that alter access permissions</li>
+</ul>
+<h3 id="s-scenario-implementing-custom-dlp-for-intellectual-property-protection">Scenario: Implementing Custom DLP for Intellectual Property Protection</h3>
+<p><strong>Context</strong>: A pharmaceutical company needs to prevent research data identified by internal project codes (format: RX-YYYY-NNNN) and compound identifiers from being shared outside the research department. The data appears in lab reports, research presentations, and email communications.</p>
+<p><strong>Approach</strong>:</p>
+<ol>
+<li>Create a custom sensitive information type using regex <code>RX-20[2-3][0-9]-[0-9]{4}</code> with corroborating keywords (&quot;compound&quot;, &quot;trial&quot;, &quot;formulation&quot;, &quot;assay&quot;, &quot;efficacy&quot;) within 300-character proximity. Set primary pattern at 85% confidence and keyword-corroborated pattern at 95%.</li>
+<li>Create a second custom SIT for compound identifiers using regex <code>CPD-[A-Z]{3}-[0-9]{5}</code> with keywords (&quot;molecule&quot;, &quot;synthesis&quot;, &quot;pharmacokinetics&quot;) for higher confidence matching.</li>
+<li>Deploy a DLP policy scoped to the Research department&#39;s Exchange distribution list, SharePoint research site collection, and research team OneDrive accounts. Block external sharing, block forwarding to non-research internal users, and generate alerts for the research compliance officer.</li>
+<li>Configure endpoint DLP to prevent copy-to-USB and screen capture of documents containing the custom SITs on research department laptops. Allow printing only to approved secure printers in the research facility.</li>
+<li>Create a sensitivity label &quot;Highly Confidential - Research&quot; with encryption restricting access to the Research security group. Configure auto-labeling to apply this label to documents matching either custom SIT.</li>
+<li>Monitor Activity Explorer weekly for 30 days post-deployment. The compliance team identifies that the RX-YYYY-NNNN regex matches historical project codes in archived documents. Refine the regex to <code>RX-202[4-6]-[0-9]{4}</code> to target only active project codes and reduce false positives by 60%.</li>
+</ol>
+<p><strong>Pitfalls</strong>:</p>
+<ul>
+<li>Using positional regex anchors (^ and $) in custom SITs, which do not work as expected in Microsoft Purview regex evaluation and cause pattern match failures</li>
+<li>Setting MinCount too low (1) for the project code SIT without keyword corroboration, matching isolated instances in general business correspondence that happen to follow the same format</li>
+<li>Not testing the custom SIT against a representative sample corpus before deploying the DLP policy, missing edge cases in the regex pattern</li>
+<li>Scoping the policy too broadly (entire organization) instead of targeting the research department, causing alerts on legitimate references to project codes in executive summaries</li>
+</ul>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>## DLP Policy Deployment Report
+
+**Policy Name**: PCI-DSS Financial Data Protection
+**Deployment Date**: 2026-03-19
+**Current Mode**: Simulation (TestWithNotifications)
+**Locations**: Exchange Online, SharePoint Online, OneDrive, Teams, Endpoints
+
+---
+
+### Simulation Results (14-Day Period)
+
+**Total Policy Matches**: 4,287
+**Unique Users Affected**: 892
+**Unique Files/Messages**: 3,641
+
+| Rule | Matches | Action | Override Rate |
+|------|---------|--------|---------------|
+| Block Bulk Credit Card Sharing (5+) | 47 | Block | N/A |
+| Warn on Credit Card Sharing (1-4) | 4,240 | Warn | 12.3% |
+
+### Sensitive Information Type Breakdown
+
+| SIT | Matches | Avg Confidence | False Positive Est. |
+|-----|---------|----------------|---------------------|
+| Credit Card Number | 3,891 | 87% | 8.2% |
+| U.S. Bank Account Number | 312 | 82% | 15.1% |
+| ABA Routing Number | 84 | 79% | 22.6% |
+
+### Recommendations
+
+1. **Enable enforcement** for &quot;Block Bulk Credit Card Sharing&quot; rule -
+   47 matches are all true positives involving bulk credit card data in
+   spreadsheet attachments.
+
+2. **Increase confidence threshold** for ABA Routing Number from 75 to 85 -
+   22.6% false positive rate driven by 9-digit numbers in invoice references
+   matching the routing number pattern.
+
+3. **Add file type exception** for password-protected ZIP attachments that
+   trigger false positives when the credit card SIT matches encrypted content
+   metadata.
+
+4. **Deploy endpoint DLP** in audit mode for 7 additional days before
+   enabling block actions on USB copy and cloud upload.
+
+---
+
+### DLP Alert Summary (Last 7 Days)
+
+| Severity | Count | Top Policy | Top User |
+|----------|-------|------------|----------|
+| High | 12 | Financial Data Protection | j.smith@contoso.com |
+| Medium | 89 | IP Protection - Research | r.chen@contoso.com |
+| Low | 234 | General PII Protection | (distributed) |
+
+### Activity Explorer Insights
+
+- Peak DLP match activity: Monday 09:00-11:00 UTC (weekly report distribution)
+- Top matched location: Finance SharePoint site (62% of all matches)
+- Most overridden rule: &quot;Warn on Credit Card Sharing&quot; (523 overrides, 12.3%)
+- Override justification analysis: 78% &quot;Business requirement&quot;, 15% &quot;False positive&quot;,
+  7% &quot;Other&quot;</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/data-protection">Data protection</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>implementing-data-loss-prevention-with-microsoft-purview</code></li>
+<li>MITRE ATT&amp;CK: T1486, T1530, T1537, T1048, T1573</li>
+<li>NIST CSF: PR.DS-01, PR.DS-02, PR.DS-10, GV.PO-01</li>
+<li>Tools: <a href="/wiki/security-tools#t-microsoft-purview-compliance-portal">Microsoft Purview Compliance Portal</a>, <a href="/wiki/security-tools#t-security-compliance-powershell">Security &amp; Compliance PowerShell</a>, <a href="/wiki/security-tools#t-microsoft-graph-security-api">Microsoft Graph Security API</a>, <a href="/wiki/security-tools#t-microsoft-intune">Microsoft Intune</a>, <a href="/wiki/security-tools#t-microsoft-sentinel">Microsoft Sentinel</a>, <a href="/wiki/security-tools#t-unified-audit-log">Unified Audit Log</a></li>
+<li><a href="/skills/implementing-data-loss-prevention-with-microsoft-purview/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/implementing-aws-macie-for-data-classification">Implementing AWS Macie for Data Classification</a></li><li><a href="/wiki/guides/implementing-cloud-dlp-for-data-protection">Implementing Cloud DLP for Data Protection</a></li><li><a href="/wiki/guides/detecting-insider-data-exfiltration-via-dlp">Detecting Insider Data Exfiltration via DLP</a></li><li><a href="/wiki/guides/hunting-for-data-exfiltration-indicators">Hunting for Data Exfiltration Indicators</a></li><li><a href="/wiki/guides/hunting-for-data-staging-before-exfiltration">Hunting for Data Staging Before Exfiltration</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

@@ -1,0 +1,279 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Detecting Evasion Techniques in Endpoint Logs | risks.dev</title>
+<meta name="description" content="Detects defense evasion techniques used by adversaries in endpoint logs including log tampering, timestomping, process injection, and security tool...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/detecting-evasion-techniques-in-endpoint-logs">
+<meta property="og:title" content="Detecting Evasion Techniques in Endpoint Logs | risks.dev">
+<meta property="og:description" content="Detects defense evasion techniques used by adversaries in endpoint logs including log tampering, timestomping, process injection, and security tool...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/detecting-evasion-techniques-in-endpoint-logs">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/endpoint-security">Endpoint security</a></nav>
+<h1>Detecting Evasion Techniques in Endpoint Logs</h1>
+<p class="lead">Detects defense evasion techniques used by adversaries in endpoint logs including log tampering, timestomping, process injection, and security tool disabling. Use when investigating suspicious endpoint behavior, building detection rules for evasion tactics, or conducting threat hunting for stealthy adversary activity. Activates for requests involving evasion detection, defense evasion analysis, log tampering detection, or MITRE ATT&amp;CK TA0005.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-pitfalls">Common Pitfalls</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 19, 2026: updated MITRE ATT&amp;CK IDs that MITRE has replaced.</p>
+</blockquote>
+<h2 id="s-when-to-use">When to Use</h2>
+<p>Use this skill when:</p>
+<ul>
+<li>Hunting for adversary defense evasion techniques (MITRE ATT&amp;CK TA0005) in endpoint telemetry</li>
+<li>Building detection rules for common evasion methods (process injection, timestomping, log clearing)</li>
+<li>Investigating incidents where adversaries disabled or bypassed security tools</li>
+<li>Analyzing endpoint logs for indicators of living-off-the-land binary (LOLBin) abuse</li>
+</ul>
+<p><strong>Do not use</strong> this skill for network-level evasion (use network traffic analysis) or for malware reverse engineering.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Sysmon installed and configured with comprehensive logging rules (SwiftOnSecurity or Olaf Hartong config)</li>
+<li>Windows Security Event Log with advanced audit policy enabled</li>
+<li>EDR telemetry (CrowdStrike, SentinelOne, Microsoft Defender for Endpoint)</li>
+<li>SIEM platform for log correlation (Splunk, Elastic, Sentinel)</li>
+<li>MITRE ATT&amp;CK Enterprise matrix for technique reference</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-detect-log-tampering-t1070">Step 1: Detect Log Tampering (T1070)</h3>
+<p><strong>Windows Event Log clearing (T1685.005, formerly T1070.001)</strong>:</p>
+<pre tabindex="0"><code># Sysmon Event ID 1 (Process Create) for wevtutil
+EventID: 1
+CommandLine contains: &quot;wevtutil cl&quot; OR &quot;wevtutil clear-log&quot;
+
+# Security Event ID 1102 - Audit log was cleared
+EventID: 1102
+Source: Microsoft-Windows-Eventlog
+
+# System Event ID 104 - Event log was cleared
+EventID: 104
+
+# PowerShell log clearing
+EventID: 1 (Sysmon)
+CommandLine contains: &quot;Clear-EventLog&quot; OR &quot;Remove-EventLog&quot;
+
+# Splunk query:
+index=windows (EventCode=1102 OR EventCode=104)
+  OR (EventCode=1 CommandLine=&quot;*wevtutil*cl*&quot;)
+  OR (EventCode=1 CommandLine=&quot;*Clear-EventLog*&quot;)
+| table _time host user CommandLine EventCode</code></pre>
+<p><strong>Timestomping (T1070.006)</strong>:</p>
+<pre tabindex="0"><code># Sysmon Event ID 2 - File creation time changed
+EventID: 2
+# Look for creation times set far in the past on recently-written files
+# Correlate with Event ID 11 (FileCreate) - if FileCreate is recent but
+# creation time in Event ID 2 is old, timestomping is likely
+
+# MDE Advanced Hunting (KQL):
+DeviceFileEvents
+| where ActionType == &quot;FileTimestampModified&quot;
+| where Timestamp &gt; ago(7d)
+| extend TimeDiff = datetime_diff('day', Timestamp, ReportedFileCreationTime)
+| where TimeDiff &gt; 30
+| project Timestamp, DeviceName, FileName, FolderPath,
+    ReportedFileCreationTime, InitiatingProcessFileName</code></pre>
+<h3 id="s-step-2-detect-process-injection-t1055">Step 2: Detect Process Injection (T1055)</h3>
+<pre tabindex="0"><code># Sysmon Event ID 8 - CreateRemoteThread
+EventID: 8
+# Alert when source process is unusual (not system processes)
+# Filter out known legitimate: antivirus, debugging tools
+SourceImage NOT IN (&quot;C:\Windows\System32\csrss.exe&quot;,
+                     &quot;C:\Windows\System32\lsass.exe&quot;)
+
+# Sysmon Event ID 10 - ProcessAccess with suspicious access masks
+EventID: 10
+GrantedAccess contains: &quot;0x1F0FFF&quot; OR &quot;0x1FFFFF&quot; OR &quot;0x001F0FFF&quot;
+# PROCESS_ALL_ACCESS = 0x1F0FFF (common in injection)
+# Filter legitimate: AV accessing all processes
+
+# Sysmon Event ID 25 - Process Tampering
+EventID: 25
+Type: &quot;Image is replaced&quot;  # Process hollowing indicator
+
+# Splunk detection:
+index=sysmon EventCode=8
+| where NOT match(SourceImage, &quot;(?i)(csrss|svchost|MsMpEng|defender)&quot;)
+| stats count by SourceImage TargetImage host
+| where count &lt; 5
+| sort - count</code></pre>
+<h3 id="s-step-3-detect-security-tool-disabling-t1685-formerly-t1562">Step 3: Detect Security Tool Disabling (T1685, formerly T1562)</h3>
+<pre tabindex="0"><code># Service stopped events for security services
+EventID: 7045 (new service) OR 7036 (service state change)
+ServiceName IN (&quot;WinDefend&quot;, &quot;Sense&quot;, &quot;CrowdStrike Falcon Sensor&quot;,
+                 &quot;SentinelAgent&quot;, &quot;csagent&quot;, &quot;MBAMService&quot;)
+
+# Sysmon Event ID 1 - Processes that disable Defender
+CommandLine contains: &quot;Set-MpPreference -DisableRealtimeMonitoring&quot;
+  OR &quot;sc stop WinDefend&quot;
+  OR &quot;sc config WinDefend start= disabled&quot;
+  OR &quot;net stop&quot; AND (&quot;windefend&quot; OR &quot;sense&quot; OR &quot;csagent&quot;)
+
+# Registry modification to disable security features
+# Sysmon Event ID 13 - Registry value set
+TargetObject contains: &quot;DisableAntiSpyware&quot;
+  OR &quot;DisableRealtimeMonitoring&quot;
+  OR &quot;DisableBehaviorMonitoring&quot;
+Details: &quot;DWORD (0x00000001)&quot;
+
+# MDE KQL:
+DeviceRegistryEvents
+| where RegistryValueName in (&quot;DisableAntiSpyware&quot;, &quot;DisableRealtimeMonitoring&quot;)
+| where RegistryValueData == &quot;1&quot;
+| project Timestamp, DeviceName, RegistryKey, InitiatingProcessFileName</code></pre>
+<h3 id="s-step-4-detect-masquerading-t1036">Step 4: Detect Masquerading (T1036)</h3>
+<pre tabindex="0"><code># Sysmon Event ID 1 - Process with legitimate name from unusual path
+EventID: 1
+Image contains: &quot;svchost.exe&quot; AND Image NOT starts with: &quot;C:\Windows\System32\&quot;
+Image contains: &quot;csrss.exe&quot; AND Image NOT starts with: &quot;C:\Windows\System32\&quot;
+Image contains: &quot;lsass.exe&quot; AND Image NOT starts with: &quot;C:\Windows\System32\&quot;
+
+# Process name mismatch (original filename vs. current name)
+# Sysmon captures OriginalFileName from PE header
+EventID: 1
+OriginalFileName != (parsed filename from Image path)
+
+# Double extension files
+EventID: 11 (FileCreate)
+TargetFilename matches: &quot;*\.pdf\.exe&quot; OR &quot;*\.doc\.exe&quot; OR &quot;*\.jpg\.exe&quot;
+
+# Splunk:
+index=sysmon EventCode=1
+| eval process_name=mvindex(split(Image,&quot;\\&quot;),-1)
+| where (process_name=&quot;svchost.exe&quot; AND NOT match(Image,&quot;(?i)C:\\\\Windows\\\\System32&quot;))
+  OR (process_name=&quot;csrss.exe&quot; AND NOT match(Image,&quot;(?i)C:\\\\Windows\\\\System32&quot;))
+| table _time host Image ParentImage CommandLine User</code></pre>
+<h3 id="s-step-5-detect-lolbin-abuse-t1218-t1127">Step 5: Detect LOLBin Abuse (T1218, T1127)</h3>
+<pre tabindex="0"><code># Common LOLBin abuse patterns:
+
+# mshta.exe executing remote content
+EventID: 1
+Image ends with: &quot;mshta.exe&quot;
+CommandLine contains: &quot;http&quot; OR &quot;javascript:&quot; OR &quot;vbscript:&quot;
+
+# certutil.exe downloading files
+EventID: 1
+Image ends with: &quot;certutil.exe&quot;
+CommandLine contains: &quot;-urlcache&quot; OR &quot;-decode&quot; OR &quot;-encode&quot;
+
+# regsvr32.exe executing scriptlets
+EventID: 1
+Image ends with: &quot;regsvr32.exe&quot;
+CommandLine contains: &quot;/s /n /u /i:&quot; OR &quot;scrobj.dll&quot;
+
+# rundll32.exe with unusual DLLs
+EventID: 1
+Image ends with: &quot;rundll32.exe&quot;
+CommandLine contains: &quot;javascript:&quot; OR &quot;.js&quot; OR &quot;http:&quot;
+
+# MSBuild executing inline tasks
+EventID: 1
+Image contains: &quot;MSBuild.exe&quot;
+CommandLine NOT contains: &quot;.sln&quot; AND NOT contains: &quot;.csproj&quot;</code></pre>
+<h3 id="s-step-6-build-detection-rule-correlation">Step 6: Build Detection Rule Correlation</h3>
+<pre tabindex="0"><code># Combine multiple weak signals into high-confidence detection:
+
+# Rule: Potential post-exploitation evasion chain
+# Trigger when 3+ evasion techniques observed on same host within 1 hour
+
+# Splunk correlation search:
+index=sysmon host=*
+| eval technique=case(
+    EventCode=2, &quot;timestomping&quot;,
+    EventCode=8 AND NOT match(SourceImage,&quot;csrss|svchost&quot;), &quot;process_injection&quot;,
+    EventCode=1 AND match(CommandLine,&quot;(?i)wevtutil.*cl&quot;), &quot;log_clearing&quot;,
+    EventCode=13 AND match(TargetObject,&quot;DisableRealtimeMonitoring&quot;), &quot;security_disable&quot;,
+    EventCode=1 AND match(CommandLine,&quot;(?i)(mshta|certutil.*urlcache|regsvr32.*/s.*/n)&quot;), &quot;lolbin_abuse&quot;,
+    true(), NULL
+)
+| where isnotnull(technique)
+| bin _time span=1h
+| stats dc(technique) as technique_count values(technique) as techniques by host _time
+| where technique_count &gt;= 3
+| sort - technique_count</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>Defense Evasion (TA0005)</strong></td>
+<td>MITRE ATT&amp;CK tactic where adversaries attempt to avoid detection during operations</td>
+</tr>
+<tr>
+<td><strong>Process Injection (T1055)</strong></td>
+<td>Technique of injecting code into another process&#39;s memory space to execute in a trusted context</td>
+</tr>
+<tr>
+<td><strong>Timestomping (T1070.006)</strong></td>
+<td>Modifying file timestamps to make malicious files appear old and blend with legitimate files</td>
+</tr>
+<tr>
+<td><strong>Masquerading (T1036)</strong></td>
+<td>Naming malicious files or processes to match legitimate system files to avoid detection</td>
+</tr>
+<tr>
+<td><strong>LOLBin</strong></td>
+<td>Living Off the Land Binary; legitimate Windows tool repurposed by adversaries</td>
+</tr>
+<tr>
+<td><strong>Indicator Removal (T1070)</strong></td>
+<td>Clearing logs, deleting files, or modifying artifacts to remove evidence of compromise</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>Sysmon</strong>: Advanced Windows system monitoring with kernel-level visibility</li>
+<li><strong>Microsoft Defender for Endpoint</strong>: EDR with advanced hunting (KQL) for evasion detection</li>
+<li><strong>CrowdStrike Falcon</strong>: IOA-based behavioral detection for evasion techniques</li>
+<li><strong>Elastic Security</strong>: SIEM with prebuilt detection rules for ATT&amp;CK evasion techniques</li>
+<li><strong>Sigma Rules</strong>: Vendor-agnostic detection rule format with extensive evasion rule library</li>
+</ul>
+<h2 id="s-common-pitfalls">Common Pitfalls</h2>
+<ul>
+<li><strong>Alert fatigue from process injection rules</strong>: Many legitimate tools (AV, accessibility) perform process injection. Maintain an allowlist of known-good source processes.</li>
+<li><strong>Missing Sysmon Event ID 8/10</strong>: Default Sysmon configurations may not capture CreateRemoteThread or ProcessAccess. Use a comprehensive Sysmon config.</li>
+<li><strong>Ignoring parent process context</strong>: A suspicious command line from cmd.exe is concerning only if the parent of cmd.exe is unusual (e.g., Excel spawning cmd.exe).</li>
+<li><strong>Not correlating across event types</strong>: Single events are often benign. Combine multiple weak signals (process creation + network connection + file creation) for high-confidence detections.</li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/endpoint-security">Endpoint security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>detecting-evasion-techniques-in-endpoint-logs</code></li>
+<li>MITRE ATT&amp;CK: T1055, T1547, T1059, T1036, T1027</li>
+<li>NIST CSF: PR.PS-01, PR.PS-02, DE.CM-01, PR.IR-01</li>
+<li>Tools: <a href="/wiki/security-tools#t-sysmon">Sysmon</a>, <a href="/wiki/security-tools#t-microsoft-defender-for-endpoint">Microsoft Defender for Endpoint</a>, <a href="/wiki/security-tools#t-crowdstrike-falcon">CrowdStrike Falcon</a>, <a href="/wiki/security-tools#t-elastic-security">Elastic Security</a>, <a href="/wiki/security-tools#t-sigma-rules">Sigma Rules</a></li>
+<li><a href="/skills/detecting-evasion-techniques-in-endpoint-logs/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/detecting-dll-sideloading-attacks">Detecting DLL Sideloading Attacks</a></li><li><a href="/wiki/guides/hunting-for-living-off-the-land-binaries">Hunting for Living-off-the-Land Binaries (LOLBins)</a></li><li><a href="/wiki/guides/hunting-advanced-persistent-threats">Hunting Advanced Persistent Threats</a></li><li><a href="/wiki/guides/deploying-edr-agent-with-crowdstrike">Deploying EDR Agent with CrowdStrike</a></li><li><a href="/wiki/guides/mapping-mitre-attack-techniques">Mapping MITRE ATT&amp;CK Techniques</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

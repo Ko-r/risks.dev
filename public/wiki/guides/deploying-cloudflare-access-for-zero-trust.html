@@ -1,0 +1,404 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Deploying Cloudflare Access for Zero Trust | risks.dev</title>
+<meta name="description" content="Deploys Cloudflare Access with Cloudflare Tunnel for zero trust access to self-hosted apps, configuring identity-aware policies, device posture checks,...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/deploying-cloudflare-access-for-zero-trust">
+<meta property="og:title" content="Deploying Cloudflare Access for Zero Trust | risks.dev">
+<meta property="og:description" content="Deploys Cloudflare Access with Cloudflare Tunnel for zero trust access to self-hosted apps, configuring identity-aware policies, device posture checks,...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/deploying-cloudflare-access-for-zero-trust">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/zero-trust-architecture">Zero trust architecture</a></nav>
+<h1>Deploying Cloudflare Access for Zero Trust</h1>
+<p class="lead">Deploys Cloudflare Access with Cloudflare Tunnel for zero trust access to self-hosted apps, configuring identity-aware policies, device posture checks, and WARP client enrollment as a VPN replacement. Use when replacing VPN with Cloudflare One, exposing internal apps without open inbound ports, or securing contractor/third-party access to specific applications.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 19, 2026: installs now use fixed versions and check downloads before running them.</p>
+</blockquote>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When replacing VPN infrastructure with identity-aware application access using Cloudflare One</li>
+<li>When exposing self-hosted internal applications through Cloudflare Tunnel without opening inbound ports</li>
+<li>When implementing ZTNA for a distributed workforce accessing web applications, SSH, and RDP services</li>
+<li>When needing a cost-effective zero trust solution with integrated DLP, CASB, and SWG capabilities</li>
+<li>When securing contractor and third-party access to specific applications without full network access</li>
+</ul>
+<p><strong>Do not use</strong> for applications requiring persistent UDP connections not supported by Cloudflare Tunnel, for environments requiring air-gapped or fully on-premises access control, or when regulatory requirements prohibit routing traffic through third-party cloud infrastructure.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Cloudflare account with Zero Trust subscription (Free for up to 50 users, paid plans for larger teams)</li>
+<li>Domain name managed by Cloudflare DNS (or ability to add CNAME records)</li>
+<li>Linux, Windows, or macOS server to run <code>cloudflared</code> tunnel daemon</li>
+<li>Identity provider: Okta, Microsoft Entra ID, Google Workspace, GitHub, or any SAML/OIDC provider</li>
+<li>Cloudflare WARP client for device-level enrollment (optional but recommended)</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-create-a-cloudflare-tunnel-to-internal-applications">Step 1: Create a Cloudflare Tunnel to Internal Applications</h3>
+<p>Install <code>cloudflared</code> and create a persistent tunnel to expose internal services.</p>
+<pre tabindex="0"><code># Install cloudflared on Ubuntu/Debian
+# Download a fixed release, and only install it if the SHA-256 matches
+# To use a newer release, change the version and the SHA-256 together, using the maker's release page.
+curl -fsSLO https://github.com/cloudflare/cloudflared/releases/download/2026.12.2/cloudflared-linux-amd64.deb
+echo &quot;a260a36f2ca67f64f71c8cdfda0e1c7a5c8bc32c6da0bb186f4a3e4481a11ac9  cloudflared-linux-amd64.deb&quot; | sha256sum -c - &amp;&amp; \
+  sudo dpkg -i cloudflared-linux-amd64.deb
+
+# Authenticate cloudflared with your Cloudflare account
+cloudflared tunnel login
+
+# Create a named tunnel
+cloudflared tunnel create internal-apps
+# Output: Created tunnel internal-apps with id xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx
+
+# Configure tunnel routes to internal applications
+cat &gt; ~/.cloudflared/config.yml &lt;&lt; 'EOF'
+tunnel: xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx
+credentials-file: /home/admin/.cloudflared/xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx.json
+
+ingress:
+  - hostname: wiki.company.com
+    service: http://localhost:8080
+  - hostname: git.company.com
+    service: http://10.1.1.50:3000
+  - hostname: grafana.company.com
+    service: http://10.1.1.60:3000
+  - hostname: ssh.company.com
+    service: ssh://localhost:22
+  - hostname: rdp.company.com
+    service: rdp://10.1.1.100:3389
+  # Catch-all rule (required)
+  - service: http_status:404
+EOF
+
+# Route DNS to the tunnel
+cloudflared tunnel route dns internal-apps wiki.company.com
+cloudflared tunnel route dns internal-apps git.company.com
+cloudflared tunnel route dns internal-apps grafana.company.com
+
+# Run tunnel as a systemd service
+sudo cloudflared service install
+sudo systemctl enable cloudflared
+sudo systemctl start cloudflared
+
+# Verify tunnel status
+cloudflared tunnel info internal-apps</code></pre>
+<h3 id="s-step-2-configure-identity-provider-integration">Step 2: Configure Identity Provider Integration</h3>
+<p>Set up authentication with your organization&#39;s identity provider.</p>
+<pre tabindex="0"><code># Using Cloudflare API to configure Okta as IdP
+curl -X PUT &quot;https://api.cloudflare.com/client/v4/accounts/{account_id}/access/identity_providers&quot; \
+  -H &quot;Authorization: Bearer ${CF_API_TOKEN}&quot; \
+  -H &quot;Content-Type: application/json&quot; \
+  --data '{
+    &quot;name&quot;: &quot;Corporate Okta&quot;,
+    &quot;type&quot;: &quot;okta&quot;,
+    &quot;config&quot;: {
+      &quot;client_id&quot;: &quot;OKTA_CLIENT_ID&quot;,
+      &quot;client_secret&quot;: &quot;OKTA_CLIENT_SECRET&quot;,
+      &quot;okta_account&quot;: &quot;company.okta.com&quot;,
+      &quot;api_token&quot;: &quot;OKTA_API_TOKEN&quot;,
+      &quot;claims&quot;: [&quot;email&quot;, &quot;groups&quot;, &quot;name&quot;],
+      &quot;email_claim_name&quot;: &quot;email&quot;
+    }
+  }'
+
+# Configure Microsoft Entra ID as additional IdP
+curl -X POST &quot;https://api.cloudflare.com/client/v4/accounts/{account_id}/access/identity_providers&quot; \
+  -H &quot;Authorization: Bearer ${CF_API_TOKEN}&quot; \
+  -H &quot;Content-Type: application/json&quot; \
+  --data '{
+    &quot;name&quot;: &quot;Microsoft Entra ID&quot;,
+    &quot;type&quot;: &quot;azureAD&quot;,
+    &quot;config&quot;: {
+      &quot;client_id&quot;: &quot;AZURE_APP_CLIENT_ID&quot;,
+      &quot;client_secret&quot;: &quot;AZURE_APP_CLIENT_SECRET&quot;,
+      &quot;directory_id&quot;: &quot;AZURE_TENANT_ID&quot;,
+      &quot;support_groups&quot;: true,
+      &quot;claims&quot;: [&quot;email&quot;, &quot;groups&quot;, &quot;name&quot;]
+    }
+  }'</code></pre>
+<h3 id="s-step-3-create-access-applications-and-policies">Step 3: Create Access Applications and Policies</h3>
+<p>Define Access applications with identity-aware policies for each internal service.</p>
+<pre tabindex="0"><code># Create Access application for internal wiki
+curl -X POST &quot;https://api.cloudflare.com/client/v4/accounts/{account_id}/access/apps&quot; \
+  -H &quot;Authorization: Bearer ${CF_API_TOKEN}&quot; \
+  -H &quot;Content-Type: application/json&quot; \
+  --data '{
+    &quot;name&quot;: &quot;Internal Wiki&quot;,
+    &quot;domain&quot;: &quot;wiki.company.com&quot;,
+    &quot;type&quot;: &quot;self_hosted&quot;,
+    &quot;session_duration&quot;: &quot;8h&quot;,
+    &quot;auto_redirect_to_identity&quot;: true,
+    &quot;http_only_cookie_attribute&quot;: true,
+    &quot;same_site_cookie_attribute&quot;: &quot;lax&quot;,
+    &quot;logo_url&quot;: &quot;https://company.com/wiki-logo.png&quot;,
+    &quot;allowed_idps&quot;: [&quot;OKTA_IDP_ID&quot;, &quot;AZURE_IDP_ID&quot;]
+  }'
+
+# Create Allow policy for the wiki application
+curl -X POST &quot;https://api.cloudflare.com/client/v4/accounts/{account_id}/access/apps/{app_id}/policies&quot; \
+  -H &quot;Authorization: Bearer ${CF_API_TOKEN}&quot; \
+  -H &quot;Content-Type: application/json&quot; \
+  --data '{
+    &quot;name&quot;: &quot;Allow Engineering Team&quot;,
+    &quot;decision&quot;: &quot;allow&quot;,
+    &quot;precedence&quot;: 1,
+    &quot;include&quot;: [
+      {&quot;group&quot;: {&quot;id&quot;: &quot;ENGINEERING_GROUP_ID&quot;}},
+      {&quot;okta&quot;: {&quot;name&quot;: &quot;Engineering&quot;, &quot;identity_provider_id&quot;: &quot;OKTA_IDP_ID&quot;}}
+    ],
+    &quot;require&quot;: [
+      {&quot;device_posture&quot;: {&quot;integration_uid&quot;: &quot;CROWDSTRIKE_INTEGRATION_ID&quot;}}
+    ]
+  }'
+
+# Create Access application for SSH access
+curl -X POST &quot;https://api.cloudflare.com/client/v4/accounts/{account_id}/access/apps&quot; \
+  -H &quot;Authorization: Bearer ${CF_API_TOKEN}&quot; \
+  -H &quot;Content-Type: application/json&quot; \
+  --data '{
+    &quot;name&quot;: &quot;SSH Access&quot;,
+    &quot;domain&quot;: &quot;ssh.company.com&quot;,
+    &quot;type&quot;: &quot;ssh&quot;,
+    &quot;session_duration&quot;: &quot;4h&quot;,
+    &quot;auto_redirect_to_identity&quot;: true
+  }'</code></pre>
+<h3 id="s-step-4-deploy-warp-client-for-device-enrollment">Step 4: Deploy WARP Client for Device Enrollment</h3>
+<p>Enroll corporate devices using Cloudflare WARP for private network access and device posture.</p>
+<pre tabindex="0"><code># Create device enrollment rule
+curl -X POST &quot;https://api.cloudflare.com/client/v4/accounts/{account_id}/devices/policy&quot; \
+  -H &quot;Authorization: Bearer ${CF_API_TOKEN}&quot; \
+  -H &quot;Content-Type: application/json&quot; \
+  --data '{
+    &quot;name&quot;: &quot;Corporate Device Enrollment&quot;,
+    &quot;match&quot;: &quot;identity.email matches \&quot;.*@company\\.com$\&quot;&quot;,
+    &quot;precedence&quot;: 100,
+    &quot;enabled&quot;: true,
+    &quot;gateway_unique_id&quot;: &quot;GATEWAY_ID&quot;,
+    &quot;support_url&quot;: &quot;https://helpdesk.company.com/warp-help&quot;
+  }'
+
+# Install WARP on macOS via MDM (Jamf/Intune)
+# Download: https://developers.cloudflare.com/cloudflare-one/connections/connect-devices/warp/download-warp/
+# Deploy with MDM configuration profile:
+cat &gt; warp_mdm_config.plist &lt;&lt; 'EOF'
+&lt;?xml version=&quot;1.0&quot; encoding=&quot;UTF-8&quot;?&gt;
+&lt;!DOCTYPE plist PUBLIC &quot;-//Apple//DTD PLIST 1.0//EN&quot; &quot;http://www.apple.com/DTDs/PropertyList-1.0.dtd&quot;&gt;
+&lt;plist version=&quot;1.0&quot;&gt;
+&lt;dict&gt;
+    &lt;key&gt;organization&lt;/key&gt;
+    &lt;string&gt;company&lt;/string&gt;
+    &lt;key&gt;auto_connect&lt;/key&gt;
+    &lt;integer&gt;1&lt;/integer&gt;
+    &lt;key&gt;switch_locked&lt;/key&gt;
+    &lt;true/&gt;
+    &lt;key&gt;onboarding&lt;/key&gt;
+    &lt;false/&gt;
+&lt;/dict&gt;
+&lt;/plist&gt;
+EOF
+
+# Install Cloudflare root certificate for TLS inspection
+# Download from: https://developers.cloudflare.com/cloudflare-one/connections/connect-devices/warp/user-side-certificates/
+sudo cp cloudflare-root-ca.pem /usr/local/share/ca-certificates/cloudflare-root-ca.crt
+sudo update-ca-certificates
+
+# Configure split tunnel to route private network through WARP
+curl -X PUT &quot;https://api.cloudflare.com/client/v4/accounts/{account_id}/devices/policy/{policy_id}/fallback_domains&quot; \
+  -H &quot;Authorization: Bearer ${CF_API_TOKEN}&quot; \
+  -H &quot;Content-Type: application/json&quot; \
+  --data '[
+    {&quot;suffix&quot;: &quot;internal.corp&quot;, &quot;description&quot;: &quot;Internal corporate domain&quot;},
+    {&quot;suffix&quot;: &quot;10.0.0.0/8&quot;, &quot;description&quot;: &quot;Private network range&quot;}
+  ]'</code></pre>
+<h3 id="s-step-5-configure-device-posture-checks">Step 5: Configure Device Posture Checks</h3>
+<p>Integrate endpoint security signals into Access policies.</p>
+<pre tabindex="0"><code># Add CrowdStrike device posture integration
+curl -X POST &quot;https://api.cloudflare.com/client/v4/accounts/{account_id}/devices/posture/integration&quot; \
+  -H &quot;Authorization: Bearer ${CF_API_TOKEN}&quot; \
+  -H &quot;Content-Type: application/json&quot; \
+  --data '{
+    &quot;name&quot;: &quot;CrowdStrike Falcon&quot;,
+    &quot;type&quot;: &quot;crowdstrike_s2s&quot;,
+    &quot;config&quot;: {
+      &quot;api_url&quot;: &quot;https://api.crowdstrike.com&quot;,
+      &quot;client_id&quot;: &quot;CS_API_CLIENT_ID&quot;,
+      &quot;client_secret&quot;: &quot;CS_API_CLIENT_SECRET&quot;,
+      &quot;customer_id&quot;: &quot;CS_CUSTOMER_ID&quot;
+    },
+    &quot;interval&quot;: &quot;10m&quot;
+  }'
+
+# Create device posture rule for disk encryption
+curl -X POST &quot;https://api.cloudflare.com/client/v4/accounts/{account_id}/devices/posture&quot; \
+  -H &quot;Authorization: Bearer ${CF_API_TOKEN}&quot; \
+  -H &quot;Content-Type: application/json&quot; \
+  --data '{
+    &quot;name&quot;: &quot;Disk Encryption Required&quot;,
+    &quot;type&quot;: &quot;disk_encryption&quot;,
+    &quot;match&quot;: [{&quot;platform&quot;: &quot;windows&quot;}, {&quot;platform&quot;: &quot;mac&quot;}],
+    &quot;input&quot;: {&quot;requireAll&quot;: true}
+  }'
+
+# Create device posture rule for OS version
+curl -X POST &quot;https://api.cloudflare.com/client/v4/accounts/{account_id}/devices/posture&quot; \
+  -H &quot;Authorization: Bearer ${CF_API_TOKEN}&quot; \
+  -H &quot;Content-Type: application/json&quot; \
+  --data '{
+    &quot;name&quot;: &quot;Minimum OS Version&quot;,
+    &quot;type&quot;: &quot;os_version&quot;,
+    &quot;match&quot;: [{&quot;platform&quot;: &quot;windows&quot;}],
+    &quot;input&quot;: {&quot;version&quot;: &quot;10.0.19045&quot;, &quot;operator&quot;: &quot;&gt;=&quot;}
+  }'</code></pre>
+<h3 id="s-step-6-set-up-audit-logging-and-analytics">Step 6: Set Up Audit Logging and Analytics</h3>
+<p>Configure logging for access decisions and tunnel health monitoring.</p>
+<pre tabindex="0"><code># Enable Logpush for Access audit logs to S3
+curl -X POST &quot;https://api.cloudflare.com/client/v4/accounts/{account_id}/logpush/jobs&quot; \
+  -H &quot;Authorization: Bearer ${CF_API_TOKEN}&quot; \
+  -H &quot;Content-Type: application/json&quot; \
+  --data '{
+    &quot;name&quot;: &quot;access-audit-logs&quot;,
+    &quot;output_options&quot;: {
+      &quot;field_names&quot;: [&quot;RayID&quot;,&quot;Action&quot;,&quot;Allowed&quot;,&quot;AppDomain&quot;,&quot;AppUUID&quot;,&quot;Connection&quot;,&quot;Country&quot;,&quot;CreatedAt&quot;,&quot;Email&quot;,&quot;IPAddress&quot;,&quot;PurposeJustificationPrompt&quot;,&quot;PurposeJustificationResponse&quot;,&quot;TemporaryAccessDuration&quot;,&quot;UserUID&quot;],
+      &quot;timestamp_format&quot;: &quot;rfc3339&quot;
+    },
+    &quot;destination_conf&quot;: &quot;s3://security-logs-bucket/cloudflare-access/?region=us-east-1&amp;access-key-id=AKID&amp;secret-access-key=SECRET&quot;,
+    &quot;dataset&quot;: &quot;access_requests&quot;,
+    &quot;enabled&quot;: true
+  }'
+
+# Query access logs via GraphQL Analytics API
+curl -X POST &quot;https://api.cloudflare.com/client/v4/graphql&quot; \
+  -H &quot;Authorization: Bearer ${CF_API_TOKEN}&quot; \
+  -H &quot;Content-Type: application/json&quot; \
+  --data '{
+    &quot;query&quot;: &quot;{ viewer { accounts(filter: {accountTag: \&quot;ACCOUNT_ID\&quot;}) { accessLoginRequestsAdaptiveGroups(filter: {datetime_gt: \&quot;2026-02-22T00:00:00Z\&quot;}, limit: 100, orderBy: [count_DESC]) { dimensions { action appName userEmail country } count } } } }&quot;
+  }'</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Cloudflare Tunnel</td>
+<td>Encrypted outbound-only connection from your infrastructure to Cloudflare&#39;s network, exposing internal services without opening inbound firewall ports</td>
+</tr>
+<tr>
+<td>Cloudflare Access</td>
+<td>Identity-aware reverse proxy evaluating every request against access policies before granting access to protected applications</td>
+</tr>
+<tr>
+<td>WARP Client</td>
+<td>Cloudflare&#39;s endpoint agent that routes device traffic through Cloudflare&#39;s network for policy enforcement and private network access</td>
+</tr>
+<tr>
+<td>Access Application</td>
+<td>Configuration object defining a protected resource (self-hosted, SaaS, or infrastructure) with associated access policies</td>
+</tr>
+<tr>
+<td>Device Posture</td>
+<td>Endpoint health signals (OS version, disk encryption, EDR status) evaluated as conditions in Access policies</td>
+</tr>
+<tr>
+<td>Cloudflare One</td>
+<td>Unified SASE platform combining ZTNA (Access), SWG (Gateway), CASB, DLP, and RBI</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>Cloudflare Access</strong>: Identity-aware application proxy providing per-request authorization</li>
+<li><strong>Cloudflare Tunnel (cloudflared)</strong>: Daemon creating encrypted tunnels from internal networks to Cloudflare edge</li>
+<li><strong>WARP Client</strong>: Cross-platform endpoint agent for device enrollment, DNS filtering, and private network routing</li>
+<li><strong>Cloudflare Gateway</strong>: Secure Web Gateway providing DNS/HTTP filtering and DLP inspection</li>
+<li><strong>Cloudflare Logpush</strong>: Real-time log streaming to external SIEM and storage destinations</li>
+<li><strong>Access for Infrastructure</strong>: SSH and RDP access with short-lived certificates and session recording</li>
+</ul>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<h3 id="s-scenario-startup-with-200-employees-deploying-zero-trust-from-scratch">Scenario: Startup with 200 Employees Deploying Zero Trust from Scratch</h3>
+<p><strong>Context</strong>: A SaaS startup with 200 employees and no existing VPN wants to provide secure access to internal tools (Grafana, internal APIs, staging environments) running on AWS. Budget is limited, and the team has no dedicated security staff.</p>
+<p><strong>Approach</strong>:</p>
+<ol>
+<li>Start with Cloudflare Zero Trust free tier (up to 50 users) for proof of concept</li>
+<li>Deploy one <code>cloudflared</code> tunnel on an EC2 instance in the production VPC</li>
+<li>Expose Grafana, internal wiki, and staging apps through tunnel with DNS routing</li>
+<li>Configure Google Workspace as IdP for SSO authentication</li>
+<li>Create Access policies requiring @company.com email domain for all applications</li>
+<li>Add device posture checks for disk encryption and OS version</li>
+<li>Upgrade to paid plan and deploy WARP client to all employee laptops via MDM</li>
+<li>Enable Gateway DNS filtering and HTTP inspection for malware protection</li>
+<li>Configure Logpush to send access logs to Datadog for monitoring</li>
+</ol>
+<p><strong>Pitfalls</strong>: Cloudflare root certificate must be installed on all devices for TLS inspection to work; some applications may break with TLS interception. Tunnel failover requires running multiple <code>cloudflared</code> instances or using Cloudflare&#39;s replicas feature. Access policies should always include a default deny rule. WebSocket applications may require specific tunnel configuration.</p>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>Cloudflare Zero Trust Deployment Report
+==================================================
+Organization: StartupCorp
+Team Name: startupcorp
+Deployment Date: 2026-02-23
+
+TUNNEL INFRASTRUCTURE:
+  Active Tunnels: 2 (primary + failover)
+  Tunnel Status: Healthy
+  Connected Edge: Washington DC, Ashburn
+  Ingress Routes: 8
+
+ACCESS APPLICATIONS:
+  Self-Hosted Apps: 6
+  SaaS Apps: 3
+  SSH/Infrastructure: 2
+  Total Policies: 15
+
+DEVICE ENROLLMENT:
+  Enrolled Devices: 187 / 200
+  WARP Connected: 182 / 187 (97.3%)
+  Posture Compliant: 175 / 187 (93.6%)
+
+ACCESS METRICS (last 30 days):
+  Total Requests: 89,432
+  Allowed: 88,756 (99.2%)
+  Blocked: 676 (0.8%)
+  Unique Users: 195
+  Countries: 12
+  Avg Session Duration: 6.2 hours</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/zero-trust-architecture">Zero trust architecture</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>deploying-cloudflare-access-for-zero-trust</code></li>
+<li>MITRE ATT&amp;CK: T1133, T1078, T1190, T1021</li>
+<li>NIST CSF: PR.AA-01, PR.AA-05, PR.IR-01, GV.PO-01</li>
+<li>Tools: <a href="/wiki/security-tools#t-cloudflare-access">Cloudflare Access</a>, <a href="/wiki/security-tools#t-cloudflare-tunnel-cloudflared">Cloudflare Tunnel (cloudflared)</a>, <a href="/wiki/security-tools#t-warp-client">WARP Client</a>, <a href="/wiki/security-tools#t-cloudflare-gateway">Cloudflare Gateway</a>, <a href="/wiki/security-tools#t-cloudflare-logpush">Cloudflare Logpush</a>, <a href="/wiki/security-tools#t-access-for-infrastructure">Access for Infrastructure</a></li>
+<li><a href="/skills/deploying-cloudflare-access-for-zero-trust/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/implementing-ddos-mitigation-with-cloudflare">Implementing DDoS Mitigation with Cloudflare</a></li><li><a href="/wiki/guides/performing-web-cache-deception-attack">Performing Web Cache Deception Attack</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/configuring-aws-verified-access-for-ztna">Configuring AWS Verified Access for ZTNA</a></li><li><a href="/wiki/guides/configuring-zscaler-private-access-for-ztna">Configuring Zscaler Private Access for ZTNA</a></li><li><a href="/wiki/guides/deploying-palo-alto-prisma-access-zero-trust">Deploying Palo Alto Prisma Access Zero Trust</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

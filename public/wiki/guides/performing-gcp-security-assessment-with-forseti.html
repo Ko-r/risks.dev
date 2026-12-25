@@ -1,0 +1,297 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Performing GCP Security Assessment with Forseti | risks.dev</title>
+<meta name="description" content="Performing comprehensive security assessments of Google Cloud Platform environments using Forseti Security, Security Command Center, and gcloud CLI to...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/performing-gcp-security-assessment-with-forseti">
+<meta property="og:title" content="Performing GCP Security Assessment with Forseti | risks.dev">
+<meta property="og:description" content="Performing comprehensive security assessments of Google Cloud Platform environments using Forseti Security, Security Command Center, and gcloud CLI to...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/performing-gcp-security-assessment-with-forseti">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/cloud-security">Cloud security</a></nav>
+<h1>Performing GCP Security Assessment with Forseti</h1>
+<p class="lead">Performing comprehensive security assessments of Google Cloud Platform environments using Forseti Security, Security Command Center, and gcloud CLI to audit IAM policies, firewall rules, storage permissions, and compliance against CIS GCP Foundations Benchmark.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 19, 2026: replaced Google Cloud commands and options that don&#39;t exist with the current ones.</p>
+</blockquote>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When conducting periodic security assessments of GCP organizations and projects</li>
+<li>When onboarding new GCP projects and establishing security baselines</li>
+<li>When compliance mandates CIS GCP Foundations Benchmark evaluation</li>
+<li>When auditing IAM bindings, firewall rules, and storage ACLs across multiple GCP projects</li>
+<li>When building continuous security monitoring for GCP infrastructure</li>
+</ul>
+<p><strong>Do not use</strong> as a replacement for GCP Security Command Center Premium for real-time threat detection, for application-level vulnerability scanning (use Web Security Scanner), or for GKE-specific security (use GKE Security Posture).</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>GCP Organization with Organization Admin or Security Admin IAM role</li>
+<li>gcloud CLI authenticated with sufficient permissions (<code>roles/securitycenter.admin</code>, <code>roles/iam.securityReviewer</code>)</li>
+<li>Security Command Center (SCC) enabled at the organization level</li>
+<li>ScoutSuite installed for multi-cloud comparison (<code>pip install scoutsuite</code>)</li>
+<li>Python 3.8+ for custom audit scripts using google-cloud-asset and google-cloud-securitycenter libraries</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-enable-security-command-center-and-asset-inventory">Step 1: Enable Security Command Center and Asset Inventory</h3>
+<p>Enable SCC and set up Cloud Asset Inventory for comprehensive resource visibility.</p>
+<pre tabindex="0"><code># Enable Security Command Center API
+gcloud services enable securitycenter.googleapis.com \
+  --project=PROJECT_ID
+
+# Enable Cloud Asset API
+gcloud services enable cloudasset.googleapis.com \
+  --project=PROJECT_ID
+
+# List all assets in the organization
+gcloud asset search-all-resources \
+  --scope=organizations/ORG_ID \
+  --asset-types=&quot;compute.googleapis.com/Instance,storage.googleapis.com/Bucket,iam.googleapis.com/ServiceAccount&quot; \
+  --format=&quot;table(name, assetType, location, project)&quot;
+
+# Export asset inventory to BigQuery for analysis
+gcloud asset export \
+  --organization=ORG_ID \
+  --output-bigquery-force \
+  --bigquery-table=projects/PROJECT_ID/datasets/asset_inventory/tables/resources \
+  --content-type=resource</code></pre>
+<h3 id="s-step-2-audit-iam-policies-and-bindings">Step 2: Audit IAM Policies and Bindings</h3>
+<p>Review IAM policies across the organization for overly permissive bindings, primitive roles, and service account misuse.</p>
+<pre tabindex="0"><code># List all IAM policy bindings at org level
+gcloud organizations get-iam-policy ORG_ID \
+  --format=json &gt; org-iam-policy.json
+
+# Find all users with Owner or Editor roles across projects
+gcloud asset search-all-iam-policies \
+  --scope=organizations/ORG_ID \
+  --query=&quot;policy:roles/owner OR policy:roles/editor&quot; \
+  --format=&quot;table(resource, policy.bindings.role, policy.bindings.members)&quot;
+
+# Identify service accounts with admin roles
+gcloud asset search-all-iam-policies \
+  --scope=organizations/ORG_ID \
+  --query=&quot;policy.bindings.members:serviceAccount AND policy:roles/owner&quot; \
+  --format=json
+
+# Check for allUsers or allAuthenticatedUsers bindings (public access)
+gcloud asset search-all-iam-policies \
+  --scope=organizations/ORG_ID \
+  --query=&quot;policy:allUsers OR policy:allAuthenticatedUsers&quot; \
+  --format=&quot;table(resource, policy.bindings.role, policy.bindings.members)&quot;
+
+# List service account keys older than 90 days
+gcloud iam service-accounts keys list \
+  --iam-account=SA_EMAIL \
+  --managed-by=user \
+  --format=&quot;table(name,validAfterTime,validBeforeTime)&quot;</code></pre>
+<h3 id="s-step-3-assess-firewall-rules-and-network-configuration">Step 3: Assess Firewall Rules and Network Configuration</h3>
+<p>Audit VPC firewall rules for overly permissive ingress rules, missing logging, and network exposure.</p>
+<pre tabindex="0"><code># List all firewall rules allowing ingress from 0.0.0.0/0
+gcloud compute firewall-rules list \
+  --filter=&quot;direction=INGRESS AND sourceRanges=0.0.0.0/0&quot; \
+  --format=&quot;table(name, network, allowed, sourceRanges, targetTags)&quot;
+
+# Find firewall rules allowing all protocols/ports
+gcloud compute firewall-rules list \
+  --filter=&quot;direction=INGRESS AND allowed[].IPProtocol=all&quot; \
+  --format=&quot;table(name, network, sourceRanges, targetTags)&quot;
+
+# Check for SSH (22) and RDP (3389) open to internet
+gcloud compute firewall-rules list \
+  --filter=&quot;direction=INGRESS AND sourceRanges=0.0.0.0/0 AND (allowed[].ports=22 OR allowed[].ports=3389)&quot; \
+  --format=&quot;table(name, network, allowed, sourceRanges)&quot;
+
+# Audit VPC flow log configuration
+gcloud compute networks subnets list \
+  --format=&quot;table(name, region, enableFlowLogs, logConfig.aggregationInterval)&quot;</code></pre>
+<h3 id="s-step-4-audit-cloud-storage-bucket-permissions">Step 4: Audit Cloud Storage Bucket Permissions</h3>
+<p>Check for publicly accessible storage buckets and missing encryption configurations.</p>
+<pre tabindex="0"><code># List all buckets in a project
+gsutil ls -p PROJECT_ID
+
+# Check bucket IAM for public access
+for bucket in $(gsutil ls -p PROJECT_ID); do
+  echo &quot;=== $bucket ===&quot;
+  gsutil iam get &quot;$bucket&quot; | grep -E &quot;allUsers|allAuthenticatedUsers&quot; &amp;&amp; \
+    echo &quot;  WARNING: PUBLIC ACCESS DETECTED&quot; || \
+    echo &quot;  OK: No public access&quot;
+done
+
+# Check bucket encryption configuration
+for bucket in $(gsutil ls -p PROJECT_ID); do
+  echo &quot;=== $bucket ===&quot;
+  gsutil kms encryption &quot;$bucket&quot; 2&gt;/dev/null || echo &quot;  Using Google-managed encryption&quot;
+done
+
+# Check uniform bucket-level access enforcement
+for bucket in $(gsutil ls -p PROJECT_ID); do
+  gsutil uniformbucketlevelaccess get &quot;$bucket&quot;
+done</code></pre>
+<h3 id="s-step-5-run-scoutsuite-for-comprehensive-assessment">Step 5: Run ScoutSuite for Comprehensive Assessment</h3>
+<p>Execute ScoutSuite for an automated multi-check security assessment of the GCP environment.</p>
+<pre tabindex="0"><code># Run ScoutSuite against GCP
+python3 -m ScoutSuite gcp \
+  --user-account \
+  --all-projects \
+  --report-dir ./scoutsuite-gcp-report
+
+# Run with service account credentials
+python3 -m ScoutSuite gcp \
+  --service-account /path/to/service-account-key.json \
+  --all-projects \
+  --report-dir ./scoutsuite-gcp-report
+
+# Open the HTML report
+open ./scoutsuite-gcp-report/gcp-report.html</code></pre>
+<h3 id="s-step-6-query-security-command-center-findings">Step 6: Query Security Command Center Findings</h3>
+<p>Retrieve and analyze SCC findings for vulnerabilities, misconfigurations, and threats.</p>
+<pre tabindex="0"><code># List active SCC findings
+gcloud scc findings list ORG_ID \
+  --filter=&quot;state=\&quot;ACTIVE\&quot; AND severity=\&quot;CRITICAL\&quot;&quot; \
+  --format=&quot;table(finding.category, finding.severity, finding.resourceName, finding.eventTime)&quot;
+
+# List findings by category
+gcloud scc findings list ORG_ID \
+  --filter=&quot;state=\&quot;ACTIVE\&quot; AND category=\&quot;PUBLIC_BUCKET_ACL\&quot;&quot; \
+  --format=json
+
+# Get finding statistics grouped by category
+gcloud scc findings group ORG_ID \
+  --group-by=&quot;category&quot; \
+  --filter=&quot;state=\&quot;ACTIVE\&quot;&quot;
+
+# List compliance violations from SCC
+gcloud scc findings list ORG_ID \
+  --filter=&quot;state=\&quot;ACTIVE\&quot; AND sourceProperties.compliance_standard=\&quot;CIS\&quot;&quot; \
+  --format=&quot;table(finding.category, finding.severity, finding.resourceName)&quot;</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Security Command Center</td>
+<td>GCP-native security and risk management platform that provides asset inventory, vulnerability detection, and threat monitoring</td>
+</tr>
+<tr>
+<td>Forseti Security</td>
+<td>Open-source GCP security toolkit (now deprecated in favor of SCC) that provided inventory, scanning, enforcement, and notification capabilities</td>
+</tr>
+<tr>
+<td>Cloud Asset Inventory</td>
+<td>GCP service that provides a complete inventory of cloud resources with metadata, IAM policies, and org policy configurations</td>
+</tr>
+<tr>
+<td>CIS GCP Foundations Benchmark</td>
+<td>Security best practice guidelines from Center for Internet Security specific to Google Cloud Platform configuration</td>
+</tr>
+<tr>
+<td>Uniform Bucket-Level Access</td>
+<td>GCP storage setting that disables legacy ACLs and enforces access exclusively through IAM policies for consistent access control</td>
+</tr>
+<tr>
+<td>Organization Policy</td>
+<td>GCP constraint-based governance mechanism that restricts resource configurations across the organization hierarchy</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>Security Command Center</strong>: GCP-native CSPM providing asset inventory, vulnerability findings, and compliance scoring</li>
+<li><strong>ScoutSuite</strong>: Multi-cloud security auditing tool with comprehensive GCP checks for IAM, compute, storage, and networking</li>
+<li><strong>gcloud CLI</strong>: Primary command-line interface for querying GCP resource configurations and security settings</li>
+<li><strong>Cloud Asset Inventory</strong>: API for searching and exporting resource metadata and IAM policies across GCP projects</li>
+<li><strong>Forseti Security</strong>: Legacy open-source GCP security toolkit, superseded by SCC but still referenced in compliance frameworks</li>
+</ul>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<h3 id="s-scenario-assessing-a-newly-acquired-gcp-organization">Scenario: Assessing a Newly Acquired GCP Organization</h3>
+<p><strong>Context</strong>: After a company acquisition, the security team needs to assess the security posture of the acquired company&#39;s GCP organization with 30+ projects.</p>
+<p><strong>Approach</strong>:</p>
+<ol>
+<li>Enable Cloud Asset API and export full resource inventory to BigQuery for analysis</li>
+<li>Run <code>gcloud asset search-all-iam-policies</code> to find all Owner/Editor bindings and public access grants</li>
+<li>Audit firewall rules across all projects for overly permissive ingress from <code>0.0.0.0/0</code></li>
+<li>Check all storage buckets for public access using <code>gsutil iam get</code></li>
+<li>Run ScoutSuite for a comprehensive automated assessment with HTML report</li>
+<li>Enable SCC and review all CRITICAL and HIGH findings</li>
+<li>Generate a risk-prioritized remediation roadmap for the integration team</li>
+</ol>
+<p><strong>Pitfalls</strong>: GCP IAM bindings are inherited from organization to folder to project. A permissive binding at the organization level affects all downstream projects. Always audit IAM at every level of the hierarchy, not just at the project level.</p>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>GCP Security Assessment Report
+=================================
+Organization: acme-acquired-org (ORG_ID: 123456789)
+Projects Assessed: 34
+Assessment Date: 2026-02-23
+Standards: CIS GCP Foundations 2.0
+
+IAM FINDINGS:
+  Users with Owner role at org level:       3
+  Service accounts with Editor role:        12
+  Resources with allUsers binding:           5
+  Service account keys &gt; 90 days:           18
+
+NETWORK FINDINGS:
+  Firewall rules allowing 0.0.0.0/0:       14
+  SSH open to internet:                      7
+  RDP open to internet:                      2
+  Subnets without VPC flow logs:            22
+
+STORAGE FINDINGS:
+  Publicly accessible buckets:               5
+  Buckets without CMEK encryption:          28
+  Buckets without uniform access:           15
+
+CRITICAL FINDINGS: 12
+HIGH FINDINGS: 34
+MEDIUM FINDINGS: 78
+LOW FINDINGS: 145
+
+TOP REMEDIATION PRIORITIES:
+  1. Remove allUsers bindings from 5 storage buckets (CRITICAL)
+  2. Restrict 0.0.0.0/0 firewall rules to specific CIDRs (HIGH)
+  3. Rotate 18 service account keys older than 90 days (HIGH)
+  4. Enable VPC flow logs on 22 subnets (MEDIUM)</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/cloud-security">Cloud security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>performing-gcp-security-assessment-with-forseti</code></li>
+<li>MITRE ATT&amp;CK: T1078.004, T1530, T1537, T1580</li>
+<li>NIST CSF: PR.IR-01, ID.AM-08, GV.SC-06, DE.CM-01</li>
+<li>Tools: <a href="/wiki/security-tools#t-security-command-center">Security Command Center</a>, <a href="/wiki/security-tools#t-scoutsuite">ScoutSuite</a>, <a href="/wiki/security-tools#t-gcloud-cli">gcloud CLI</a>, <a href="/wiki/security-tools#t-cloud-asset-inventory">Cloud Asset Inventory</a>, <a href="/wiki/security-tools#t-forseti-security">Forseti Security</a></li>
+<li><a href="/skills/performing-gcp-security-assessment-with-forseti/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/performing-gcp-penetration-testing-with-gcpbucketbrute">Performing GCP Penetration Testing with GCPBucketBrute</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/auditing-azure-active-directory-configuration">Auditing Azure Active Directory Configuration</a></li><li><a href="/wiki/guides/auditing-gcp-iam-permissions">Auditing GCP IAM Permissions</a></li><li><a href="/wiki/guides/implementing-aws-security-hub-compliance">Implementing AWS Security Hub Compliance</a></li><li><a href="/wiki/guides/implementing-gcp-organization-policy-constraints">Implementing GCP Organization Policy Constraints</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

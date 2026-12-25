@@ -1,0 +1,309 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mapping Attack Paths with BloodHound CE | risks.dev</title>
+<meta name="description" content="Collect Active Directory data with SharpHound and Entra ID data with AzureHound, ingest into BloodHound Community Edition, and analyze on-prem, cloud,...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/mapping-attack-paths-with-bloodhound-ce">
+<meta property="og:title" content="Mapping Attack Paths with BloodHound CE | risks.dev">
+<meta property="og:description" content="Collect Active Directory data with SharpHound and Entra ID data with AzureHound, ingest into BloodHound Community Edition, and analyze on-prem, cloud,...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/mapping-attack-paths-with-bloodhound-ce">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/red-teaming">Red teaming</a></nav>
+<h1>Mapping Attack Paths with BloodHound CE</h1>
+<p class="lead">Collect Active Directory data with SharpHound and Entra ID data with AzureHound, ingest into BloodHound Community Edition, and analyze on-prem, cloud, and hybrid attack paths using built-in queries and custom Cypher. Use during authorized red-team or penetration-test engagements to map privilege-escalation chains toward domain/tenant compromise.</p>
+<p class="notice"><strong>Authorized testing only.</strong> This guide covers attack or security testing techniques. Use it only on systems you own or have written permission to test.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-objectives">Objectives</a></li><li><a href="#s-mitre-att-ck-mapping">MITRE ATT&amp;CK Mapping</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-tools-and-resources">Tools and Resources</a></li><li><a href="#s-key-edge-path-types">Key Edge / Path Types</a></li><li><a href="#s-validation-criteria">Validation Criteria</a></li></ul></details>
+<blockquote>
+<p><strong>Legal Notice:</strong> This skill is for authorized security testing, red-team engagements, and educational purposes only. Active Directory and Entra ID reconnaissance reveals privilege-escalation chains that lead to full domain/tenant compromise. Use only against environments you own or have explicit written authorization (rules of engagement) to test. Unauthorized use violates the Computer Fraud and Abuse Act and equivalent laws.</p>
+</blockquote>
+<h2 id="s-overview">Overview</h2>
+<p>BloodHound Community Edition (CE) is SpecterOps&#39;s graph-based attack-path-management platform. It models security principals (users, computers, groups, OUs, GPOs, Entra ID users/groups/apps/roles) as nodes and the permissions, group memberships, sessions, trusts, and ACLs between them as edges. By framing Active Directory and Entra ID as a directed graph, BloodHound turns the question &quot;can this low-privileged account reach Domain Admins / Global Administrator?&quot; into a shortest-path query that finds escalation chains a human reviewer would miss.</p>
+<p>BloodHound CE replaced the legacy Neo4j-only BloodHound with a containerized stack: a Go API server, a PostgreSQL relational store, and a Neo4j graph database, all behind a modern web UI and REST API. Data is gathered by two collectors maintained by SpecterOps:</p>
+<ul>
+<li><strong>SharpHound</strong> (the CE/.NET collector, run on or against a domain-joined Windows host) gathers on-prem AD: objects, group membership, ACLs, sessions, local-admin rights, trusts, GPOs, certificate services (ADCS), and LAPS readability. It emits a ZIP of JSON.</li>
+<li><strong>AzureHound</strong> (a cross-platform Go binary) gathers Entra ID and Azure Resource Manager data via the Microsoft Graph and Azure REST APIs: users, groups, app registrations, service principals, directory roles, subscription/role assignments, and key vaults. It emits a single JSON file.</li>
+</ul>
+<p>As of recent CE releases, when both an AD domain and its synced Entra ID tenant are ingested, BloodHound automatically renders <strong>Hybrid Attack Paths</strong> — chains that cross the on-prem/cloud boundary (for example, an on-prem user synced to a cloud account that holds a privileged Entra role). Mapped to MITRE ATT&amp;CK, the core activity is <strong>T1069 – Permission Groups Discovery</strong>, supported by T1087 (Account Discovery), T1482 (Domain Trust Discovery), and T1018 (Remote System Discovery).</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>During an authorized internal penetration test or red-team engagement after obtaining any domain foothold or Entra credentials</li>
+<li>When you need to prioritize escalation routes from owned principals to Tier-0 assets (Domain Admins, Global Administrator)</li>
+<li>When assessing hybrid identity risk where on-prem AD is synced to Entra ID</li>
+<li>During purple-team exercises to validate that detections fire on collection and on path-execution steps</li>
+<li>When producing attack-path evidence and remediation guidance for a defensive client</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Authorized scope covering AD/Entra reconnaissance</li>
+<li>A foothold: any valid domain user (for SharpHound) and/or valid Entra credentials or a token (for AzureHound)</li>
+<li>Docker + Docker Compose on the analysis workstation</li>
+<li>The collectors:<pre tabindex="0"><code># Deploy BloodHound CE (pulls Postgres, Neo4j, and the BloodHound API)
+curl -L https://ghst.ly/getbhce -o docker-compose.yml
+docker compose pull
+docker compose up -d
+# Reveal the randomly generated initial admin password
+docker compose logs bloodhound | grep -i &quot;Initial Password&quot;
+
+# AzureHound (download the release binary for your OS from the GitHub releases page)
+#   https://github.com/SpecterOps/AzureHound/releases
+chmod +x ./azurehound
+
+# SharpHound CE collector: download SharpHound.zip from the BloodHound CE
+# web UI (Administration -&gt; Download Collectors), transfer to a domain-joined host.</code></pre>
+</li>
+</ul>
+<h2 id="s-objectives">Objectives</h2>
+<ul>
+<li>Deploy BloodHound CE and authenticate to the web UI and API</li>
+<li>Collect AD data with SharpHound and Entra data with AzureHound</li>
+<li>Ingest both datasets and mark compromised principals as Owned</li>
+<li>Run built-in analysis (Shortest Path to Domain Admins, Kerberoastable accounts, ADCS abuse)</li>
+<li>Author custom Cypher queries for bespoke and hybrid attack paths</li>
+<li>Prioritize and document escalation routes for the engagement report</li>
+</ul>
+<h2 id="s-mitre-att-ck-mapping">MITRE ATT&amp;CK Mapping</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>ID</th>
+<th>Technique</th>
+<th>Application in this skill</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>T1069</td>
+<td>Permission Groups Discovery</td>
+<td>Enumerating AD/Entra group memberships and the permissions between principals to build the attack graph</td>
+</tr>
+<tr>
+<td>T1087</td>
+<td>Account Discovery</td>
+<td>SharpHound/AzureHound enumeration of users, computers, and service principals</td>
+</tr>
+<tr>
+<td>T1482</td>
+<td>Domain Trust Discovery</td>
+<td>Collecting and analyzing domain/forest trust relationships as graph edges</td>
+</tr>
+<tr>
+<td>T1018</td>
+<td>Remote System Discovery</td>
+<td>Enumerating domain computers and their relationships (sessions, local admin)</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-deploy-bloodhound-ce-and-log-in">Step 1: Deploy BloodHound CE and log in</h3>
+<p>Bring up the stack, retrieve the generated password, and reset it on first login.</p>
+<pre tabindex="0"><code>docker compose up -d
+docker compose logs bloodhound 2&gt;&amp;1 | grep -i &quot;Initial Password&quot;
+# Browse to http://localhost:8080  (default user: admin)</code></pre>
+<h3 id="s-step-2-collect-on-prem-ad-data-with-sharphound">Step 2: Collect on-prem AD data with SharpHound</h3>
+<p>On a domain-joined Windows host (or via <code>runas</code>/token of a domain user), run the CE collector. <code>-c All</code> gathers every collection method; <code>--outputdirectory</code> controls where the ZIP lands.</p>
+<pre tabindex="0"><code># Full collection
+.\SharpHound.exe -c All --outputdirectory C:\Temp
+
+# Stealthier LDAP-only collection (no host touch for sessions/local-admin)
+.\SharpHound.exe -c DCOnly --outputdirectory C:\Temp
+
+# Looped session collection to map logged-on Tier-0 users over time
+.\SharpHound.exe -c Session --loop --loopduration 02:00:00 --outputdirectory C:\Temp</code></pre>
+<p>From Linux, the Python collector (<code>bloodhound-ce-python</code>) is an alternative when you only have credentials and network access:</p>
+<pre tabindex="0"><code>pip install bloodhound-ce
+bloodhound-ce-python -u 'jdoe' -p 'Passw0rd!' -d corp.local -ns 10.0.0.10 -c All --zip</code></pre>
+<h3 id="s-step-3-collect-entra-id-azure-data-with-azurehound">Step 3: Collect Entra ID / Azure data with AzureHound</h3>
+<p>Run AzureHound <code>list</code> with credentials, a JWT, or a refresh token, writing a single JSON file.</p>
+<pre tabindex="0"><code># Username/password (where allowed by CA/MFA policy)
+./azurehound list -u &quot;user@corp.com&quot; -p &quot;$PASSWORD&quot; -t &quot;corp.com&quot; -o entra.json
+
+# Using a previously acquired JWT (e.g., from roadtx / device-code phishing)
+./azurehound list --jwt &quot;$JWT&quot; -o entra.json
+
+# Using a refresh token
+./azurehound list --refresh-token &quot;$REFRESH_TOKEN&quot; -t &quot;&lt;tenant-id&gt;&quot; -o entra.json</code></pre>
+<h3 id="s-step-4-ingest-data-into-bloodhound-ce">Step 4: Ingest data into BloodHound CE</h3>
+<p>Upload the SharpHound ZIP and the AzureHound JSON through <strong>Administration -&gt; File Ingest</strong>, or POST to the API.</p>
+<pre tabindex="0"><code># API ingest (after obtaining a JWT from /api/v2/login)
+TOKEN=$(curl -s http://localhost:8080/api/v2/login \
+  -H 'Content-Type: application/json' \
+  -d '{&quot;login_method&quot;:&quot;secret&quot;,&quot;username&quot;:&quot;admin&quot;,&quot;secret&quot;:&quot;&lt;password&gt;&quot;}' \
+  | python -c &quot;import sys,json;print(json.load(sys.stdin)['data']['session_token'])&quot;)
+
+# Start a file-upload job, then PUT the collector ZIP/JSON to it
+JOB=$(curl -s -X POST http://localhost:8080/api/v2/file-upload/start \
+  -H &quot;Authorization: Bearer $TOKEN&quot; | python -c &quot;import sys,json;print(json.load(sys.stdin)['data']['id'])&quot;)
+curl -s -X PUT &quot;http://localhost:8080/api/v2/file-upload/$JOB&quot; \
+  -H &quot;Authorization: Bearer $TOKEN&quot; -H 'Content-Type: application/zip' \
+  --data-binary @C:/Temp/BloodHound.zip
+curl -s -X POST &quot;http://localhost:8080/api/v2/file-upload/$JOB/end&quot; \
+  -H &quot;Authorization: Bearer $TOKEN&quot;</code></pre>
+<h3 id="s-step-5-mark-owned-principals">Step 5: Mark owned principals</h3>
+<p>In the UI, search for each compromised account/computer, open the node, and toggle <strong>Mark as Owned</strong>. Owned principals seed pathfinding queries (<code>{owned:true}</code>).</p>
+<h3 id="s-step-6-run-built-in-analysis-queries">Step 6: Run built-in analysis queries</h3>
+<p>Open the <strong>Cypher</strong> tab or use the pre-built queries in the search panel:</p>
+<ul>
+<li>Shortest Path to Domain Admins</li>
+<li>Kerberoastable accounts with a path to high value</li>
+<li>AS-REP roastable users</li>
+<li>Principals with DCSync rights</li>
+<li>ADCS misconfigurations (ESC1-ESC8 edges in CE)</li>
+<li>Computers with unconstrained delegation</li>
+</ul>
+<h3 id="s-step-7-author-custom-cypher-for-bespoke-paths">Step 7: Author custom Cypher for bespoke paths</h3>
+<p>Use Cypher for paths the built-ins do not cover, including hybrid AD-to-Entra chains.</p>
+<pre tabindex="0"><code>// Shortest path from any owned principal to Domain Admins
+MATCH p=shortestPath((n {owned:true})-[*1..]-&gt;(g:Group))
+WHERE g.objectid ENDS WITH &quot;-512&quot;
+RETURN p
+
+// Kerberoastable users (SPN set) with a path to Domain Admins
+MATCH (u:User {hasspn:true})
+MATCH p=shortestPath((u)-[*1..]-&gt;(g:Group))
+WHERE g.objectid ENDS WITH &quot;-512&quot;
+RETURN p
+
+// Principals who can DCSync the domain
+MATCH (n)-[:MemberOf*0..]-&gt;()-[:DCSync|GetChanges|GetChangesAll*1..]-&gt;(d:Domain)
+RETURN n.name, d.name
+
+// ACL abuse from owned principals (GenericAll/WriteDacl/WriteOwner/ForceChangePassword)
+MATCH p=(n {owned:true})-[:GenericAll|GenericWrite|WriteDacl|WriteOwner|ForceChangePassword*1..]-&gt;(t)
+RETURN p
+
+// Hybrid: on-prem user synced to an Entra account holding a privileged directory role
+MATCH p=(u:User)-[:SyncedToEntraUser]-&gt;(:AZUser)-[:AZHasRole|AZGlobalAdmin*1..]-&gt;(r)
+RETURN p</code></pre>
+<h3 id="s-step-8-prioritize-and-document">Step 8: Prioritize and document</h3>
+<p>Rank paths by hop count, stealth (avoid noisy edges like HasSession requiring host touch), and tooling availability. Record each path with the principals, edges, required actions, and a remediation note (e.g., remove the abusable ACL, tier the account).</p>
+<h2 id="s-tools-and-resources">Tools and Resources</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Tool</th>
+<th>Purpose</th>
+<th>Source</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>BloodHound CE</td>
+<td>Graph attack-path platform (Docker stack)</td>
+<td><a href="https://github.com/SpecterOps/BloodHound" rel="nofollow noopener">https://github.com/SpecterOps/BloodHound</a></td>
+</tr>
+<tr>
+<td>SharpHound (CE)</td>
+<td>On-prem AD collector</td>
+<td><a href="https://github.com/SpecterOps/SharpHound" rel="nofollow noopener">https://github.com/SpecterOps/SharpHound</a></td>
+</tr>
+<tr>
+<td>AzureHound</td>
+<td>Entra ID / Azure RM collector</td>
+<td><a href="https://github.com/SpecterOps/AzureHound" rel="nofollow noopener">https://github.com/SpecterOps/AzureHound</a></td>
+</tr>
+<tr>
+<td>bloodhound-ce-python</td>
+<td>Linux Python AD collector</td>
+<td><a href="https://github.com/dirkjanm/BloodHound.py" rel="nofollow noopener">https://github.com/dirkjanm/BloodHound.py</a></td>
+</tr>
+<tr>
+<td>CE Quickstart</td>
+<td>Official deployment docs</td>
+<td><a href="https://bloodhound.specterops.io/get-started/quickstart/community-edition-quickstart" rel="nofollow noopener">https://bloodhound.specterops.io/get-started/quickstart/community-edition-quickstart</a></td>
+</tr>
+<tr>
+<td>BloodHound Cypher refs</td>
+<td>Edge/query documentation</td>
+<td><a href="https://bloodhound.specterops.io/" rel="nofollow noopener">https://bloodhound.specterops.io/</a></td>
+</tr>
+</tbody></table></div>
+<h2 id="s-key-edge-path-types">Key Edge / Path Types</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Edge / Path</th>
+<th>Meaning</th>
+<th>Escalation example</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>MemberOf</td>
+<td>Group membership</td>
+<td>Nested group reaches Domain Admins</td>
+</tr>
+<tr>
+<td>GenericAll / WriteDacl</td>
+<td>Full/ACL control over an object</td>
+<td>Reset a privileged user&#39;s password</td>
+</tr>
+<tr>
+<td>ForceChangePassword</td>
+<td>Can reset another principal&#39;s password</td>
+<td>Take over a Tier-0 account</td>
+</tr>
+<tr>
+<td>HasSession</td>
+<td>A user is logged into a computer</td>
+<td>Steal a DA token from a compromised host</td>
+</tr>
+<tr>
+<td>ADCSESC1..ESC8</td>
+<td>Certificate services misconfig</td>
+<td>Enroll a cert as a privileged principal</td>
+</tr>
+<tr>
+<td>SyncedToEntraUser / AZGlobalAdmin</td>
+<td>Hybrid identity edges</td>
+<td>On-prem foothold -&gt; cloud Global Admin</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-validation-criteria">Validation Criteria</h2>
+<ul>
+<li><input disabled="" type="checkbox"> BloodHound CE deployed and reachable; default admin password rotated</li>
+<li><input disabled="" type="checkbox"> SharpHound data collected from all in-scope domains</li>
+<li><input disabled="" type="checkbox"> AzureHound JSON collected for the in-scope tenant (if hybrid/cloud in scope)</li>
+<li><input disabled="" type="checkbox"> Both datasets ingested successfully (no failed upload jobs)</li>
+<li><input disabled="" type="checkbox"> Compromised principals marked as Owned</li>
+<li><input disabled="" type="checkbox"> Shortest paths to Domain Admins / Global Administrator identified</li>
+<li><input disabled="" type="checkbox"> ADCS and ACL-abuse paths enumerated</li>
+<li><input disabled="" type="checkbox"> At least one custom Cypher query (including a hybrid query where applicable) executed</li>
+<li><input disabled="" type="checkbox"> Paths prioritized by hops/stealth and documented with remediation</li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/red-teaming">Red teaming</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>mapping-attack-paths-with-bloodhound-ce</code></li>
+<li>MITRE ATT&amp;CK: T1069</li>
+<li>NIST CSF: ID.AM-03</li>
+<li>Tools: <a href="/wiki/security-tools#t-bloodhound-ce">BloodHound CE</a>, <a href="/wiki/security-tools#t-sharphound-ce">SharpHound (CE)</a>, <a href="/wiki/security-tools#t-azurehound">AzureHound</a>, <a href="/wiki/security-tools#t-bloodhound-ce-python">bloodhound-ce-python</a>, <a href="/wiki/security-tools#t-ce-quickstart">CE Quickstart</a>, <a href="/wiki/security-tools#t-bloodhound-cypher-refs">BloodHound Cypher refs</a></li>
+<li><a href="/skills/mapping-attack-paths-with-bloodhound-ce/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/building-identity-federation-with-saml-azure-ad">Building Identity Federation with SAML Azure AD</a></li><li><a href="/wiki/guides/performing-active-directory-bloodhound-analysis">Performing Active Directory BloodHound Analysis</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/conducting-internal-reconnaissance-with-bloodhound-ce">Conducting Internal Reconnaissance with BloodHound CE</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/auditing-kubernetes-rbac-privilege-escalation">Auditing Kubernetes RBAC Privilege Escalation</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/enumerating-cloud-with-cloudfox">Enumerating Cloud with CloudFox</a> <span class="badge">Authorized testing</span></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

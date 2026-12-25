@@ -1,0 +1,338 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Auditing Kubernetes Cluster RBAC | risks.dev</title>
+<meta name="description" content="Auditing Kubernetes cluster RBAC configurations to identify overly permissive roles, wildcard permissions, dangerous ClusterRoleBindings, service...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/auditing-kubernetes-cluster-rbac">
+<meta property="og:title" content="Auditing Kubernetes Cluster RBAC | risks.dev">
+<meta property="og:description" content="Auditing Kubernetes cluster RBAC configurations to identify overly permissive roles, wildcard permissions, dangerous ClusterRoleBindings, service...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/auditing-kubernetes-cluster-rbac">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/cloud-security">Cloud security</a></nav>
+<h1>Auditing Kubernetes Cluster RBAC</h1>
+<p class="lead">Auditing Kubernetes cluster RBAC configurations to identify overly permissive roles, wildcard permissions, dangerous ClusterRoleBindings, service account abuse, and privilege escalation paths using kubectl, rbac-tool, KubiScan, and Kubeaudit.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 18, 2026: corrected the KubiScan install and options.</p>
+</blockquote>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When performing security assessments of Kubernetes clusters (EKS, GKE, AKS, or self-managed)</li>
+<li>When validating that RBAC policies enforce least privilege for users and service accounts</li>
+<li>When investigating potential lateral movement or privilege escalation within a Kubernetes cluster</li>
+<li>When compliance audits require documentation of access controls and permissions</li>
+<li>When onboarding new teams to a shared cluster and defining appropriate RBAC policies</li>
+</ul>
+<p><strong>Do not use</strong> for network policy auditing (use Cilium or Calico network policy tools), for container image scanning (use Trivy or Grype), or for runtime security monitoring (use Falco or Sysdig Secure).</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>kubectl configured with cluster-admin or equivalent read permissions to the target cluster</li>
+<li>rbac-tool installed (<code>kubectl krew install rbac-tool</code> or binary from GitHub)</li>
+<li>KubiScan, run from its repository: <code>git clone https://github.com/cyberark/KubiScan.git</code>, then <code>pip install -r KubiScan/requirements.txt</code></li>
+<li>Kubeaudit installed (<code>brew install kubeaudit</code> or from GitHub releases)</li>
+<li>Access to the cluster&#39;s audit logs for correlating RBAC findings with actual API access</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-enumerate-clusterroles-and-roles-with-dangerous-permissions">Step 1: Enumerate ClusterRoles and Roles with Dangerous Permissions</h3>
+<p>Identify roles with wildcard permissions, secret access, pod exec, or escalation capabilities.</p>
+<pre tabindex="0"><code># List all ClusterRoles with wildcard verb access
+kubectl get clusterroles -o json | python3 -c &quot;
+import json, sys
+data = json.load(sys.stdin)
+for role in data['items']:
+    name = role['metadata']['name']
+    for rule in role.get('rules', []):
+        verbs = rule.get('verbs', [])
+        resources = rule.get('resources', [])
+        if '*' in verbs or '*' in resources:
+            print(f'ClusterRole: {name}')
+            print(f'  Verbs: {verbs}')
+            print(f'  Resources: {resources}')
+            print(f'  API Groups: {rule.get(\&quot;apiGroups\&quot;, [])}')
+            print()
+&quot;
+
+# Find roles that can read secrets
+kubectl get clusterroles -o json | python3 -c &quot;
+import json, sys
+data = json.load(sys.stdin)
+for role in data['items']:
+    name = role['metadata']['name']
+    for rule in role.get('rules', []):
+        resources = rule.get('resources', [])
+        verbs = rule.get('verbs', [])
+        if ('secrets' in resources or '*' in resources) and ('get' in verbs or 'list' in verbs or '*' in verbs):
+            if not name.startswith('system:'):
+                print(f'ClusterRole: {name} -&gt; can access secrets (verbs: {verbs})')
+&quot;
+
+# Find roles with pod/exec permissions (container escape risk)
+kubectl get clusterroles -o json | python3 -c &quot;
+import json, sys
+data = json.load(sys.stdin)
+for role in data['items']:
+    name = role['metadata']['name']
+    for rule in role.get('rules', []):
+        resources = rule.get('resources', [])
+        if 'pods/exec' in resources or 'pods/*' in resources:
+            print(f'ClusterRole: {name} -&gt; has pods/exec access')
+&quot;</code></pre>
+<h3 id="s-step-2-audit-clusterrolebindings-and-rolebindings">Step 2: Audit ClusterRoleBindings and RoleBindings</h3>
+<p>Review bindings to identify who has elevated access and detect overly broad group assignments.</p>
+<pre tabindex="0"><code># List all ClusterRoleBindings with the subjects
+kubectl get clusterrolebindings -o json | python3 -c &quot;
+import json, sys
+data = json.load(sys.stdin)
+for binding in data['items']:
+    name = binding['metadata']['name']
+    role = binding['roleRef']['name']
+    subjects = binding.get('subjects', [])
+    for subject in subjects:
+        kind = subject.get('kind', '')
+        subj_name = subject.get('name', '')
+        ns = subject.get('namespace', 'cluster-wide')
+        print(f'{name} -&gt; Role: {role} | {kind}: {subj_name} ({ns})')
+&quot; | sort
+
+# Find bindings to cluster-admin
+kubectl get clusterrolebindings -o json | python3 -c &quot;
+import json, sys
+data = json.load(sys.stdin)
+for binding in data['items']:
+    if binding['roleRef']['name'] == 'cluster-admin':
+        print(f\&quot;Binding: {binding['metadata']['name']}\&quot;)
+        for subject in binding.get('subjects', []):
+            print(f\&quot;  {subject.get('kind')}: {subject.get('name')} (ns: {subject.get('namespace', 'N/A')})\&quot;)
+&quot;
+
+# Find bindings granting access to all authenticated users
+kubectl get clusterrolebindings -o json | python3 -c &quot;
+import json, sys
+data = json.load(sys.stdin)
+for binding in data['items']:
+    for subject in binding.get('subjects', []):
+        if subject.get('name') in ['system:authenticated', 'system:unauthenticated']:
+            print(f\&quot;WARNING: {binding['metadata']['name']} grants {binding['roleRef']['name']} to {subject['name']}\&quot;)
+&quot;</code></pre>
+<h3 id="s-step-3-scan-with-rbac-tool-for-comprehensive-analysis">Step 3: Scan with rbac-tool for Comprehensive Analysis</h3>
+<p>Use rbac-tool for automated RBAC analysis including who-can queries and policy generation.</p>
+<pre tabindex="0"><code># Who can get secrets across all namespaces
+kubectl rbac-tool who-can get secrets
+
+# Who can create pods (potential for container escape)
+kubectl rbac-tool who-can create pods
+
+# Who can exec into pods
+kubectl rbac-tool who-can create pods/exec
+
+# Who can escalate privileges (bind/escalate verbs)
+kubectl rbac-tool who-can bind clusterroles
+kubectl rbac-tool who-can escalate clusterroles
+
+# Generate RBAC policy report
+kubectl rbac-tool analysis
+
+# Visualize RBAC relationships
+kubectl rbac-tool viz --outformat dot &gt; rbac-graph.dot
+dot -Tpng rbac-graph.dot -o rbac-graph.png</code></pre>
+<h3 id="s-step-4-run-kubiscan-for-risky-permissions-detection">Step 4: Run KubiScan for Risky Permissions Detection</h3>
+<p>Use KubiScan to automatically identify risky service accounts, pods, and RBAC configurations.</p>
+<pre tabindex="0"><code># Run KubiScan to find risky roles
+python3 KubiScan/KubiScan.py -rr       # List risky Roles
+python3 KubiScan/KubiScan.py -rcr      # List risky ClusterRoles
+python3 KubiScan/KubiScan.py -rb       # List risky RoleBindings
+python3 KubiScan/KubiScan.py -rcb      # List risky ClusterRoleBindings
+
+# Find risky subjects (users, groups and service accounts)
+python3 KubiScan/KubiScan.py -rs       # Risky subjects
+
+# Find pods running with risky service accounts
+python3 KubiScan/KubiScan.py -rp       # Risky pods
+
+# Find privileged pods
+python3 KubiScan/KubiScan.py -pp       # Privileged pods
+
+# Generate full report
+python3 KubiScan/KubiScan.py -a        # All checks</code></pre>
+<h3 id="s-step-5-audit-service-account-token-mounting-and-usage">Step 5: Audit Service Account Token Mounting and Usage</h3>
+<p>Check for unnecessary service account token mounts that could enable lateral movement from compromised pods.</p>
+<pre tabindex="0"><code># Find pods with automounted service account tokens
+kubectl get pods --all-namespaces -o json | python3 -c &quot;
+import json, sys
+data = json.load(sys.stdin)
+for pod in data['items']:
+    name = pod['metadata']['name']
+    ns = pod['metadata']['namespace']
+    sa = pod['spec'].get('serviceAccountName', 'default')
+    automount = pod['spec'].get('automountServiceAccountToken', True)
+    if automount and sa != 'default':
+        print(f'{ns}/{name} -&gt; SA: {sa} (token auto-mounted)')
+&quot;
+
+# Find service accounts with non-default token secrets
+kubectl get serviceaccounts --all-namespaces -o json | python3 -c &quot;
+import json, sys
+data = json.load(sys.stdin)
+for sa in data['items']:
+    name = sa['metadata']['name']
+    ns = sa['metadata']['namespace']
+    secrets = sa.get('secrets', [])
+    if name != 'default' and len(secrets) &gt; 0:
+        print(f'{ns}/{name}: {len(secrets)} secret(s) bound')
+&quot;
+
+# Check for pods running as privileged or with host access
+kubectl get pods --all-namespaces -o json | python3 -c &quot;
+import json, sys
+data = json.load(sys.stdin)
+for pod in data['items']:
+    name = pod['metadata']['name']
+    ns = pod['metadata']['namespace']
+    for container in pod['spec'].get('containers', []):
+        sc = container.get('securityContext', {})
+        if sc.get('privileged', False) or sc.get('runAsUser', 1) == 0:
+            print(f'RISK: {ns}/{name}/{container[\&quot;name\&quot;]} - privileged={sc.get(\&quot;privileged\&quot;,False)} runAsRoot={sc.get(\&quot;runAsUser\&quot;,\&quot;not set\&quot;)==0}')
+&quot;</code></pre>
+<h3 id="s-step-6-run-kubeaudit-for-rbac-and-security-policy-validation">Step 6: Run Kubeaudit for RBAC and Security Policy Validation</h3>
+<p>Execute Kubeaudit for comprehensive security checks including RBAC-related findings.</p>
+<pre tabindex="0"><code># Run all kubeaudit checks
+kubeaudit all --kubeconfig ~/.kube/config
+
+# Run specific RBAC-related checks
+kubeaudit privesc    # Check for allowPrivilegeEscalation
+kubeaudit rootfs     # Check for readOnlyRootFilesystem
+kubeaudit nonroot    # Check for runAsNonRoot
+kubeaudit capabilities  # Check for dangerous capabilities
+
+# Output as JSON for processing
+kubeaudit all --kubeconfig ~/.kube/config -f json &gt; kubeaudit-results.json</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>RBAC</td>
+<td>Role-Based Access Control in Kubernetes, a method for regulating access to cluster resources based on the roles of individual users or service accounts</td>
+</tr>
+<tr>
+<td>ClusterRole</td>
+<td>Cluster-wide role definition that specifies permissions (verbs on resources) applicable across all namespaces</td>
+</tr>
+<tr>
+<td>ClusterRoleBinding</td>
+<td>Associates a ClusterRole with subjects (users, groups, service accounts) at the cluster scope</td>
+</tr>
+<tr>
+<td>Service Account</td>
+<td>Identity associated with pods for authenticating to the Kubernetes API server, automatically mounted unless disabled</td>
+</tr>
+<tr>
+<td>automountServiceAccountToken</td>
+<td>Pod spec field controlling whether the service account token is automatically mounted into the pod filesystem</td>
+</tr>
+<tr>
+<td>Privilege Escalation</td>
+<td>RBAC verbs (bind, escalate, impersonate) that allow a user to grant themselves or others elevated permissions</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>kubectl</strong>: Primary CLI for querying Kubernetes RBAC resources (roles, bindings, service accounts)</li>
+<li><strong>rbac-tool</strong>: kubectl plugin for RBAC analysis including who-can queries, visualization, and policy generation</li>
+<li><strong>KubiScan</strong>: Python tool for scanning Kubernetes RBAC for risky permissions and privilege escalation paths</li>
+<li><strong>Kubeaudit</strong>: Security auditing tool that checks pods and workloads for security anti-patterns including RBAC issues</li>
+<li><strong>rakkess</strong>: kubectl plugin showing access matrix for the current user across all resource types</li>
+</ul>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<h3 id="s-scenario-auditing-an-eks-cluster-shared-by-multiple-development-teams">Scenario: Auditing an EKS Cluster Shared by Multiple Development Teams</h3>
+<p><strong>Context</strong>: A shared EKS cluster serves four development teams. RBAC was configured during initial setup but has not been reviewed in 12 months. Teams report being able to access other teams&#39; namespaces.</p>
+<p><strong>Approach</strong>:</p>
+<ol>
+<li>List all ClusterRoleBindings to identify bindings granting broad access to authenticated users</li>
+<li>Run <code>kubectl rbac-tool who-can get secrets</code> to find subjects that can read secrets across namespaces</li>
+<li>Discover that a ClusterRoleBinding grants <code>edit</code> to <code>system:authenticated</code>, giving all users write access cluster-wide</li>
+<li>Run KubiScan to identify service accounts with risky permissions and pods running with elevated service accounts</li>
+<li>Replace the ClusterRoleBinding with namespace-scoped RoleBindings for each team</li>
+<li>Disable automountServiceAccountToken for workloads that do not need API access</li>
+<li>Create a NetworkPolicy to isolate namespace traffic between teams</li>
+</ol>
+<p><strong>Pitfalls</strong>: Removing ClusterRoleBindings can break CI/CD pipelines and operators that rely on cluster-wide access. Always audit which workloads use the bindings before removing them. EKS maps IAM roles to Kubernetes groups via aws-auth ConfigMap, so RBAC changes must be coordinated with IAM role mappings.</p>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>Kubernetes RBAC Audit Report
+===============================
+Cluster: production-eks (EKS 1.28)
+Audit Date: 2026-02-23
+Namespaces: 12
+
+RBAC INVENTORY:
+  ClusterRoles: 48 (18 custom, 30 system)
+  ClusterRoleBindings: 32 (12 custom, 20 system)
+  Roles (namespaced): 24
+  RoleBindings (namespaced): 36
+  Service Accounts: 67
+
+CRITICAL FINDINGS:
+[RBAC-001] ClusterRoleBinding Grants edit to system:authenticated
+  Binding: authenticated-edit
+  Effect: ALL authenticated users have edit access across ALL namespaces
+  Risk: Any user can modify resources in any namespace
+  Remediation: Replace with namespace-scoped RoleBindings per team
+
+[RBAC-002] Custom ClusterRole with Wildcard Permissions
+  ClusterRole: developer-admin
+  Rules: verbs=[&quot;*&quot;], resources=[&quot;*&quot;], apiGroups=[&quot;*&quot;]
+  Bindings: 4 users via developer-admin-binding
+  Risk: Equivalent to cluster-admin without the name
+  Remediation: Scope to specific resources and verbs needed
+
+SUMMARY:
+  Principals with cluster-admin: 6 (recommended: &lt;= 3)
+  Roles with wildcard permissions: 4
+  Service accounts with secret access: 12
+  Pods with auto-mounted tokens: 45 / 67
+  Privileged containers: 8</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/cloud-security">Cloud security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>auditing-kubernetes-cluster-rbac</code></li>
+<li>MITRE ATT&amp;CK: T1098.006, T1552.007, T1611, T1613, T1078.004</li>
+<li>NIST CSF: PR.IR-01, ID.AM-08, GV.SC-06, DE.CM-01</li>
+<li>Tools: <a href="/wiki/security-tools#t-kubectl">kubectl</a>, <a href="/wiki/security-tools#t-rbac-tool">rbac-tool</a>, <a href="/wiki/security-tools#t-kubiscan">KubiScan</a>, <a href="/wiki/security-tools#t-kubeaudit">Kubeaudit</a>, <a href="/wiki/security-tools#t-rakkess">rakkess</a></li>
+<li><a href="/skills/auditing-kubernetes-cluster-rbac/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/securing-kubernetes-on-cloud">Securing Kubernetes on Cloud</a></li><li><a href="/wiki/guides/implementing-gcp-binary-authorization">Implementing GCP Binary Authorization</a></li><li><a href="/wiki/guides/auditing-kubernetes-rbac-privilege-escalation">Auditing Kubernetes RBAC Privilege Escalation</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/implementing-rbac-hardening-for-kubernetes">Implementing RBAC Hardening for Kubernetes</a></li><li><a href="/wiki/guides/building-role-mining-for-rbac-optimization">Building Role Mining for RBAC Optimization</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

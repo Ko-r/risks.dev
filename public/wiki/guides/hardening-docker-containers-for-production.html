@@ -1,0 +1,277 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hardening Docker Containers for Production | risks.dev</title>
+<meta name="description" content="Hardens Dockerfiles, images, and per-container runtime settings against the CIS Docker Benchmark v1.8.0: non-root users, dropped capabilities,...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/hardening-docker-containers-for-production">
+<meta property="og:title" content="Hardening Docker Containers for Production | risks.dev">
+<meta property="og:description" content="Hardens Dockerfiles, images, and per-container runtime settings against the CIS Docker Benchmark v1.8.0: non-root users, dropped capabilities,...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/hardening-docker-containers-for-production">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/container-security">Container security</a></nav>
+<h1>Hardening Docker Containers for Production</h1>
+<p class="lead">Hardens Dockerfiles, images, and per-container runtime settings against the CIS Docker Benchmark v1.8.0: non-root users, dropped capabilities, read-only root filesystem, seccomp and AppArmor profiles, and minimal multi-stage builds, validated with docker-bench-security, Hadolint, and Dockle. Use when preparing a container or Dockerfile for production, or auditing images and runtime flags against CIS Docker controls. Keywords: Dockerfile, USER, --cap-drop, read-only rootfs, seccomp, AppArmor, multi-stage, Hadolint, Dockle. Do not use for the Docker daemon's own configuration - use hardening-docker-daemon-configuration.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-core-concepts">Core Concepts</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-validation-commands">Validation Commands</a></li><li><a href="#s-key-security-controls">Key Security Controls</a></li><li><a href="#s-references">References</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 19, 2026: corrected the example Dockerfile and health check so the container can start; marked Docker Content Trust as being retired.</p>
+</blockquote>
+<h2 id="s-overview">Overview</h2>
+<p>Hardening Docker containers for production involves applying security best practices aligned with CIS Docker Benchmark v1.8.0 to minimize attack surface, prevent privilege escalation, and enforce least-privilege principles across Docker daemon, images, containers, and runtime configurations.</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When deploying or configuring hardening docker containers for production capabilities in your environment</li>
+<li>When establishing security controls aligned to compliance requirements</li>
+<li>When building or improving security architecture for this domain</li>
+<li>When conducting security assessments that require this implementation</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Docker Engine 24.0+ installed</li>
+<li>Docker Compose v2</li>
+<li>Linux host with kernel 5.10+</li>
+<li>Root or sudo access on Docker host</li>
+<li>docker-bench-security tool</li>
+<li>Hadolint for Dockerfile linting</li>
+<li>Dockle for image linting</li>
+</ul>
+<h2 id="s-core-concepts">Core Concepts</h2>
+<h3 id="s-cis-docker-benchmark-sections">CIS Docker Benchmark Sections</h3>
+<ol>
+<li><strong>Host Configuration</strong> - Audit Docker daemon files, restrict access to /var/run/docker.sock</li>
+<li><strong>Docker Daemon Configuration</strong> - Enable TLS, restrict inter-container communication, configure logging</li>
+<li><strong>Docker Daemon Configuration Files</strong> - Set ownership and permissions on daemon.json</li>
+<li><strong>Container Images and Build File</strong> - Use trusted base images, scan for vulnerabilities, multi-stage builds</li>
+<li><strong>Container Runtime</strong> - Drop capabilities, read-only rootfs, restrict syscalls</li>
+<li><strong>Docker Security Operations</strong> - Monitor, audit, and rotate credentials</li>
+</ol>
+<h3 id="s-key-hardening-principles">Key Hardening Principles</h3>
+<ul>
+<li><strong>Least Privilege</strong>: Run containers as non-root, drop all capabilities except required</li>
+<li><strong>Immutability</strong>: Use read-only root filesystem, tmpfs for writable directories</li>
+<li><strong>Minimalism</strong>: Use distroless or Alpine base images, multi-stage builds</li>
+<li><strong>Isolation</strong>: Apply seccomp profiles, AppArmor/SELinux, namespace restrictions</li>
+<li><strong>Auditability</strong>: Enable content trust, log all container activity</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-harden-the-dockerfile">Step 1: Harden the Dockerfile</h3>
+<pre tabindex="0"><code># Use specific digest for reproducibility
+# Python must match the final image: Debian 12 distroless has 3.11
+FROM python:3.11-slim-bookworm@sha256:abc123... AS builder
+
+WORKDIR /app
+COPY requirements.txt .
+# Install where the non-root user can read the packages
+RUN pip install --no-cache-dir --target /app/deps -r requirements.txt
+COPY app.py .
+
+# Production stage - minimal image
+FROM gcr.io/distroless/python3-debian12
+
+# Copy only necessary artifacts
+COPY --from=builder /app /app
+
+WORKDIR /app
+ENV PYTHONPATH=/app/deps
+
+# Run as a non-root user
+USER 65534:65534
+
+# Set read-only filesystem expectation
+LABEL org.opencontainers.image.source=&quot;https://github.com/org/app&quot;
+
+# Distroless images have no shell or curl, so check health with Python
+HEALTHCHECK --interval=30s --timeout=10s --retries=3 CMD [&quot;python3&quot;, &quot;-c&quot;, &quot;import urllib.request; urllib.request.urlopen('http://localhost:8080/health', timeout=5)&quot;]
+
+ENTRYPOINT [&quot;python3&quot;, &quot;app.py&quot;]</code></pre>
+<h3 id="s-step-2-harden-docker-daemon-configuration">Step 2: Harden Docker Daemon Configuration</h3>
+<pre tabindex="0"><code>{
+  &quot;icc&quot;: false,
+  &quot;log-driver&quot;: &quot;json-file&quot;,
+  &quot;log-opts&quot;: {
+    &quot;max-size&quot;: &quot;10m&quot;,
+    &quot;max-file&quot;: &quot;3&quot;
+  },
+  &quot;live-restore&quot;: true,
+  &quot;userland-proxy&quot;: false,
+  &quot;no-new-privileges&quot;: true,
+  &quot;default-ulimits&quot;: {
+    &quot;nofile&quot;: {
+      &quot;Name&quot;: &quot;nofile&quot;,
+      &quot;Hard&quot;: 64000,
+      &quot;Soft&quot;: 64000
+    },
+    &quot;nproc&quot;: {
+      &quot;Name&quot;: &quot;nproc&quot;,
+      &quot;Hard&quot;: 1024,
+      &quot;Soft&quot;: 1024
+    }
+  },
+  &quot;seccomp-profile&quot;: &quot;/etc/docker/seccomp-default.json&quot;,
+  &quot;tls&quot;: true,
+  &quot;tlscacert&quot;: &quot;/etc/docker/tls/ca.pem&quot;,
+  &quot;tlscert&quot;: &quot;/etc/docker/tls/server-cert.pem&quot;,
+  &quot;tlskey&quot;: &quot;/etc/docker/tls/server-key.pem&quot;,
+  &quot;tlsverify&quot;: true
+}</code></pre>
+<h3 id="s-step-3-harden-container-runtime">Step 3: Harden Container Runtime</h3>
+<pre tabindex="0"><code>docker run -d \
+  --name production-app \
+  --read-only \
+  --tmpfs /tmp:rw,noexec,nosuid,size=100m \
+  --tmpfs /var/run:rw,noexec,nosuid,size=10m \
+  --cap-drop ALL \
+  --cap-add NET_BIND_SERVICE \
+  --security-opt no-new-privileges:true \
+  --security-opt seccomp=/etc/docker/seccomp-default.json \
+  --security-opt apparmor=docker-default \
+  --pids-limit 100 \
+  --memory 512m \
+  --memory-swap 512m \
+  --cpus 1.0 \
+  --user 65534:65534 \
+  --network custom-bridge \
+  --restart on-failure:3 \
+  myapp:latest</code></pre>
+<h3 id="s-step-4-enable-docker-content-trust">Step 4: Enable Docker Content Trust</h3>
+<p>Docker is retiring Content Trust, and current Docker versions no longer include the <code>docker trust</code> command. For new work, sign images with <a href="https://docs.sigstore.dev/cosign/signing/overview/" rel="nofollow noopener">Cosign</a> instead.</p>
+<pre tabindex="0"><code>export DOCKER_CONTENT_TRUST=1
+export DOCKER_CONTENT_TRUST_SERVER=https://notary.example.com
+
+# Sign and push image
+docker trust sign myregistry.com/myapp:v1.0.0
+
+# Verify image signature before pull
+docker trust inspect --pretty myregistry.com/myapp:v1.0.0</code></pre>
+<h3 id="s-step-5-configure-host-level-auditing">Step 5: Configure Host-Level Auditing</h3>
+<pre tabindex="0"><code># Add audit rules for Docker files and directories
+cat &gt;&gt; /etc/audit/rules.d/docker.rules &lt;&lt; 'EOF'
+-w /usr/bin/docker -k docker
+-w /var/lib/docker -k docker
+-w /etc/docker -k docker
+-w /lib/systemd/system/docker.service -k docker
+-w /lib/systemd/system/docker.socket -k docker
+-w /etc/default/docker -k docker
+-w /etc/docker/daemon.json -k docker
+-w /usr/bin/containerd -k docker
+-w /usr/bin/runc -k docker
+EOF
+
+systemctl restart auditd</code></pre>
+<h2 id="s-validation-commands">Validation Commands</h2>
+<pre tabindex="0"><code># Run Docker Bench Security
+docker run --rm --net host --pid host \
+  --userns host --cap-add audit_control \
+  -e DOCKER_CONTENT_TRUST=$DOCKER_CONTENT_TRUST \
+  -v /etc:/etc:ro \
+  -v /usr/bin/containerd:/usr/bin/containerd:ro \
+  -v /usr/bin/runc:/usr/bin/runc:ro \
+  -v /usr/lib/systemd:/usr/lib/systemd:ro \
+  -v /var/lib:/var/lib:ro \
+  -v /var/run/docker.sock:/var/run/docker.sock:ro \
+  docker/docker-bench-security
+
+# Lint Dockerfile
+hadolint Dockerfile
+
+# Lint built image
+dockle myapp:latest
+
+# Verify no containers running as root
+docker ps -q | xargs docker inspect --format '{{.Id}}: User={{.Config.User}}'</code></pre>
+<h2 id="s-key-security-controls">Key Security Controls</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Control</th>
+<th>Implementation</th>
+<th>CIS Section</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Non-root user</td>
+<td>USER instruction in Dockerfile</td>
+<td>4.1</td>
+</tr>
+<tr>
+<td>Read-only rootfs</td>
+<td>--read-only flag</td>
+<td>5.12</td>
+</tr>
+<tr>
+<td>Drop capabilities</td>
+<td>--cap-drop ALL</td>
+<td>5.3</td>
+</tr>
+<tr>
+<td>Resource limits</td>
+<td>--memory, --cpus, --pids-limit</td>
+<td>5.10</td>
+</tr>
+<tr>
+<td>No new privileges</td>
+<td>--security-opt no-new-privileges</td>
+<td>5.25</td>
+</tr>
+<tr>
+<td>Content trust</td>
+<td>DOCKER_CONTENT_TRUST=1</td>
+<td>4.5</td>
+</tr>
+<tr>
+<td>TLS for daemon</td>
+<td>daemon.json TLS config</td>
+<td>2.6</td>
+</tr>
+<tr>
+<td>Audit logging</td>
+<td>auditd rules</td>
+<td>1.1</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-references">References</h2>
+<ul>
+<li><a href="https://www.cisecurity.org/benchmark/docker" rel="nofollow noopener">CIS Docker Benchmark</a></li>
+<li><a href="https://docs.docker.com/engine/security/" rel="nofollow noopener">Docker Security Best Practices</a></li>
+<li><a href="https://github.com/docker/docker-bench-security" rel="nofollow noopener">Docker Bench Security Tool</a></li>
+<li><a href="https://github.com/hadolint/hadolint" rel="nofollow noopener">Hadolint - Dockerfile Linter</a></li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/container-security">Container security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>hardening-docker-containers-for-production</code></li>
+<li>MITRE ATT&amp;CK: T1610, T1611, T1609, T1525, T1068</li>
+<li>NIST CSF: PR.PS-01, PR.IR-01, ID.AM-08, DE.CM-01</li>
+<li><a href="/skills/hardening-docker-containers-for-production/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/performing-docker-bench-security-assessment">Performing Docker Bench Security Assessment</a></li><li><a href="/wiki/guides/detecting-container-escape-attempts">Detecting Container Escape Attempts</a></li><li><a href="/wiki/guides/scanning-docker-images-with-trivy">Scanning Docker Images with Trivy</a></li><li><a href="/wiki/guides/securing-container-registry-with-harbor">Securing Container Registry with Harbor</a></li><li><a href="/wiki/guides/implementing-kubernetes-pod-security-standards">Implementing Kubernetes Pod Security Standards</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Detecting Ransomware Encryption Behavior | risks.dev</title>
+<meta name="description" content="Detects ransomware encryption activity in real time using entropy analysis, file system I/O monitoring (Sysmon, watchdog, psutil), and behavioral...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/detecting-ransomware-encryption-behavior">
+<meta property="og:title" content="Detecting Ransomware Encryption Behavior | risks.dev">
+<meta property="og:description" content="Detects ransomware encryption activity in real time using entropy analysis, file system I/O monitoring (Sysmon, watchdog, psutil), and behavioral...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/detecting-ransomware-encryption-behavior">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/guides?filter=ransomware-defense">Ransomware defense</a></nav>
+<h1>Detecting Ransomware Encryption Behavior</h1>
+<p class="lead">Detects ransomware encryption activity in real time using entropy analysis, file system I/O monitoring (Sysmon, watchdog, psutil), and behavioral scoring to identify mass file modification, abnormal entropy spikes in written data, and suspicious process behavior characteristic of encryption routines. Use when building real-time ransomware detection, tuning entropy thresholds, or investigating suspected active encryption on an endpoint.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-verification">Verification</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li></ul></details>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>Building or tuning a behavioral detection layer for ransomware that catches unknown/zero-day variants</li>
+<li>Monitoring file servers and endpoints for mass encryption activity that evades signature-based detection</li>
+<li>Implementing entropy-based detection to identify when files are being replaced with encrypted (high-entropy) content</li>
+<li>Analyzing suspicious process behavior patterns: rapid sequential file opens, writes, renames, and deletes</li>
+<li>Validating EDR detection rules against actual ransomware encryption patterns during red team exercises</li>
+</ul>
+<p><strong>Do not use</strong> entropy analysis alone as the only detection signal. Compressed files (ZIP, JPEG, MP4) naturally have high entropy and will cause false positives. Always combine entropy with behavioral signals like I/O rate and file rename patterns.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Python 3.8+ with <code>watchdog</code> and <code>psutil</code> libraries</li>
+<li>Administrative access for process monitoring and file system event capture</li>
+<li>Understanding of Shannon entropy and its application to file content analysis</li>
+<li>Windows: Sysmon installed for detailed process and file system event logging</li>
+<li>Linux: auditd configured for file access monitoring, or inotify-based watchers</li>
+<li>Baseline entropy values for common file types in the monitored environment</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-establish-entropy-baselines">Step 1: Establish Entropy Baselines</h3>
+<p>Calculate normal entropy ranges for files in the environment:</p>
+<pre tabindex="0"><code>Entropy Baselines by File Type:
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+File Type       Normal Entropy    Encrypted Entropy
+.docx           3.5 - 6.5        7.8 - 8.0
+.xlsx           4.0 - 6.8        7.8 - 8.0
+.pdf            5.0 - 7.2        7.8 - 8.0
+.txt            2.0 - 5.0        7.8 - 8.0
+.csv            2.0 - 5.5        7.8 - 8.0
+.sql            2.5 - 5.0        7.8 - 8.0
+.jpg/.png       7.0 - 7.9        7.9 - 8.0 (hard to distinguish)
+.zip/.7z        7.5 - 8.0        7.9 - 8.0 (hard to distinguish)
+
+Key insight: Text-based files show the largest entropy jump when encrypted,
+making them the best candidates for entropy-based detection.</code></pre>
+<h3 id="s-step-2-implement-real-time-entropy-monitoring">Step 2: Implement Real-Time Entropy Monitoring</h3>
+<p>Monitor file writes and calculate entropy of new content:</p>
+<pre tabindex="0"><code>import math
+from collections import Counter
+
+def shannon_entropy(data):
+    &quot;&quot;&quot;Calculate Shannon entropy of byte data (0.0 to 8.0 scale).&quot;&quot;&quot;
+    if not data:
+        return 0.0
+    freq = Counter(data)
+    length = len(data)
+    return -sum((c / length) * math.log2(c / length) for c in freq.values())
+
+def is_encryption_entropy(data, threshold=7.5):
+    &quot;&quot;&quot;Check if data entropy indicates encryption.&quot;&quot;&quot;
+    entropy = shannon_entropy(data)
+    return entropy &gt;= threshold, entropy</code></pre>
+<h3 id="s-step-3-monitor-file-system-i-o-patterns">Step 3: Monitor File System I/O Patterns</h3>
+<p>Track process-level file operations for ransomware patterns:</p>
+<pre tabindex="0"><code>Ransomware I/O Behavior Signatures:
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+1. Rapid sequential file modification:
+   - &gt;20 files modified per minute by single process
+   - Read original → Write encrypted → Rename with new extension
+   - Pattern: CreateFile → ReadFile → WriteFile → CloseHandle → MoveFile
+
+2. File extension changes:
+   - Original: report.docx → Encrypted: report.docx.locked
+   - Many extensions changed within short time window
+
+3. Ransom note creation:
+   - Same text file (README.txt, DECRYPT.html) created in multiple directories
+   - Created immediately after file encryption in each directory
+
+4. Shadow copy deletion:
+   - vssadmin.exe delete shadows /all /quiet
+   - wmic.exe shadowcopy delete
+   - PowerShell: Get-WmiObject Win32_Shadowcopy | Remove-WmiObject
+
+5. Entropy spike pattern:
+   - File read: entropy 3.5 (normal document)
+   - File write: entropy 7.9 (encrypted content)
+   - Delta &gt; 3.0 is strong ransomware indicator</code></pre>
+<h3 id="s-step-4-implement-behavioral-scoring">Step 4: Implement Behavioral Scoring</h3>
+<p>Combine multiple signals into a composite ransomware score:</p>
+<pre tabindex="0"><code>def calculate_ransomware_score(process_metrics):
+    &quot;&quot;&quot;Score process behavior for ransomware likelihood (0-100).&quot;&quot;&quot;
+    score = 0
+
+    # High file modification rate
+    files_per_min = process_metrics.get(&quot;files_modified_per_minute&quot;, 0)
+    if files_per_min &gt; 50:
+        score += 30
+    elif files_per_min &gt; 20:
+        score += 15
+
+    # Entropy increase in written files
+    avg_entropy_delta = process_metrics.get(&quot;avg_entropy_delta&quot;, 0)
+    if avg_entropy_delta &gt; 3.0:
+        score += 30
+    elif avg_entropy_delta &gt; 2.0:
+        score += 15
+
+    # File extension changes
+    extension_changes = process_metrics.get(&quot;extension_changes&quot;, 0)
+    if extension_changes &gt; 10:
+        score += 20
+    elif extension_changes &gt; 3:
+        score += 10
+
+    # Ransom note creation
+    if process_metrics.get(&quot;ransom_note_created&quot;, False):
+        score += 20
+
+    return min(score, 100)</code></pre>
+<h3 id="s-step-5-configure-automated-response-thresholds">Step 5: Configure Automated Response Thresholds</h3>
+<p>Set detection thresholds and automated containment actions:</p>
+<pre tabindex="0"><code>Detection Thresholds:
+━━━━━━━━━━━━━━━━━━━━
+Score 0-25:   INFORMATIONAL - Log only, no action
+Score 25-50:  LOW - Alert SOC for investigation
+Score 50-75:  HIGH - Alert SOC, suspend process, snapshot VM
+Score 75-100: CRITICAL - Kill process, isolate endpoint, alert IR team
+
+Automated Response Actions:
+  - Suspend/kill the encrypting process
+  - Disable network adapter to prevent lateral movement
+  - Create volume shadow copy snapshot before further damage
+  - Capture process memory dump for forensic analysis
+  - Send SIEM alert with process details, affected files, and timeline</code></pre>
+<h2 id="s-verification">Verification</h2>
+<ul>
+<li>Test detection against known ransomware samples in an isolated sandbox environment</li>
+<li>Verify that entropy monitoring correctly identifies encrypted vs. compressed files</li>
+<li>Confirm that behavioral scoring produces low false-positive rates on normal workloads</li>
+<li>Validate automated response actions execute within acceptable time (under 5 seconds)</li>
+<li>Test with multiple ransomware families (LockBit, BlackCat, Conti) to verify coverage</li>
+<li>Benchmark monitoring overhead to ensure it does not degrade endpoint performance</li>
+</ul>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>Shannon Entropy</strong></td>
+<td>Mathematical measure of randomness in data (0-8 for bytes); encrypted data approaches 8.0, while text files are typically 2-5</td>
+</tr>
+<tr>
+<td><strong>Differential Entropy</strong></td>
+<td>The change in entropy between a file&#39;s original and modified content; a spike indicates encryption</td>
+</tr>
+<tr>
+<td><strong>I/O Rate Anomaly</strong></td>
+<td>Abnormally high rate of file read/write operations by a single process, characteristic of bulk encryption</td>
+</tr>
+<tr>
+<td><strong>Behavioral Scoring</strong></td>
+<td>Combining multiple weak signals (entropy, I/O rate, file renames) into a composite confidence score</td>
+</tr>
+<tr>
+<td><strong>Entropy Evasion</strong></td>
+<td>Techniques used by advanced ransomware to defeat entropy detection, such as Base64 encoding output or partial encryption</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>Sysmon</strong>: Windows system monitor providing detailed file system and process events for behavioral analysis</li>
+<li><strong>watchdog (Python)</strong>: Cross-platform file system monitoring library for real-time file change detection</li>
+<li><strong>psutil (Python)</strong>: Process and system monitoring library for tracking per-process I/O statistics</li>
+<li><strong>Elastic Endpoint</strong>: Commercial endpoint protection with built-in ransomware behavioral detection using canary files</li>
+<li><strong>Wazuh</strong>: Open-source security platform with file integrity monitoring and active response capabilities</li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/guides?filter=ransomware-defense">Ransomware defense</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>detecting-ransomware-encryption-behavior</code></li>
+<li>MITRE ATT&amp;CK: T1078, T1190, T1059, T1486, T1490</li>
+<li>NIST CSF: PR.DS-11, RS.MA-01, RC.RP-01, PR.IR-01</li>
+<li>Tools: <a href="/wiki/security-tools#t-sysmon">Sysmon</a>, <a href="/wiki/security-tools#t-watchdog-python">watchdog (Python)</a>, <a href="/wiki/security-tools#t-psutil-python">psutil (Python)</a>, <a href="/wiki/security-tools#t-elastic-endpoint">Elastic Endpoint</a>, <a href="/wiki/security-tools#t-wazuh">Wazuh</a></li>
+<li><a href="/skills/detecting-ransomware-encryption-behavior/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/performing-firmware-extraction-with-binwalk">Performing Firmware Extraction with Binwalk</a></li><li><a href="/wiki/guides/analyzing-malware-behavior-with-cuckoo-sandbox">Analyzing Malware Behavior with Cuckoo Sandbox</a></li><li><a href="/wiki/guides/analyzing-malware-sandbox-evasion-techniques">Analyzing Malware Sandbox Evasion Techniques</a></li><li><a href="/wiki/guides/performing-automated-malware-analysis-with-cape">Performing Automated Malware Analysis with CAPE</a></li><li><a href="/wiki/guides/deploying-decoy-files-for-ransomware-detection">Deploying Decoy Files for Ransomware Detection</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

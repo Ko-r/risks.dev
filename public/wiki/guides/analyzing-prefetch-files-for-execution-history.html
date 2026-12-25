@@ -1,0 +1,385 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Analyzing Prefetch Files for Execution History | risks.dev</title>
+<meta name="description" content="Parse Windows Prefetch files (versions 17, 23, 26, 30) with tools like PECmd, WinPrefetchView, or python-prefetch to determine program execution...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/analyzing-prefetch-files-for-execution-history">
+<meta property="og:title" content="Analyzing Prefetch Files for Execution History | risks.dev">
+<meta property="og:description" content="Parse Windows Prefetch files (versions 17, 23, 26, 30) with tools like PECmd, WinPrefetchView, or python-prefetch to determine program execution...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/analyzing-prefetch-files-for-execution-history">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/digital-forensics">Digital forensics</a></nav>
+<h1>Analyzing Prefetch Files for Execution History</h1>
+<p class="lead">Parse Windows Prefetch files (versions 17, 23, 26, 30) with tools like PECmd, WinPrefetchView, or python-prefetch to determine program execution history, including run counts, execution timestamps, and referenced files/DLLs. Use when building a timeline of program execution on a Windows system, confirming whether a suspicious binary ran, or correlating execution evidence with other forensic artifacts during an investigation.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 19, 2026: corrected Windows folder paths whose last backslash broke the command.</p>
+</blockquote>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When determining which programs were executed on a Windows system and when</li>
+<li>During malware investigations to confirm execution of suspicious binaries</li>
+<li>For establishing a timeline of application usage during an incident</li>
+<li>When correlating program execution with other forensic artifacts</li>
+<li>To identify anti-forensic tools or unauthorized software that was run</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Access to Windows Prefetch directory (C:\Windows\Prefetch) from forensic image</li>
+<li>PECmd (Eric Zimmerman), WinPrefetchView, or python-prefetch parser</li>
+<li>Understanding of Prefetch file format (versions 17, 23, 26, 30)</li>
+<li>Windows system with Prefetch enabled (default on client OS, disabled on servers)</li>
+<li>Knowledge of Prefetch naming conventions (APPNAME-HASH.pf)</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-extract-prefetch-files-from-forensic-image">Step 1: Extract Prefetch Files from Forensic Image</h3>
+<pre tabindex="0"><code># Mount the forensic image
+mount -o ro,loop,offset=$((2048*512)) /cases/case-2024-001/images/evidence.dd /mnt/evidence
+
+# Copy all prefetch files
+mkdir -p /cases/case-2024-001/prefetch/
+cp /mnt/evidence/Windows/Prefetch/*.pf /cases/case-2024-001/prefetch/
+
+# Count and list prefetch files
+ls -la /cases/case-2024-001/prefetch/ | wc -l
+ls -la /cases/case-2024-001/prefetch/ | head -30
+
+# Hash all prefetch files for integrity
+sha256sum /cases/case-2024-001/prefetch/*.pf &gt; /cases/case-2024-001/prefetch/pf_hashes.txt
+
+# Note: Prefetch filename format is EXECUTABLE_NAME-XXXXXXXX.pf
+# The hash (XXXXXXXX) is based on the executable path
+# Same executable from different paths creates different prefetch files</code></pre>
+<h3 id="s-step-2-parse-prefetch-files-with-pecmd">Step 2: Parse Prefetch Files with PECmd</h3>
+<pre tabindex="0"><code># Using Eric Zimmerman's PECmd (Windows or via Mono/Wine on Linux)
+# Download from https://ericzimmerman.github.io/
+
+# Parse a single prefetch file
+PECmd.exe -f &quot;C:\cases\prefetch\POWERSHELL.EXE-A]B2C3D4.pf&quot;
+
+# Parse all prefetch files and output to CSV
+PECmd.exe -d &quot;C:\cases\prefetch&quot; --csv &quot;C:\cases\analysis&quot; --csvf prefetch_results.csv
+
+# Parse with JSON output
+PECmd.exe -d &quot;C:\cases\prefetch&quot; --json &quot;C:\cases\analysis&quot; --jsonf prefetch_results.json
+
+# Output includes for each file:
+# - Executable name and path
+# - Run count
+# - Last run time (up to 8 timestamps in Windows 10)
+# - Files and directories referenced during execution
+# - Volume information (serial number, creation date)
+# - Prefetch file creation time</code></pre>
+<h3 id="s-step-3-parse-with-python-for-linux-based-analysis">Step 3: Parse with Python for Linux-Based Analysis</h3>
+<pre tabindex="0"><code>pip install prefetch
+
+python3 &lt;&lt; 'PYEOF'
+import os
+import json
+from datetime import datetime
+
+# Parse prefetch files using python
+import struct
+
+def parse_prefetch(filepath):
+    &quot;&quot;&quot;Parse a Windows Prefetch file.&quot;&quot;&quot;
+    with open(filepath, 'rb') as f:
+        data = f.read()
+
+    # Check for MAM compressed format (Windows 10)
+    if data[:4] == b'MAM\x04':
+        import lznt1  # or use DecompressBuffer
+        # Windows 10 prefetch files are compressed
+        print(f&quot;  [Compressed Win10 format - use PECmd for full parsing]&quot;)
+        return None
+
+    # Version 17 (XP), 23 (Vista/7), 26 (8.1), 30 (10)
+    version = struct.unpack('&lt;I', data[0:4])[0]
+    signature = data[4:8]
+
+    if signature != b'SCCA':
+        print(f&quot;  Invalid prefetch signature&quot;)
+        return None
+
+    file_size = struct.unpack('&lt;I', data[8:12])[0]
+    exec_name = data[16:76].decode('utf-16-le').strip('\x00')
+    run_count = struct.unpack('&lt;I', data[208:212])[0] if version &gt;= 23 else struct.unpack('&lt;I', data[144:148])[0]
+
+    result = {
+        'version': version,
+        'executable': exec_name,
+        'file_size': file_size,
+        'run_count': run_count,
+    }
+
+    # Extract last execution timestamps
+    if version == 23:  # Vista/7 - 1 timestamp
+        ts = struct.unpack('&lt;Q', data[128:136])[0]
+        result['last_run'] = filetime_to_datetime(ts)
+    elif version &gt;= 26:  # Win8+ - up to 8 timestamps
+        timestamps = []
+        for i in range(8):
+            ts = struct.unpack('&lt;Q', data[128+i*8:136+i*8])[0]
+            if ts &gt; 0:
+                timestamps.append(filetime_to_datetime(ts))
+        result['last_run_times'] = timestamps
+
+    return result
+
+def filetime_to_datetime(ft):
+    &quot;&quot;&quot;Convert Windows FILETIME to datetime string.&quot;&quot;&quot;
+    if ft == 0:
+        return None
+    timestamp = (ft - 116444736000000000) / 10000000
+    try:
+        return datetime.utcfromtimestamp(timestamp).strftime('%Y-%m-%d %H:%M:%S UTC')
+    except (OSError, ValueError):
+        return None
+
+# Process all prefetch files
+prefetch_dir = '/cases/case-2024-001/prefetch/'
+results = []
+
+for filename in sorted(os.listdir(prefetch_dir)):
+    if filename.lower().endswith('.pf'):
+        filepath = os.path.join(prefetch_dir, filename)
+        print(f&quot;\n=== {filename} ===&quot;)
+        result = parse_prefetch(filepath)
+        if result:
+            print(f&quot;  Executable: {result['executable']}&quot;)
+            print(f&quot;  Run Count:  {result['run_count']}&quot;)
+            if 'last_run' in result:
+                print(f&quot;  Last Run:   {result['last_run']}&quot;)
+            elif 'last_run_times' in result:
+                for i, ts in enumerate(result['last_run_times']):
+                    print(f&quot;  Run Time {i+1}: {ts}&quot;)
+            results.append(result)
+
+# Save results
+with open('/cases/case-2024-001/analysis/prefetch_analysis.json', 'w') as f:
+    json.dump(results, f, indent=2)
+PYEOF</code></pre>
+<h3 id="s-step-4-identify-suspicious-execution-evidence">Step 4: Identify Suspicious Execution Evidence</h3>
+<pre tabindex="0"><code># Search for known malicious tool names in prefetch
+ls /cases/case-2024-001/prefetch/ | grep -iE \
+   '(MIMIKATZ|PSEXEC|WMIC|COBALT|BEACON|PWDUMP|PROCDUMP|LAZAGNE|RUBEUS|BLOODHOUND|SHARPHOUND|CERTUTIL|BITSADMIN)'
+
+# Search for script interpreters (potential malicious execution)
+ls /cases/case-2024-001/prefetch/ | grep -iE \
+   '(POWERSHELL|CMD\.EXE|WSCRIPT|CSCRIPT|MSHTA|REGSVR32|RUNDLL32|MSIEXEC)'
+
+# Search for remote access tools
+ls /cases/case-2024-001/prefetch/ | grep -iE \
+   '(TEAMVIEWER|ANYDESK|LOGMEIN|VNC|SPLASHTOP|SCREENCONNECT|AMMYY)'
+
+# Search for data exfiltration tools
+ls /cases/case-2024-001/prefetch/ | grep -iE \
+   '(RAR|7Z|ZIP|RCLONE|MEGA|DROPBOX|ONEDRIVE|GDRIVE|FTP|CURL|WGET)'
+
+# Find recently created prefetch files (newest executables run)
+ls -lt /cases/case-2024-001/prefetch/ | head -20
+
+# Cross-reference with Shimcache and Amcache for confirmation
+# Prefetch existence = program was executed at least once</code></pre>
+<h3 id="s-step-5-build-execution-timeline">Step 5: Build Execution Timeline</h3>
+<pre tabindex="0"><code># Create timeline from prefetch data
+python3 &lt;&lt; 'PYEOF'
+import json
+import csv
+
+with open('/cases/case-2024-001/analysis/prefetch_analysis.json') as f:
+    data = json.load(f)
+
+timeline = []
+for entry in data:
+    if 'last_run_times' in entry:
+        for ts in entry['last_run_times']:
+            if ts:
+                timeline.append({
+                    'timestamp': ts,
+                    'executable': entry['executable'],
+                    'run_count': entry['run_count'],
+                    'source': 'Prefetch'
+                })
+    elif 'last_run' in entry and entry['last_run']:
+        timeline.append({
+            'timestamp': entry['last_run'],
+            'executable': entry['executable'],
+            'run_count': entry['run_count'],
+            'source': 'Prefetch'
+        })
+
+# Sort chronologically
+timeline.sort(key=lambda x: x['timestamp'])
+
+# Write timeline CSV
+with open('/cases/case-2024-001/analysis/execution_timeline.csv', 'w', newline='') as f:
+    writer = csv.DictWriter(f, fieldnames=['timestamp', 'executable', 'run_count', 'source'])
+    writer.writeheader()
+    writer.writerows(timeline)
+
+# Print suspicious time window
+for entry in timeline:
+    if '2024-01-15' in entry['timestamp'] or '2024-01-16' in entry['timestamp']:
+        print(f&quot;  {entry['timestamp']} | {entry['executable']} (x{entry['run_count']})&quot;)
+PYEOF</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Concept</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Prefetch</td>
+<td>Windows performance optimization that pre-loads application data and tracks execution</td>
+</tr>
+<tr>
+<td>SCCA signature</td>
+<td>Magic bytes identifying a valid Prefetch file</td>
+</tr>
+<tr>
+<td>Path hash</td>
+<td>CRC-based hash of the executable path forming part of the .pf filename</td>
+</tr>
+<tr>
+<td>Run count</td>
+<td>Number of times the executable has been launched (may wrap around)</td>
+</tr>
+<tr>
+<td>Last run timestamps</td>
+<td>Windows 8+ stores up to 8 most recent execution timestamps</td>
+</tr>
+<tr>
+<td>Referenced files</td>
+<td>List of files and directories accessed during the first 10 seconds of execution</td>
+</tr>
+<tr>
+<td>Volume information</td>
+<td>Drive serial number and creation date identifying the source volume</td>
+</tr>
+<tr>
+<td>MAM compression</td>
+<td>Windows 10 Prefetch files use MAM4 compression requiring decompression before parsing</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Tool</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>PECmd</td>
+<td>Eric Zimmerman&#39;s Prefetch parser with CSV/JSON output</td>
+</tr>
+<tr>
+<td>WinPrefetchView</td>
+<td>NirSoft GUI tool for viewing Prefetch files</td>
+</tr>
+<tr>
+<td>python-prefetch</td>
+<td>Python library for parsing Prefetch files</td>
+</tr>
+<tr>
+<td>Prefetch Hash Calculator</td>
+<td>Tool to calculate expected hash from executable paths</td>
+</tr>
+<tr>
+<td>KAPE</td>
+<td>Automated artifact collection including Prefetch</td>
+</tr>
+<tr>
+<td>Autopsy</td>
+<td>Forensic platform with Prefetch analysis module</td>
+</tr>
+<tr>
+<td>Plaso/log2timeline</td>
+<td>Super-timeline tool that includes Prefetch parser</td>
+</tr>
+<tr>
+<td>Velociraptor</td>
+<td>Endpoint agent with Prefetch collection and analysis artifacts</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<p><strong>Scenario 1: Confirming Malware Execution</strong>
+Search Prefetch directory for the malware executable name, confirm execution via Prefetch existence, extract run count and last run time, identify referenced DLLs to understand malware behavior, correlate with registry autorun entries.</p>
+<p><strong>Scenario 2: Attacker Tool Usage Timeline</strong>
+Identify Prefetch files for PsExec, Mimikatz, BloodHound, and other attacker tools, build chronological timeline of tool execution, determine the sequence of the attack (reconnaissance, credential theft, lateral movement), match timestamps with network connection logs.</p>
+<p><strong>Scenario 3: Data Staging and Exfiltration</strong>
+Look for Prefetch entries of compression tools (7z, WinRAR, zip), identify execution of file transfer utilities (rclone, FTP clients), check for cloud storage client execution, timeline when data staging and transfer occurred.</p>
+<p><strong>Scenario 4: Anti-Forensics Detection</strong>
+Check for execution of known anti-forensic tools (CCleaner, Eraser, SDelete), identify if Prefetch directory was recently cleared (fewer files than expected for active system), note timestamps of anti-forensic tool execution relative to other evidence.</p>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>Prefetch Analysis Summary:
+  System: Windows 10 Pro (Build 19041)
+  Prefetch Files: 234
+  Analysis Period: All available execution history
+
+  Execution Statistics:
+    Total unique executables: 234
+    First execution: 2023-06-15 (system install)
+    Latest execution: 2024-01-18 23:45 UTC
+
+  Suspicious Executions:
+    MIMIKATZ.EXE-5F2A3B1C.pf
+      Run Count: 3 | Last: 2024-01-16 02:30:15 UTC
+    PSEXEC.EXE-AD70946C.pf
+      Run Count: 7 | Last: 2024-01-16 02:45:30 UTC
+    RCLONE.EXE-1F3E5A2B.pf
+      Run Count: 2 | Last: 2024-01-17 03:15:00 UTC
+    POWERSHELL.EXE-022A1004.pf
+      Run Count: 145 | Last: 2024-01-18 14:00:00 UTC
+
+  Attack Timeline (from Prefetch):
+    2024-01-15 14:32 - POWERSHELL.EXE (initial access)
+    2024-01-16 02:30 - MIMIKATZ.EXE (credential theft)
+    2024-01-16 02:45 - PSEXEC.EXE (lateral movement)
+    2024-01-17 03:15 - RCLONE.EXE (data exfiltration)
+
+  Report: /cases/case-2024-001/analysis/execution_timeline.csv</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/digital-forensics">Digital forensics</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>analyzing-prefetch-files-for-execution-history</code></li>
+<li>MITRE ATT&amp;CK: T1059.001, T1003.001, T1021.002, T1567.002</li>
+<li>NIST CSF: RS.AN-03, DE.AE-02, RS.MA-01</li>
+<li>Tools: <a href="/wiki/security-tools#t-pecmd">PECmd</a>, <a href="/wiki/security-tools#t-winprefetchview">WinPrefetchView</a>, <a href="/wiki/security-tools#t-python-prefetch">python-prefetch</a>, <a href="/wiki/security-tools#t-prefetch-hash-calculator">Prefetch Hash Calculator</a>, <a href="/wiki/security-tools#t-kape">KAPE</a>, <a href="/wiki/security-tools#t-autopsy">Autopsy</a>, <a href="/wiki/security-tools#t-plaso-log2timeline-2">Plaso/log2timeline</a>, <a href="/wiki/security-tools#t-velociraptor">Velociraptor</a></li>
+<li><a href="/skills/analyzing-prefetch-files-for-execution-history/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/analyzing-windows-prefetch-with-python">Analyzing Windows Prefetch with Python</a></li><li><a href="/wiki/guides/analyzing-windows-lnk-files-for-artifacts">Analyzing Windows LNK Files for Artifacts</a></li><li><a href="/wiki/guides/performing-log-analysis-for-forensic-investigation">Performing Log Analysis for Forensic Investigation</a></li><li><a href="/wiki/guides/parsing-artifacts-with-eric-zimmerman-tools">Parsing Artifacts with Eric Zimmerman Tools</a></li><li><a href="/wiki/guides/analyzing-windows-registry-for-artifacts">Analyzing Windows Registry for Artifacts</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

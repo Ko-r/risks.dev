@@ -1,0 +1,408 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Performing Threat Hunting with YARA Rules | risks.dev</title>
+<meta name="description" content="Use YARA pattern-matching rules to hunt for malware, suspicious files, and indicators of compromise across filesystems and memory dumps. Covers rule...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/performing-threat-hunting-with-yara-rules">
+<meta property="og:title" content="Performing Threat Hunting with YARA Rules | risks.dev">
+<meta property="og:description" content="Use YARA pattern-matching rules to hunt for malware, suspicious files, and indicators of compromise across filesystems and memory dumps. Covers rule...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/performing-threat-hunting-with-yara-rules">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/threat-hunting">Threat hunting</a></nav>
+<h1>Performing Threat Hunting with YARA Rules</h1>
+<p class="lead">Use YARA pattern-matching rules to hunt for malware, suspicious files, and indicators of compromise across filesystems and memory dumps. Covers rule authoring, yara-python scanning, and integration with threat intel feeds.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-verification">Verification</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 20, 2026: corrected two YARA rules that didn&#39;t compile.</p>
+</blockquote>
+<p>Scan files, directories, and memory dumps using YARA rules to identify
+malware families, suspicious patterns, and IOC matches.</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>Proactively hunting for unknown malware variants across network shares, endpoints, and email attachments</li>
+<li>Scanning quarantine directories or sandbox outputs for malware family classification</li>
+<li>Searching process memory dumps for injected code or in-memory-only payloads</li>
+<li>Validating threat intelligence IOCs against a large corpus of collected samples</li>
+<li>Triaging incident response artifacts to identify known malware families quickly</li>
+<li>Building automated detection pipelines that scan new files on ingestion</li>
+</ul>
+<p><strong>Do not use</strong> for real-time endpoint protection (use EDR agents instead); YARA scanning is best suited for batch hunting, triage, and post-collection analysis where scan latency is acceptable.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>YARA 4.x installed (<code>apt install yara</code> on Debian/Ubuntu, <code>brew install yara</code> on macOS)</li>
+<li>Python 3.8+ with <code>yara-python</code> (<code>pip install yara-python</code>)</li>
+<li><code>yarGen</code> for automated rule generation (<code>git clone https://github.com/Neo23x0/yarGen</code>)</li>
+<li>Sample malware corpus or suspicious files for scanning (from malware zoos, VT, or incident artifacts)</li>
+<li>Optional: <code>pefile</code> for PE header analysis, <code>malduck</code> for memory carving</li>
+<li>Threat intel YARA rule sets (e.g., YARA-Rules community repository, Florian Roth signature-base)</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-install-yara-and-python-bindings">Step 1: Install YARA and Python Bindings</h3>
+<pre tabindex="0"><code># Linux
+sudo apt update &amp;&amp; sudo apt install -y yara
+
+# Python bindings
+pip install yara-python
+
+# Verify installation
+yara --version
+python3 -c &quot;import yara; print(yara.YARA_VERSION)&quot;</code></pre>
+<h3 id="s-step-2-write-a-basic-yara-rule">Step 2: Write a Basic YARA Rule</h3>
+<p>Create rules that match on strings, hex patterns, and file metadata:</p>
+<pre tabindex="0"><code>// File: rules/emotet_loader.yar
+rule Emotet_Loader_2026 {
+    meta:
+        author = &quot;Threat Intel Team&quot;
+        description = &quot;Detects Emotet first-stage loader DLL&quot;
+        date = &quot;2026-01-20&quot;
+        reference = &quot;https://attack.mitre.org/software/S0367/&quot;
+        mitre_attack = &quot;T1059.001, T1055.001&quot;
+        severity = &quot;critical&quot;
+
+    strings:
+        // Emotet export function name patterns
+        $export1 = &quot;DllRegisterServer&quot; ascii
+        $export2 = &quot;RunDLL&quot; ascii nocase
+
+        // Obfuscated string decryption routine
+        $decrypt_loop = { 8B 45 ?? 33 45 ?? 89 45 ?? 8B 4D ?? 03 4D ?? }
+
+        // PowerShell download cradle in embedded script
+        $ps_cradle = /powershell[^\n]{0,50}-e(nc|ncodedcommand)/i
+
+        // Known C2 URI patterns
+        $uri1 = &quot;/wp-content/uploads/&quot; ascii
+        $uri2 = &quot;/wp-admin/css/&quot; ascii
+        $uri3 = &quot;/wp-includes/&quot; ascii
+
+        // PE characteristics
+
+    condition:
+        uint16(0) == 0x5A4D and
+        filesize &lt; 2MB and
+        (
+            (any of ($export*) and $decrypt_loop) or
+            ($ps_cradle and any of ($uri*)) or
+            (2 of ($uri*) and $decrypt_loop)
+        )
+}</code></pre>
+<h3 id="s-step-3-write-advanced-rules-with-modules">Step 3: Write Advanced Rules with Modules</h3>
+<p>Use YARA modules for PE header inspection and math-based entropy checks:</p>
+<pre tabindex="0"><code>import &quot;pe&quot;
+import &quot;math&quot;
+
+rule Suspicious_Packed_Executable {
+    meta:
+        author = &quot;Threat Hunting Team&quot;
+        description = &quot;Detects PE files with high entropy sections indicating packing or encryption&quot;
+        severity = &quot;medium&quot;
+
+    condition:
+        pe.is_pe and
+        pe.number_of_sections &gt; 0 and
+        for any section in pe.sections : (
+            math.entropy(section.raw_data_offset, section.raw_data_size) &gt; 7.2 and
+            section.raw_data_size &gt; 1024
+        ) and
+        pe.imports(&quot;kernel32.dll&quot;, &quot;VirtualAlloc&quot;) and
+        pe.imports(&quot;kernel32.dll&quot;, &quot;VirtualProtect&quot;)
+}
+
+rule Suspicious_UPX_Modified {
+    meta:
+        description = &quot;Detects UPX-packed binaries with tampered section names&quot;
+        severity = &quot;medium&quot;
+
+    strings:
+        $upx_magic = { 55 50 58 21 }  // UPX!
+
+    condition:
+        pe.is_pe and
+        $upx_magic and
+        not (
+            pe.sections[0].name == &quot;UPX0&quot; and
+            pe.sections[1].name == &quot;UPX1&quot;
+        )
+}</code></pre>
+<h3 id="s-step-4-scan-files-and-directories-with-yara-python">Step 4: Scan Files and Directories with yara-python</h3>
+<pre tabindex="0"><code>import yara
+import os
+import json
+from datetime import datetime
+from pathlib import Path
+
+def compile_rules(rule_paths):
+    &quot;&quot;&quot;Compile YARA rules from one or more .yar files.&quot;&quot;&quot;
+    rule_files = {}
+    for i, path in enumerate(rule_paths):
+        namespace = Path(path).stem
+        rule_files[namespace] = path
+    return yara.compile(filepaths=rule_files)
+
+def scan_directory(rules, target_dir, recursive=True):
+    &quot;&quot;&quot;Scan a directory for matches and return structured results.&quot;&quot;&quot;
+    results = []
+    scan_count = 0
+    error_count = 0
+
+    for root, dirs, files in os.walk(target_dir):
+        for filename in files:
+            filepath = os.path.join(root, filename)
+            scan_count += 1
+            try:
+                matches = rules.match(filepath, timeout=60)
+                if matches:
+                    for match in matches:
+                        result = {
+                            &quot;file&quot;: filepath,
+                            &quot;rule&quot;: match.rule,
+                            &quot;namespace&quot;: match.namespace,
+                            &quot;tags&quot;: match.tags,
+                            &quot;meta&quot;: match.meta,
+                            &quot;strings&quot;: [],
+                            &quot;scan_time&quot;: datetime.utcnow().isoformat()
+                        }
+                        for offset, identifier, data in match.strings:
+                            result[&quot;strings&quot;].append({
+                                &quot;offset&quot;: hex(offset),
+                                &quot;identifier&quot;: identifier,
+                                &quot;data&quot;: data.hex() if isinstance(data, bytes) else data
+                            })
+                        results.append(result)
+                        print(f&quot;  MATCH: {match.rule} -&gt; {filepath}&quot;)
+            except yara.TimeoutError:
+                error_count += 1
+                print(f&quot;  TIMEOUT scanning {filepath}&quot;)
+            except yara.Error as e:
+                error_count += 1
+
+        if not recursive:
+            break
+
+    print(f&quot;\nScan complete: {scan_count} files scanned, &quot;
+          f&quot;{len(results)} matches, {error_count} errors&quot;)
+    return results
+
+# Compile and scan
+rules = compile_rules([
+    &quot;rules/emotet_loader.yar&quot;,
+    &quot;rules/suspicious_packed.yar&quot;
+])
+
+matches = scan_directory(rules, &quot;/mnt/evidence/collected_samples/&quot;)
+
+# Export results
+with open(&quot;yara_scan_results.json&quot;, &quot;w&quot;) as f:
+    json.dump(matches, f, indent=2)</code></pre>
+<h3 id="s-step-5-scan-process-memory-dumps">Step 5: Scan Process Memory Dumps</h3>
+<p>Hunt for in-memory indicators that only exist in running processes:</p>
+<pre tabindex="0"><code>import yara
+
+def scan_memory_dump(rules, dump_path):
+    &quot;&quot;&quot;Scan a process memory dump for YARA matches.&quot;&quot;&quot;
+    matches = rules.match(dump_path, timeout=120)
+
+    for match in matches:
+        print(f&quot;Rule: {match.rule}&quot;)
+        print(f&quot;  Severity: {match.meta.get('severity', 'unknown')}&quot;)
+        for offset, identifier, data in match.strings:
+            # Show context around the match
+            print(f&quot;  String {identifier} at offset {hex(offset)}&quot;)
+            if len(data) &lt;= 64:
+                print(f&quot;    Data: {data.hex()}&quot;)
+
+    return matches
+
+# Rules targeting in-memory artifacts
+memory_rules = yara.compile(source=&quot;&quot;&quot;
+rule Cobalt_Strike_Beacon_Memory {
+    meta:
+        description = &quot;Detects Cobalt Strike beacon in process memory&quot;
+        severity = &quot;critical&quot;
+    strings:
+        $config_start = { 2E 2F 2E 2F 2E 2C }
+        $sleep_mask = { 48 8B 44 24 ?? 48 89 44 24 ?? 48 8B 44 24 }
+        $named_pipe = &quot;\\\\\\\\.\\\\pipe\\\\msagent_&quot; ascii
+        $watermark = { 00 00 00 00 00 00 ?? ?? 00 00 }
+    condition:
+        2 of them
+}
+&quot;&quot;&quot;)
+
+scan_memory_dump(memory_rules, &quot;/mnt/evidence/lsass_dump.dmp&quot;)</code></pre>
+<h3 id="s-step-6-generate-rules-automatically-with-yargen">Step 6: Generate Rules Automatically with yarGen</h3>
+<p>Use yarGen to create rules from malware samples by extracting unique strings:</p>
+<pre tabindex="0"><code># Clone and set up yarGen
+git clone https://github.com/Neo23x0/yarGen.git
+cd yarGen
+pip install -r requirements.txt
+
+# Download the string databases (run once)
+python3 yarGen.py --update
+
+# Generate rules from a directory of malware samples
+python3 yarGen.py \
+    -m /mnt/evidence/malware_samples/ \
+    -o generated_rules.yar \
+    --excludegood \
+    -p &quot;AutoGen&quot; \
+    -a &quot;Threat Hunting Team&quot; \
+    --score 50
+
+# Generate rules for a single sample with maximum detail
+python3 yarGen.py \
+    -m /mnt/evidence/malware_samples/suspicious.exe \
+    -o single_sample_rule.yar \
+    --opcodes \
+    --debug</code></pre>
+<h3 id="s-step-7-integrate-community-rule-sets">Step 7: Integrate Community Rule Sets</h3>
+<p>Download and combine rules from public threat intelligence repositories:</p>
+<pre tabindex="0"><code># Clone Florian Roth's signature-base (large community rule set)
+git clone https://github.com/Neo23x0/signature-base.git
+
+# Clone YARA-Rules community repository
+git clone https://github.com/Yara-Rules/rules.git yara-community-rules
+
+# Clone ReversingLabs YARA rules
+git clone https://github.com/reversinglabs/reversinglabs-yara-rules.git</code></pre>
+<pre tabindex="0"><code>import yara
+from pathlib import Path
+
+def load_rule_directory(rule_dir, extensions=(&quot;.yar&quot;, &quot;.yara&quot;)):
+    &quot;&quot;&quot;Load all YARA rules from a directory tree.&quot;&quot;&quot;
+    rule_files = {}
+    for ext in extensions:
+        for rule_file in Path(rule_dir).rglob(f&quot;*{ext}&quot;):
+            namespace = rule_file.stem
+            # Avoid namespace collisions
+            if namespace in rule_files:
+                namespace = f&quot;{rule_file.parent.name}_{namespace}&quot;
+            rule_files[namespace] = str(rule_file)
+
+    print(f&quot;Loading {len(rule_files)} rule files from {rule_dir}&quot;)
+    try:
+        compiled = yara.compile(filepaths=rule_files)
+        return compiled
+    except yara.SyntaxError as e:
+        print(f&quot;Syntax error in rules: {e}&quot;)
+        # Fall back to loading rules one by one, skipping broken ones
+        valid_rules = {}
+        for ns, path in rule_files.items():
+            try:
+                yara.compile(filepath=path)
+                valid_rules[ns] = path
+            except yara.SyntaxError:
+                print(f&quot;  Skipping broken rule: {path}&quot;)
+        return yara.compile(filepaths=valid_rules)
+
+# Load and scan with community rules
+community_rules = load_rule_directory(&quot;signature-base/yara/&quot;)
+matches = community_rules.match(&quot;/mnt/evidence/suspicious_file.exe&quot;, timeout=120)
+
+for m in matches:
+    print(f&quot;Matched: {m.rule} (namespace: {m.namespace})&quot;)</code></pre>
+<h3 id="s-step-8-build-a-continuous-hunting-pipeline">Step 8: Build a Continuous Hunting Pipeline</h3>
+<p>Automate scanning of new files as they arrive using filesystem monitoring:</p>
+<pre tabindex="0"><code>import yara
+import time
+import json
+import hashlib
+from pathlib import Path
+from watchdog.observers import Observer
+from watchdog.events import FileSystemEventHandler
+
+class YaraHuntingHandler(FileSystemEventHandler):
+    def __init__(self, rules, alert_file=&quot;yara_alerts.jsonl&quot;):
+        self.rules = rules
+        self.alert_file = alert_file
+        self.scanned_hashes = set()
+
+    def on_created(self, event):
+        if event.is_directory:
+            return
+        self._scan_file(event.src_path)
+
+    def _scan_file(self, filepath):
+        # Deduplicate by file hash
+        try:
+            file_hash = hashlib.sha256(Path(filepath).read_bytes()).hexdigest()
+        except (PermissionError, FileNotFoundError):
+            return
+
+        if file_hash in self.scanned_hashes:
+            return
+        self.scanned_hashes.add(file_hash)
+
+        matches = self.rules.match(filepath, timeout=60)
+        if matches:
+            alert = {
+                &quot;timestamp&quot;: time.strftime(&quot;%Y-%m-%dT%H:%M:%SZ&quot;, time.gmtime()),
+                &quot;file&quot;: filepath,
+                &quot;sha256&quot;: file_hash,
+                &quot;matches&quot;: [
+                    {&quot;rule&quot;: m.rule, &quot;severity&quot;: m.meta.get(&quot;severity&quot;, &quot;unknown&quot;)}
+                    for m in matches
+                ]
+            }
+            with open(self.alert_file, &quot;a&quot;) as f:
+                f.write(json.dumps(alert) + &quot;\n&quot;)
+            print(f&quot;ALERT: {filepath} matched {len(matches)} rules&quot;)
+
+# Set up continuous monitoring
+rules = yara.compile(filepaths={&quot;hunting&quot;: &quot;rules/all_hunting_rules.yar&quot;})
+handler = YaraHuntingHandler(rules)
+observer = Observer()
+observer.schedule(handler, path=&quot;/mnt/quarantine/&quot;, recursive=True)
+observer.start()
+print(&quot;YARA hunting pipeline active. Monitoring /mnt/quarantine/ ...&quot;)</code></pre>
+<h2 id="s-verification">Verification</h2>
+<ul>
+<li>Compile all custom rules without syntax errors: <code>yara -w rules/*.yar /dev/null</code></li>
+<li>Confirm rules match known-good malware samples from your test corpus (true positive validation)</li>
+<li>Verify rules do NOT match a goodware corpus of common system files (false positive testing)</li>
+<li>Test scanning performance: single file scan should complete within timeout threshold</li>
+<li>Validate yarGen output rules compile and produce meaningful matches against the input samples</li>
+<li>Check that community rule sets load without critical syntax errors after filtering</li>
+<li>Confirm the continuous hunting pipeline generates alerts in JSONL format when test files are dropped</li>
+<li>Cross-reference YARA matches against VirusTotal or sandbox results to validate detection accuracy</li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/threat-hunting">Threat hunting</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>performing-threat-hunting-with-yara-rules</code></li>
+<li>MITRE ATT&amp;CK: T1046, T1057, T1082, T1083, T1005</li>
+<li>NIST CSF: DE.CM-01, DE.AE-02, DE.AE-07, ID.RA-05</li>
+<li><a href="/skills/performing-threat-hunting-with-yara-rules/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/performing-yara-rule-development-for-detection">Performing YARA Rule Development for Detection</a></li><li><a href="/wiki/guides/performing-malware-triage-with-yara">Performing Malware Triage with YARA</a></li><li><a href="/wiki/guides/performing-memory-forensics-with-volatility3">Performing Memory Forensics with Volatility 3</a></li><li><a href="/wiki/guides/hunting-bootkits-in-efi-system-partition">Hunting Bootkits in the EFI System Partition</a></li><li><a href="/wiki/guides/analyzing-malware-family-relationships-with-malpedia">Analyzing Malware Family Relationships with Malpedia</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

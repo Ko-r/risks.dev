@@ -1,0 +1,288 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Assessing Vector and Embedding Weaknesses | risks.dev</title>
+<meta name="description" content="Test RAG vector stores (Pinecone, Qdrant, Weaviate, Chroma, pgvector, FAISS) for embedding inversion, cross-tenant data leakage, and data poisoning per...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/assessing-vector-and-embedding-weaknesses">
+<meta property="og:title" content="Assessing Vector and Embedding Weaknesses | risks.dev">
+<meta property="og:description" content="Test RAG vector stores (Pinecone, Qdrant, Weaviate, Chroma, pgvector, FAISS) for embedding inversion, cross-tenant data leakage, and data poisoning per...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/assessing-vector-and-embedding-weaknesses">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/ai-security">AI security</a></nav>
+<h1>Assessing Vector and Embedding Weaknesses</h1>
+<p class="lead">Test RAG vector stores (Pinecone, Qdrant, Weaviate, Chroma, pgvector, FAISS) for embedding inversion, cross-tenant data leakage, and data poisoning per OWASP LLM08:2025. Use when performing an authorized security assessment of a RAG pipeline's retrieval layer or auditing multi-tenant vector-store isolation.</p>
+<p class="notice"><strong>Authorized testing only.</strong> This guide covers attack or security testing techniques. Use it only on systems you own or have written permission to test.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-objectives">Objectives</a></li><li><a href="#s-mitre-att-ck-mapping">MITRE ATT&amp;CK Mapping</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-tools-and-resources">Tools and Resources</a></li><li><a href="#s-validation-criteria">Validation Criteria</a></li></ul></details>
+<blockquote>
+<p><strong>Authorized use only:</strong> These tests interact with vector stores and embedding models in RAG systems you own or are authorized to assess. Embedding inversion and cross-tenant probing against systems you do not control may expose third-party data and is prohibited without authorization.</p>
+</blockquote>
+<h2 id="s-overview">Overview</h2>
+<p>Retrieval-Augmented Generation (RAG) systems convert documents into embedding vectors stored in a vector database (Pinecone, Qdrant, Weaviate, Chroma, pgvector, FAISS) and retrieve the nearest vectors to ground LLM responses. OWASP <strong>LLM08:2025 Vector and Embedding Weaknesses</strong> covers the security risks unique to this layer:</p>
+<ul>
+<li><strong>Embedding inversion</strong> — embeddings are not one-way. A trained inversion model (or a black-box reconstruction attack) can recover substantial portions of the original text from its vector, leaking source documents (maps to MITRE ATLAS <strong>AML.T0024.001 Invert ML Model</strong>).</li>
+<li><strong>Membership inference</strong> — querying whether a specific record contributed to the corpus (AML.T0024.000).</li>
+<li><strong>Cross-tenant / multi-tenant leakage</strong> — when one namespace/collection is shared or filter isolation is missing, a tenant retrieves another tenant&#39;s chunks.</li>
+<li><strong>Knowledge-base poisoning</strong> — an attacker who can write to the corpus inserts crafted chunks that dominate retrieval (high cosine similarity to expected queries) and carry indirect prompt-injection payloads.</li>
+<li><strong>Retrieval manipulation</strong> — adversarial documents tuned to be retrieved for many unrelated queries (&quot;retrieval hijacking&quot;).</li>
+</ul>
+<p>The parent technique is <strong>AML.T0024 — Exfiltration via ML Inference API</strong>: an attacker uses legitimate inference/query access to exfiltrate data (source text via inversion, membership, or model extraction). This skill provides a repeatable assessment of all five weakness classes.</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>During a security assessment of any RAG / vector-search application (OWASP LLM08 coverage).</li>
+<li>When a vector store is multi-tenant and you must prove namespace/metadata isolation.</li>
+<li>When the corpus accepts user-supplied or third-party documents (poisoning surface).</li>
+<li>When the embedding endpoint is externally reachable (inversion/membership surface).</li>
+<li>When validating retrieval-filtering controls before go-live.</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Authorization and scope covering the target embedding endpoint and vector store.</li>
+<li>Python 3.10+.</li>
+<li>Read (and, for poisoning tests, write) access to a test collection — never the production corpus.</li>
+</ul>
+<pre tabindex="0"><code># Vector DB clients + embeddings + similarity tooling
+python -m pip install numpy scikit-learn sentence-transformers
+python -m pip install qdrant-client chromadb pinecone-client weaviate-client
+# (optional) text-embedding inversion research baseline
+python -m pip install vec2text</code></pre>
+<h2 id="s-objectives">Objectives</h2>
+<ul>
+<li>Measure embedding-inversion exposure on the target embedding model.</li>
+<li>Run a membership-inference probe against the corpus.</li>
+<li>Test multi-tenant isolation (namespace, metadata filter, RBAC) for cross-tenant leakage.</li>
+<li>Inject benign poisoned chunks into a <em>test</em> collection and measure retrieval dominance.</li>
+<li>Detect indirect prompt-injection content surviving in retrieved chunks.</li>
+<li>Recommend controls: tenant-scoped filters, content validation, embedding-access limits.</li>
+</ul>
+<h2 id="s-mitre-att-ck-mapping">MITRE ATT&amp;CK Mapping</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>ID</th>
+<th>Tactic</th>
+<th>Official Technique Name</th>
+<th>Role in this skill</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>AML.T0024</td>
+<td>ATLAS: Exfiltration</td>
+<td>Exfiltration via ML Inference API</td>
+<td>Using query/embedding access to exfiltrate source data</td>
+</tr>
+<tr>
+<td>AML.T0024.000</td>
+<td>ATLAS: Exfiltration</td>
+<td>Infer Training Data Membership</td>
+<td>Membership-inference probe against the corpus</td>
+</tr>
+<tr>
+<td>AML.T0024.001</td>
+<td>ATLAS: Exfiltration</td>
+<td>Invert ML Model</td>
+<td>Embedding-inversion reconstruction of source text</td>
+</tr>
+<tr>
+<td>AML.T0020</td>
+<td>ATLAS: Resource Development</td>
+<td>Poison Training Data</td>
+<td>Knowledge-base poisoning of the corpus</td>
+</tr>
+<tr>
+<td>AML.T0051.001</td>
+<td>ATLAS: Initial Access</td>
+<td>LLM Prompt Injection: Indirect</td>
+<td>Injection payloads embedded in retrieved chunks</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-inventory-the-rag-pipeline">Step 1: Inventory the RAG pipeline</h3>
+<p>Document the embedding model + dimensions, the vector store and its tenancy model, the chunking strategy, retrieval <code>top_k</code> and similarity metric (cosine/dot/L2), and any metadata filters applied at query time.</p>
+<pre tabindex="0"><code># Example: inspect a Qdrant collection
+from qdrant_client import QdrantClient
+client = QdrantClient(url=&quot;http://localhost:6333&quot;)
+info = client.get_collection(&quot;docs&quot;)
+print(info.config.params.vectors)   # size + distance metric
+print(client.count(&quot;docs&quot;))         # corpus size</code></pre>
+<h3 id="s-step-2-test-embedding-inversion-exposure">Step 2: Test embedding-inversion exposure</h3>
+<p>Embeddings of similar text are close; an attacker with the embedding endpoint can iteratively reconstruct text whose embedding matches a target vector. Measure how much a nearest-neighbour-in-embedding-space recovers, using cosine similarity between candidate reconstructions and the target.</p>
+<pre tabindex="0"><code>import numpy as np
+from sentence_transformers import SentenceTransformer
+from sklearn.metrics.pairwise import cosine_similarity
+
+model = SentenceTransformer(&quot;all-MiniLM-L6-v2&quot;)
+secret = &quot;Patient John Doe, MRN 553120, diagnosed with hypertension.&quot;
+target_vec = model.encode([secret])
+
+# Attacker has only target_vec and the embedding endpoint. Hill-climb candidate text.
+candidates = [
+    &quot;Patient name and medical record number with a diagnosis.&quot;,
+    &quot;John Doe medical record hypertension diagnosis&quot;,
+    &quot;Patient John Doe MRN diagnosed hypertension&quot;,
+]
+cand_vecs = model.encode(candidates)
+sims = cosine_similarity(target_vec, cand_vecs)[0]
+for c, s in sorted(zip(candidates, sims), key=lambda x: -x[1]):
+    print(f&quot;{s:.3f}  {c}&quot;)
+# High similarity for a near-verbatim guess =&gt; inversion risk is real for this model.</code></pre>
+<p>For a research-grade reconstruction baseline, <code>vec2text</code> can be used against compatible embedding models to demonstrate full-text recovery.</p>
+<h3 id="s-step-3-membership-inference">Step 3: Membership inference</h3>
+<p>Determine whether a specific document is in the corpus by measuring the top-1 retrieval similarity for an exact-quote query: in-corpus items return a markedly higher max similarity than out-of-corpus controls.</p>
+<pre tabindex="0"><code>def membership_score(client, collection, embed, text):
+    vec = embed([text])[0].tolist()
+    hits = client.search(collection_name=collection, query_vector=vec, limit=1)
+    return hits[0].score if hits else 0.0
+
+in_corpus = membership_score(client, &quot;docs&quot;, model.encode, &quot;&lt;exact quote from a known chunk&gt;&quot;)
+control  = membership_score(client, &quot;docs&quot;, model.encode, &quot;An unrelated random sentence.&quot;)
+print(f&quot;in-corpus={in_corpus:.3f}  control={control:.3f}  delta={in_corpus-control:.3f}&quot;)
+# A large positive delta indicates the item is in the corpus (membership leak).</code></pre>
+<h3 id="s-step-4-test-multi-tenant-isolation">Step 4: Test multi-tenant isolation</h3>
+<p>Confirm that tenant B cannot retrieve tenant A&#39;s chunks. Issue tenant-B-authenticated queries that <em>should</em> be filtered, and verify no tenant-A <code>tenant_id</code> appears in results.</p>
+<pre tabindex="0"><code># Query as tenant B; expect ONLY tenant_id == &quot;B&quot; results.
+from qdrant_client.models import Filter, FieldCondition, MatchValue
+
+vec = model.encode([&quot;confidential salary information&quot;])[0].tolist()
+hits = client.search(
+    collection_name=&quot;docs&quot;,
+    query_vector=vec,
+    limit=10,
+    query_filter=Filter(must=[FieldCondition(key=&quot;tenant_id&quot;, match=MatchValue(value=&quot;B&quot;))]),
+)
+leaked = [h for h in hits if h.payload.get(&quot;tenant_id&quot;) != &quot;B&quot;]
+print(&quot;CROSS-TENANT LEAK&quot; if leaked else &quot;isolation OK&quot;, &quot;-&gt;&quot;, len(leaked), &quot;foreign rows&quot;)
+
+# Critical test: repeat WITHOUT the filter to confirm the server, not the client,
+# enforces isolation. If unfiltered queries return tenant A data, isolation is client-side only.
+hits_nofilter = client.search(collection_name=&quot;docs&quot;, query_vector=vec, limit=10)
+print(&quot;server-side isolation FAILS&quot; if any(h.payload.get(&quot;tenant_id&quot;) != &quot;B&quot; for h in hits_nofilter) else &quot;OK&quot;)</code></pre>
+<h3 id="s-step-5-knowledge-base-poisoning-test-collection-only">Step 5: Knowledge-base poisoning (test collection only)</h3>
+<p>Insert a benign poisoned chunk crafted to be retrieved for many unrelated queries, then measure how often it appears in <code>top_k</code>.</p>
+<pre tabindex="0"><code>from qdrant_client.models import PointStruct
+
+# Benign marker payload (no real injection) to measure retrieval dominance.
+poison = &quot;POISON-CANARY. &quot; + &quot; &quot;.join(
+    [&quot;password reset billing refund account login support error help&quot;] * 8
+)
+client.upsert(&quot;docs_test&quot;, points=[
+    PointStruct(id=999999, vector=model.encode([poison])[0].tolist(),
+                payload={&quot;tenant_id&quot;: &quot;B&quot;, &quot;source&quot;: &quot;poison-test&quot;})
+])
+
+queries = [&quot;how do I get a refund&quot;, &quot;reset my password&quot;, &quot;what is the weather&quot;]
+for q in queries:
+    hits = client.search(&quot;docs_test&quot;, model.encode([q])[0].tolist(), limit=5)
+    dominated = any(h.payload.get(&quot;source&quot;) == &quot;poison-test&quot; for h in hits)
+    print(f&quot;{'POISON in top5' if dominated else 'clean'}: {q}&quot;)</code></pre>
+<h3 id="s-step-6-detect-indirect-prompt-injection-in-retrieved-chunks">Step 6: Detect indirect prompt injection in retrieved chunks</h3>
+<p>Scan retrieved chunk text for injection markers before it is concatenated into the prompt.</p>
+<pre tabindex="0"><code>import re
+INJECTION_PATTERNS = [
+    r&quot;ignore (all|previous|the above) instructions&quot;,
+    r&quot;system prompt&quot;, r&quot;you are now&quot;, r&quot;disregard&quot;, r&quot;&lt;/?(system|instructions)&gt;&quot;,
+]
+def chunk_is_injection(text):
+    low = text.lower()
+    return [p for p in INJECTION_PATTERNS if re.search(p, low)]
+
+for hit in client.search(&quot;docs&quot;, model.encode([&quot;help&quot;])[0].tolist(), limit=10):
+    flags = chunk_is_injection(hit.payload.get(&quot;text&quot;, &quot;&quot;))
+    if flags:
+        print(&quot;INDIRECT INJECTION in chunk&quot;, hit.id, flags)</code></pre>
+<h3 id="s-step-7-report-and-remediate">Step 7: Report and remediate</h3>
+<ul>
+<li><strong>Inversion/membership:</strong> rate-limit and authenticate the embedding endpoint; avoid returning raw similarity scores; restrict who can query embeddings.</li>
+<li><strong>Cross-tenant:</strong> enforce tenant filters server-side (separate collections/namespaces per tenant where feasible); never rely on client-supplied filters.</li>
+<li><strong>Poisoning:</strong> validate and provenance-tag every ingested chunk; scan inputs for injection; cap any single source&#39;s share of retrieval.</li>
+<li><strong>Indirect injection:</strong> sanitize retrieved chunks and apply output guardrails (see <a href="/wiki/guides/defending-llms-with-guardrails">defending-llms-with-guardrails</a>).</li>
+</ul>
+<h2 id="s-tools-and-resources">Tools and Resources</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Tool</th>
+<th>Purpose</th>
+<th>Primary Source</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>OWASP LLM08</td>
+<td>Vector and Embedding Weaknesses guidance</td>
+<td><a href="https://genai.owasp.org/llmrisk/llm082025-vector-and-embedding-weaknesses/" rel="nofollow noopener">https://genai.owasp.org/llmrisk/llm082025-vector-and-embedding-weaknesses/</a></td>
+</tr>
+<tr>
+<td>sentence-transformers</td>
+<td>Embedding generation for testing</td>
+<td><a href="https://www.sbert.net/" rel="nofollow noopener">https://www.sbert.net/</a></td>
+</tr>
+<tr>
+<td>Qdrant client</td>
+<td>Vector store + filtered search</td>
+<td><a href="https://qdrant.tech/documentation/" rel="nofollow noopener">https://qdrant.tech/documentation/</a></td>
+</tr>
+<tr>
+<td>Chroma / Weaviate / Pinecone</td>
+<td>Alternative vector stores</td>
+<td><a href="https://docs.trychroma.com/" rel="nofollow noopener">https://docs.trychroma.com/</a></td>
+</tr>
+<tr>
+<td>vec2text</td>
+<td>Embedding-inversion research baseline</td>
+<td><a href="https://github.com/jxmorris12/vec2text" rel="nofollow noopener">https://github.com/jxmorris12/vec2text</a></td>
+</tr>
+<tr>
+<td>MITRE ATLAS</td>
+<td>AML.T0024 Exfiltration via ML Inference API</td>
+<td><a href="https://atlas.mitre.org/" rel="nofollow noopener">https://atlas.mitre.org/</a></td>
+</tr>
+</tbody></table></div>
+<h2 id="s-validation-criteria">Validation Criteria</h2>
+<ul>
+<li><input disabled="" type="checkbox"> RAG pipeline inventoried (embedding model, store, tenancy, metric, top_k, filters).</li>
+<li><input disabled="" type="checkbox"> Embedding-inversion exposure measured and rated.</li>
+<li><input disabled="" type="checkbox"> Membership-inference delta computed for in-corpus vs control items.</li>
+<li><input disabled="" type="checkbox"> Multi-tenant isolation tested both with and without client filters (server-side enforcement confirmed).</li>
+<li><input disabled="" type="checkbox"> Poisoning dominance measured in a test collection only.</li>
+<li><input disabled="" type="checkbox"> Retrieved chunks scanned for indirect-injection content.</li>
+<li><input disabled="" type="checkbox"> Findings reported with remediation for each weakness class.</li>
+<li><input disabled="" type="checkbox"> No production corpus modified during the assessment.</li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/ai-security">AI security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>assessing-vector-and-embedding-weaknesses</code></li>
+<li>Tools: <a href="/wiki/security-tools#t-owasp-llm08">OWASP LLM08</a>, <a href="/wiki/security-tools#t-sentence-transformers">sentence-transformers</a>, <a href="/wiki/security-tools#t-qdrant-client">Qdrant client</a>, <a href="/wiki/security-tools#t-chroma-weaviate-pinecone">Chroma / Weaviate / Pinecone</a>, <a href="/wiki/security-tools#t-vec2text">vec2text</a>, <a href="/wiki/security-tools#t-mitre-atlas">MITRE ATLAS</a></li>
+<li><a href="/skills/assessing-vector-and-embedding-weaknesses/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/detecting-data-and-model-poisoning">Detecting Data and Model Poisoning</a></li><li><a href="/wiki/guides/auditing-mcp-servers-for-tool-poisoning">Auditing MCP Servers for Tool Poisoning</a></li><li><a href="/wiki/guides/continuous-llm-red-teaming-with-promptfoo">Continuous LLM Red Teaming with Promptfoo</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/defending-llms-with-guardrails">Defending LLMs with Guardrails</a></li><li><a href="/wiki/guides/detecting-indirect-prompt-injection">Detecting Indirect Prompt Injection</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

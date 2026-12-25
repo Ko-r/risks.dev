@@ -1,0 +1,248 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Detecting Secure Boot Bypass | risks.dev</title>
+<meta name="description" content="Detect UEFI Secure Boot bypasses and bootkits such as BlackLotus and Bootkitty by verifying Secure Boot state, checking dbx revocation currency, and...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/detecting-secure-boot-bypass">
+<meta property="og:title" content="Detecting Secure Boot Bypass | risks.dev">
+<meta property="og:description" content="Detect UEFI Secure Boot bypasses and bootkits such as BlackLotus and Bootkitty by verifying Secure Boot state, checking dbx revocation currency, and...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/detecting-secure-boot-bypass">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/hardware-firmware-security">Hardware firmware security</a></nav>
+<h1>Detecting Secure Boot Bypass</h1>
+<p class="lead">Detect UEFI Secure Boot bypasses and bootkits such as BlackLotus and Bootkitty by verifying Secure Boot state, checking dbx revocation currency, and hashing EFI boot binaries against known-bad sets using mokutil, efi-readvar/dbxtool, CHIPSEC, sbverify/pesign, and Windows Confirm-SecureBootUEFI. Use when auditing fleet dbx rollout after a bootkit advisory or hunting for pre-OS persistence on a suspected-compromised endpoint.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-objectives">Objectives</a></li><li><a href="#s-mitre-att-ck-mapping">MITRE ATT&amp;CK Mapping</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-tools-and-resources">Tools and Resources</a></li><li><a href="#s-validation-criteria">Validation Criteria</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 19, 2026: updated MITRE ATT&amp;CK IDs that MITRE has replaced. It mentions helper files that aren&#39;t included here. Get them from the <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills/tree/87435c9b130524649ac81fbc06a886d074600ba5/skills/detecting-secure-boot-bypass" rel="nofollow noopener">original library</a>, and review any script before you run it.</p>
+</blockquote>
+<blockquote>
+<p><strong>Legal Notice:</strong> Firmware and Secure Boot assessment must only be performed on systems you own or are explicitly authorized to test. CHIPSEC&#39;s write/modify modes and EFI variable manipulation can brick hardware. Run destructive checks only in a lab. This skill is for defensive verification and authorized assessment.</p>
+</blockquote>
+<h2 id="s-overview">Overview</h2>
+<p>UEFI Secure Boot is the firmware-enforced trust chain that only permits boot components signed by keys in the platform&#39;s allow-list (db) and not present in the revocation list (dbx). Bootkits defeat this layer to gain pre-OS, persistent, kernel-level control that survives OS reinstalls and disk wipes. <strong>BlackLotus</strong> (2023) was the first publicly observed UEFI bootkit to bypass Secure Boot on fully patched Windows 11, abusing <strong>CVE-2022-21894</strong> (&quot;baton drop&quot;) in a vulnerable, signed Windows boot manager to neutralize Secure Boot and disable BitLocker, HVCI, and Defender. <strong>Bootkitty</strong> (2024) was the first PoC UEFI bootkit targeting Linux. Microsoft&#39;s <strong>CVE-2023-24932</strong> addressed a related Secure Boot bypass that required a phased dbx (revocation) rollout because revoking the vulnerable boot managers can render systems unbootable if applied carelessly.</p>
+<p>The core defensive insight is that patching the OS is <strong>not sufficient</strong> — the platform remains exploitable until the vulnerable, signed binaries are revoked in <strong>dbx</strong>. Detection therefore combines: (1) confirming Secure Boot is actually enabled, (2) verifying dbx is current and contains the relevant revocations, (3) checking the integrity and protection of Secure Boot EFI variables with CHIPSEC, (4) hashing on-disk EFI boot binaries and comparing them against the revocation list and known-bad sets, and (5) inspecting firmware/ESP for bootkit artifacts. This skill provides a cross-platform (Linux + Windows) workflow using <code>mokutil</code>, <code>efi-readvar</code>/<code>dbxtool</code>, <code>chipsec</code>, <code>sbverify</code>/<code>pesign</code>, and Windows <code>Confirm-SecureBootUEFI</code> / <code>Get-SecureBootUEFI</code>.</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>Verifying that an estate&#39;s Secure Boot configuration is enabled, locked, and current after the CVE-2023-24932 / BlackLotus advisories.</li>
+<li>Hunting for UEFI bootkit indicators on a suspected-compromised endpoint.</li>
+<li>Validating that dbx revocations (e.g., vulnerable Windows boot managers, Kaspersky/other vulnerable bootloaders) have actually applied across the fleet.</li>
+<li>Auditing firmware integrity and Secure Boot variable protections during a hardware security assessment.</li>
+<li>Building a recurring measured/baseline check for boot-chain tampering.</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Root/administrator on the target (firmware reads require privilege).</li>
+<li>Linux tooling:<pre tabindex="0"><code>sudo apt install mokutil efitools sbsigntool dbxtool      # Debian/Ubuntu
+sudo dnf install mokutil efitools sbsigntools dbxtool     # Fedora/RHEL</code></pre>
+</li>
+<li>CHIPSEC (run from a live USB or controlled host; loads a kernel driver):<pre tabindex="0"><code>pip install chipsec        # or build from https://github.com/chipsec/chipsec</code></pre>
+</li>
+<li>Windows tooling: PowerShell (built-in <code>Confirm-SecureBootUEFI</code>, <code>Get-SecureBootUEFI</code>), and optionally the UEFI dbx update package from Microsoft.</li>
+<li>The current <code>dbxupdate</code> files from <a href="https://uefi.org/revocationlistfile" rel="nofollow noopener">https://uefi.org/revocationlistfile</a> to compare against.</li>
+</ul>
+<h2 id="s-objectives">Objectives</h2>
+<ul>
+<li>Confirm Secure Boot is enabled and in user (not setup) mode.</li>
+<li>Enumerate db, dbx, KEK, and PK contents and assess freshness of dbx.</li>
+<li>Verify the relevant CVE revocations are present in dbx.</li>
+<li>Validate Secure Boot EFI variables are authenticated and protected (CHIPSEC).</li>
+<li>Hash ESP boot binaries and check them against dbx and known-bad hash sets.</li>
+<li>Identify bootkit artifacts and report exploitable gaps with remediation.</li>
+</ul>
+<h2 id="s-mitre-att-ck-mapping">MITRE ATT&amp;CK Mapping</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Technique ID</th>
+<th>Technique Name</th>
+<th>Relevance</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>T1542.003</td>
+<td>Pre-OS Boot: Bootkit</td>
+<td>Core technique — bootkit subverts the boot chain below the OS.</td>
+</tr>
+<tr>
+<td>T1542</td>
+<td>Pre-OS Boot</td>
+<td>Parent technique covering firmware/boot-component tampering.</td>
+</tr>
+<tr>
+<td>T1542.001</td>
+<td>Pre-OS Boot: System Firmware</td>
+<td>Adjacent: firmware modification used to persist or weaken Secure Boot.</td>
+</tr>
+<tr>
+<td>T1014</td>
+<td>Rootkit</td>
+<td>Bootkits provide rootkit-level concealment and persistence.</td>
+</tr>
+<tr>
+<td>T1685</td>
+<td>Disable or Modify Tools (formerly T1562.001)</td>
+<td>BlackLotus disables BitLocker/HVCI/Defender after bypassing Secure Boot.</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-1-confirm-secure-boot-state-linux">1. Confirm Secure Boot state (Linux)</h3>
+<p>A disabled or setup-mode platform offers no protection.</p>
+<pre tabindex="0"><code>mokutil --sb-state                       # &quot;SecureBoot enabled&quot; expected
+bootctl status | grep -i &quot;secure boot&quot;   # systemd-boot view
+# 6 = enabled+user mode on the EFI SecureBoot/SetupMode vars:
+od -An -t u1 /sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c</code></pre>
+<h3 id="s-2-confirm-secure-boot-state-windows">2. Confirm Secure Boot state (Windows)</h3>
+<pre tabindex="0"><code>Confirm-SecureBootUEFI        # $true if enabled
+# Inspect the raw dbx variable from Windows:
+[System.BitConverter]::ToString((Get-SecureBootUEFI dbx).bytes) | Out-File dbx.hex</code></pre>
+<h3 id="s-3-enumerate-the-secure-boot-databases">3. Enumerate the Secure Boot databases</h3>
+<p>List db (allowed), dbx (revoked), KEK, and PK.</p>
+<pre tabindex="0"><code>efi-readvar                      # dumps PK, KEK, db, dbx
+efi-readvar -v dbx -o dbx.esl    # export dbx to a file for offline analysis
+mokutil --list-enrolled          # MOK (shim) enrolled keys
+mokutil --db                     # platform db entries via shim</code></pre>
+<h3 id="s-4-assess-dbx-freshness-and-applied-revocations">4. Assess dbx freshness and applied revocations</h3>
+<p>Compare on-system dbx to the current official UEFI revocation list.</p>
+<pre tabindex="0"><code>dbxtool --list                                   # current dbx entries + count
+# Download latest dbxupdate from uefi.org/revocationlistfile, then:
+dbxtool --dbx ./DBXUpdate.bin --apply --dry-run  # show what WOULD be added (no write)</code></pre>
+<p>A low dbx entry count or absence of recent revocations indicates the platform is behind and likely still vulnerable to known bypasses.</p>
+<h3 id="s-5-check-secure-boot-variable-protection-with-chipsec">5. Check Secure Boot variable protection with CHIPSEC</h3>
+<p>Verify the SB key variables are authenticated and not freely writable.</p>
+<pre tabindex="0"><code># Verify Secure Boot is enabled and the SB variables are properly protected:
+sudo chipsec_main -m common.secureboot.variables
+
+# Check S3 resume boot-script protections (an SMM/firmware bypass vector):
+sudo chipsec_main -m common.uefi.s3bootscript
+
+# Dump SPI flash for offline firmware diffing:
+sudo chipsec_util spi dump rom.bin</code></pre>
+<h3 id="s-6-hash-esp-boot-binaries-and-check-signatures">6. Hash ESP boot binaries and check signatures</h3>
+<p>Verify bootloaders are signed and not present in dbx.</p>
+<pre tabindex="0"><code># Locate and hash EFI boot binaries
+find /boot/efi -iname '*.efi' -exec sha256sum {} \;
+# Validate a binary's signature against the platform db
+sbverify --list /boot/efi/EFI/BOOT/bootx64.efi
+sbverify --cert /etc/secureboot/db.crt /boot/efi/EFI/Microsoft/Boot/bootmgfw.efi
+# pesign equivalent on RHEL-family:
+pesign -S -i /boot/efi/EFI/BOOT/bootx64.efi</code></pre>
+<h3 id="s-7-cross-check-against-known-bad-bootkit-hashes">7. Cross-check against known-bad bootkit hashes</h3>
+<p>Compare collected hashes to revocation/known-bad sets (e.g., LoFP / vendor advisories).</p>
+<pre tabindex="0"><code># Example: confirm a binary's SHA-256 is NOT one of the revoked CVE-2022-21894 boot managers
+sha256sum /boot/efi/EFI/Microsoft/Boot/bootmgfw.efi
+# Compare against the hash list extracted from the latest dbxupdate / advisory.</code></pre>
+<h3 id="s-8-inspect-for-bootkit-artifacts">8. Inspect for bootkit artifacts</h3>
+<p>Look for unauthorized ESP modifications and self-deployment markers.</p>
+<pre tabindex="0"><code># Unexpected files / recently modified binaries on the ESP
+ls -laR /boot/efi/EFI/
+find /boot/efi -newermt &quot;-30 days&quot; -iname '*.efi'
+# On Windows, examine the EFI partition for rogue \EFI\Microsoft\Boot entries.</code></pre>
+<h3 id="s-9-validate-measured-boot-evidence-optional-pivot">9. Validate measured-boot evidence (optional pivot)</h3>
+<p>If a TPM is present, current PCR[7] reflects Secure Boot policy; deviations corroborate tampering.</p>
+<pre tabindex="0"><code>tpm2_pcrread sha256:7        # Secure Boot policy PCR</code></pre>
+<h3 id="s-10-run-the-bundled-assessment-helper">10. Run the bundled assessment helper</h3>
+<p><code>agent.py</code> collects SB state, dbx counts, ESP binary hashes, and CHIPSEC results into one report.</p>
+<pre tabindex="0"><code>sudo python scripts/agent.py --check-chipsec --output secureboot_report.json</code></pre>
+<h2 id="s-tools-and-resources">Tools and Resources</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Tool</th>
+<th>Purpose</th>
+<th>Source</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>mokutil</td>
+<td>Secure Boot state and enrolled keys (Linux)</td>
+<td><a href="https://github.com/lcp/mokutil" rel="nofollow noopener">https://github.com/lcp/mokutil</a></td>
+</tr>
+<tr>
+<td>efitools (efi-readvar)</td>
+<td>Dump PK/KEK/db/dbx</td>
+<td><a href="https://git.kernel.org/pub/scm/linux/kernel/git/jejb/efitools.git" rel="nofollow noopener">https://git.kernel.org/pub/scm/linux/kernel/git/jejb/efitools.git</a></td>
+</tr>
+<tr>
+<td>dbxtool</td>
+<td>Inspect and apply dbx updates</td>
+<td><a href="https://github.com/rhboot/dbxtool" rel="nofollow noopener">https://github.com/rhboot/dbxtool</a></td>
+</tr>
+<tr>
+<td>CHIPSEC</td>
+<td>Firmware / Secure Boot variable assessment</td>
+<td><a href="https://github.com/chipsec/chipsec" rel="nofollow noopener">https://github.com/chipsec/chipsec</a></td>
+</tr>
+<tr>
+<td>sbsigntool / pesign</td>
+<td>EFI binary signature verification</td>
+<td><a href="https://git.kernel.org/pub/scm/linux/kernel/git/jejb/sbsigntools.git" rel="nofollow noopener">https://git.kernel.org/pub/scm/linux/kernel/git/jejb/sbsigntools.git</a></td>
+</tr>
+<tr>
+<td>UEFI Revocation List</td>
+<td>Official dbx update files</td>
+<td><a href="https://uefi.org/revocationlistfile" rel="nofollow noopener">https://uefi.org/revocationlistfile</a></td>
+</tr>
+<tr>
+<td>Microsoft KB CVE-2023-24932</td>
+<td>Secure Boot bypass guidance</td>
+<td><a href="https://support.microsoft.com/help/5025885" rel="nofollow noopener">https://support.microsoft.com/help/5025885</a></td>
+</tr>
+<tr>
+<td>ESET BlackLotus analysis</td>
+<td>Bootkit technical writeup</td>
+<td><a href="https://www.welivesecurity.com/2023/03/01/blacklotus-uefi-bootkit-myth-confirmed/" rel="nofollow noopener">https://www.welivesecurity.com/2023/03/01/blacklotus-uefi-bootkit-myth-confirmed/</a></td>
+</tr>
+</tbody></table></div>
+<h2 id="s-validation-criteria">Validation Criteria</h2>
+<ul>
+<li><input disabled="" type="checkbox"> Secure Boot confirmed enabled and in user mode on the target.</li>
+<li><input disabled="" type="checkbox"> PK/KEK/db/dbx enumerated and exported for analysis.</li>
+<li><input disabled="" type="checkbox"> dbx compared against the current official UEFI revocation list.</li>
+<li><input disabled="" type="checkbox"> CVE-2022-21894 / CVE-2023-24932 revocations confirmed present (or gap flagged).</li>
+<li><input disabled="" type="checkbox"> CHIPSEC <code>secureboot.variables</code> and <code>s3bootscript</code> modules run.</li>
+<li><input disabled="" type="checkbox"> ESP boot binaries hashed and signature-verified.</li>
+<li><input disabled="" type="checkbox"> Hashes cross-checked against known-bad / revoked sets.</li>
+<li><input disabled="" type="checkbox"> ESP inspected for unauthorized or recently modified binaries.</li>
+<li><input disabled="" type="checkbox"> Findings documented with remediation (dbx update / firmware update) per host.</li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/hardware-firmware-security">Hardware firmware security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>detecting-secure-boot-bypass</code></li>
+<li>MITRE ATT&amp;CK: T1542.003</li>
+<li>NIST CSF: DE.CM-01</li>
+<li>Tools: <a href="/wiki/security-tools#t-mokutil">mokutil</a>, <a href="/wiki/security-tools#t-efitools-efi-readvar">efitools (efi-readvar)</a>, <a href="/wiki/security-tools#t-dbxtool">dbxtool</a>, <a href="/wiki/security-tools#t-chipsec">chipsec</a>, <a href="/wiki/security-tools#t-sbsigntool-pesign">sbsigntool / pesign</a>, <a href="/wiki/security-tools#t-uefi-revocation-list">UEFI Revocation List</a>, <a href="/wiki/security-tools#t-microsoft-kb-cve-2023-24932">Microsoft KB CVE-2023-24932</a>, <a href="/wiki/security-tools#t-eset-blacklotus-analysis">ESET BlackLotus analysis</a></li>
+<li><a href="/skills/detecting-secure-boot-bypass/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/auditing-uefi-firmware-with-chipsec">Auditing UEFI Firmware with CHIPSEC</a></li><li><a href="/wiki/guides/analyzing-uefi-bootkit-persistence">Analyzing UEFI Bootkit Persistence</a></li><li><a href="/wiki/guides/hunting-bootkits-in-efi-system-partition">Hunting Bootkits in the EFI System Partition</a></li><li><a href="/wiki/guides/analyzing-bootkit-and-rootkit-samples">Analyzing Bootkit and Rootkit Samples</a></li><li><a href="/wiki/guides/validating-tpm-measured-boot-attestation">Validating TPM Measured Boot and Attestation</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

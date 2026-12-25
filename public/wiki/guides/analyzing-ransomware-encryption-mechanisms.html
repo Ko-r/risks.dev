@@ -1,0 +1,353 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Analyzing Ransomware Encryption Mechanisms | risks.dev</title>
+<meta name="description" content="Analyzes encryption algorithms, key management, and file encryption routines used by ransomware families to assess decryption feasibility, identify...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/analyzing-ransomware-encryption-mechanisms">
+<meta property="og:title" content="Analyzing Ransomware Encryption Mechanisms | risks.dev">
+<meta property="og:description" content="Analyzes encryption algorithms, key management, and file encryption routines used by ransomware families to assess decryption feasibility, identify...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/analyzing-ransomware-encryption-mechanisms">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/malware-analysis">Malware analysis</a></nav>
+<h1>Analyzing Ransomware Encryption Mechanisms</h1>
+<p class="lead">Analyzes encryption algorithms, key management, and file encryption routines used by ransomware families to assess decryption feasibility, identify implementation weaknesses, and support recovery efforts. Covers AES, RSA, ChaCha20, and hybrid encryption schemes. Activates for requests involving ransomware cryptanalysis, encryption analysis, key recovery assessment, or ransomware decryption feasibility.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 20, 2026: replaced Volatility plugins that don&#39;t exist in Volatility 3.</p>
+</blockquote>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>A ransomware infection has occurred and recovery requires understanding the encryption scheme used</li>
+<li>Assessing whether decryption is possible without paying the ransom (implementation flaws, known decryptors)</li>
+<li>Reverse engineering ransomware to identify the encryption algorithm, key derivation, and key storage mechanism</li>
+<li>Developing a decryptor tool when a weakness in the ransomware&#39;s cryptographic implementation is identified</li>
+<li>Classifying a ransomware sample by its encryption approach to attribute it to a known family</li>
+</ul>
+<p><strong>Do not use</strong> for production data recovery operations without first verifying the decryption method on test copies of encrypted files.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Ghidra or IDA Pro for reverse engineering the ransomware binary</li>
+<li>Python 3.8+ with <code>pycryptodome</code> library for testing encryption/decryption routines</li>
+<li>Sample encrypted files and their corresponding plaintext originals (known-plaintext pairs)</li>
+<li>Access to the ransomware binary (unpacked if applicable)</li>
+<li>Familiarity with symmetric (AES, ChaCha20) and asymmetric (RSA) cryptographic algorithms</li>
+<li>NoMoreRansom.org database for checking existing free decryptors</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-identify-the-encryption-algorithm">Step 1: Identify the Encryption Algorithm</h3>
+<p>Determine which cryptographic algorithm the ransomware uses:</p>
+<pre tabindex="0"><code># Check for Windows Crypto API usage in imports
+import pefile
+
+pe = pefile.PE(&quot;ransomware.exe&quot;)
+
+crypto_apis = {
+    &quot;CryptAcquireContextA&quot;: &quot;Windows CryptoAPI&quot;,
+    &quot;CryptAcquireContextW&quot;: &quot;Windows CryptoAPI&quot;,
+    &quot;CryptGenKey&quot;: &quot;Windows CryptoAPI key generation&quot;,
+    &quot;CryptEncrypt&quot;: &quot;Windows CryptoAPI encryption&quot;,
+    &quot;CryptImportKey&quot;: &quot;Windows CryptoAPI key import&quot;,
+    &quot;BCryptOpenAlgorithmProvider&quot;: &quot;Windows CNG (modern crypto)&quot;,
+    &quot;BCryptEncrypt&quot;: &quot;Windows CNG encryption&quot;,
+    &quot;BCryptGenerateKeyPair&quot;: &quot;Windows CNG asymmetric key gen&quot;,
+}
+
+print(&quot;Crypto API Imports:&quot;)
+for entry in pe.DIRECTORY_ENTRY_IMPORT:
+    for imp in entry.imports:
+        if imp.name and imp.name.decode() in crypto_apis:
+            print(f&quot;  {entry.dll.decode()} -&gt; {imp.name.decode()}: {crypto_apis[imp.name.decode()]}&quot;)</code></pre>
+<pre tabindex="0"><code>Common Ransomware Encryption Schemes:
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+AES-256-CBC + RSA-2048:    Most common hybrid scheme (LockBit, REvil, Conti)
+AES-256-CTR + RSA-4096:    Stream cipher mode variant (BlackCat/ALPHV)
+ChaCha20 + RSA-4096:       Modern stream cipher (Hive, Royal)
+Salsa20 + ECDH:            Curve25519 key exchange (Babuk)
+AES-128-ECB:               Weak mode - potential decryption via known-plaintext
+XOR-only:                  Trivial encryption - always recoverable
+Custom algorithm:          Often contains implementation flaws</code></pre>
+<h3 id="s-step-2-analyze-key-generation-and-management">Step 2: Analyze Key Generation and Management</h3>
+<p>Reverse engineer how encryption keys are generated and stored:</p>
+<pre tabindex="0"><code>Key Management Patterns in Ransomware:
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+1. STRONG (no recovery possible without key):
+   - Per-file AES key generated with CryptGenRandom
+   - AES key encrypted with embedded RSA public key
+   - Encrypted key appended to each file or stored separately
+   - RSA private key held only by attacker's C2 server
+
+2. WEAK (potential recovery):
+   - AES key derived from predictable seed (timestamp, PID)
+   - Same AES key used for all files (single key compromise = full recovery)
+   - Key transmitted to C2 before encryption starts (PCAP may contain key)
+   - XOR with short repeating key (brute-forceable)
+   - PRNG seeded with GetTickCount or time() (limited keyspace)
+
+3. FLAWED IMPLEMENTATION:
+   - ECB mode (preserves plaintext patterns)
+   - Initialization vector (IV) reuse across files
+   - Key stored in plaintext in memory (recoverable from memory dump)
+   - Partial encryption (only first N bytes encrypted)</code></pre>
+<h3 id="s-step-3-examine-file-encryption-routine">Step 3: Examine File Encryption Routine</h3>
+<p>Reverse engineer the file processing logic:</p>
+<pre tabindex="0"><code>// Typical ransomware file encryption flow (decompiled pseudo-code from Ghidra):
+
+void encrypt_file(char *filepath) {
+    // 1. Check file extension against target list
+    if (!is_target_extension(filepath)) return;
+
+    // 2. Generate per-file AES key (32 bytes for AES-256)
+    BYTE aes_key[32];
+    CryptGenRandom(hProv, 32, aes_key);
+
+    // 3. Generate random IV (16 bytes)
+    BYTE iv[16];
+    CryptGenRandom(hProv, 16, iv);
+
+    // 4. Read file contents
+    HANDLE hFile = CreateFile(filepath, GENERIC_READ, ...);
+    BYTE *plaintext = read_entire_file(hFile);
+
+    // 5. Encrypt with AES-256-CBC
+    aes_cbc_encrypt(plaintext, file_size, aes_key, iv);
+
+    // 6. Encrypt AES key with RSA public key
+    BYTE encrypted_key[256];  // RSA-2048 output
+    rsa_encrypt(aes_key, 32, rsa_pubkey, encrypted_key);
+
+    // 7. Write: encrypted_data + encrypted_key + IV to file
+    write_file(filepath, encrypted_data, encrypted_key, iv);
+
+    // 8. Rename file with ransomware extension
+    rename_file(filepath, strcat(filepath, &quot;.locked&quot;));
+}</code></pre>
+<h3 id="s-step-4-check-for-cryptographic-weaknesses">Step 4: Check for Cryptographic Weaknesses</h3>
+<p>Test the implementation for exploitable flaws:</p>
+<pre tabindex="0"><code>from Crypto.Cipher import AES
+import os
+import struct
+
+# Test 1: Check if same key is used for multiple files
+# Compare encrypted versions of known files
+def check_key_reuse(file1_enc, file2_enc):
+    with open(file1_enc, &quot;rb&quot;) as f:
+        data1 = f.read()
+    with open(file2_enc, &quot;rb&quot;) as f:
+        data2 = f.read()
+
+    # Extract IVs (location depends on ransomware family)
+    # If IVs are same and files share encrypted blocks -&gt; same key
+    iv1 = data1[-16:]  # Example: IV at end
+    iv2 = data2[-16:]
+    if iv1 == iv2:
+        print(&quot;[!] Same IV detected - key reuse likely&quot;)
+
+# Test 2: Check for predictable key derivation
+# If key is derived from timestamp, iterate possible values
+def brute_force_timestamp_key(encrypted_file, known_header, timestamp_range):
+    with open(encrypted_file, &quot;rb&quot;) as f:
+        encrypted_data = f.read()
+
+    for ts in timestamp_range:
+        # Derive key the same way ransomware does
+        import hashlib
+        key = hashlib.sha256(str(ts).encode()).digest()
+        iv = encrypted_data[-16:]
+        cipher = AES.new(key, AES.MODE_CBC, iv)
+        decrypted = cipher.decrypt(encrypted_data[:16])
+
+        if decrypted[:len(known_header)] == known_header:
+            print(f&quot;[!] Key found! Timestamp: {ts}&quot;)
+            return key
+
+    return None
+
+# Test 3: Check for ECB mode (pattern preservation)
+def check_ecb_mode(encrypted_file):
+    with open(encrypted_file, &quot;rb&quot;) as f:
+        data = f.read()
+    # ECB produces identical ciphertext for identical plaintext blocks
+    blocks = [data[i:i+16] for i in range(0, len(data), 16)]
+    unique = len(set(blocks))
+    total = len(blocks)
+    if unique &lt; total * 0.95:
+        print(f&quot;[!] ECB mode likely: {total-unique} duplicate blocks out of {total}&quot;)</code></pre>
+<h3 id="s-step-5-attempt-key-recovery">Step 5: Attempt Key Recovery</h3>
+<p>Use identified weaknesses for key recovery:</p>
+<pre tabindex="0"><code># Recovery Method 1: Extract key from memory dump
+# Volatility plugin to scan for AES key schedules
+# vol3 -f memory.dmp yarascan.YaraScan --yara-file aes_key_schedule.yar
+
+# Recovery Method 2: Known-plaintext attack (weak algorithms)
+def xor_key_recovery(encrypted_file, known_plaintext):
+    &quot;&quot;&quot;Recover XOR key from known plaintext-ciphertext pair&quot;&quot;&quot;
+    with open(encrypted_file, &quot;rb&quot;) as f:
+        ciphertext = f.read()
+
+    key = bytes(c ^ p for c, p in zip(ciphertext, known_plaintext))
+    # Find repeating key length
+    for key_len in range(1, 256):
+        candidate = key[:key_len]
+        if all(key[i] == candidate[i % key_len] for i in range(min(len(key), key_len * 4))):
+            print(f&quot;XOR key (length {key_len}): {candidate.hex()}&quot;)
+            return candidate
+    return None
+
+# Recovery Method 3: Check NoMoreRansom for existing decryptors
+# https://www.nomoreransom.org/en/decryption-tools.html</code></pre>
+<h3 id="s-step-6-document-encryption-analysis">Step 6: Document Encryption Analysis</h3>
+<p>Compile findings into a structured report:</p>
+<pre tabindex="0"><code>Analysis should document:
+- Algorithm identified (AES, RSA, ChaCha20, custom)
+- Key size and mode of operation (CBC, CTR, ECB, GCM)
+- Key generation method (CSPRNG, predictable seed, static key)
+- Key storage location (appended to file, registry, C2 transmission)
+- File modification pattern (full encryption, partial, header-only)
+- Targeted file extensions
+- Ransom note format and payment infrastructure
+- Decryption feasibility assessment (possible/impossible/partial)
+- Recommended recovery approach</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>Hybrid Encryption</strong></td>
+<td>Combining symmetric (AES) for fast file encryption with asymmetric (RSA) for secure key wrapping; the standard ransomware approach</td>
+</tr>
+<tr>
+<td><strong>Key Wrapping</strong></td>
+<td>Encrypting the per-file symmetric key with the attacker&#39;s RSA public key so only the attacker&#39;s private key can decrypt it</td>
+</tr>
+<tr>
+<td><strong>ECB Mode</strong></td>
+<td>Electronic Codebook mode encrypts each block independently; preserves patterns in plaintext, a critical weakness enabling partial recovery</td>
+</tr>
+<tr>
+<td><strong>Known-Plaintext Attack</strong></td>
+<td>Using a known original file and its encrypted version to derive the encryption key; effective against XOR and weak stream ciphers</td>
+</tr>
+<tr>
+<td><strong>Key Schedule</strong></td>
+<td>The expanded form of an AES key in memory; scannable in memory dumps to recover encryption keys before they are erased</td>
+</tr>
+<tr>
+<td><strong>CSPRNG</strong></td>
+<td>Cryptographically Secure Pseudo-Random Number Generator; ransomware using CryptGenRandom produces unpredictable keys</td>
+</tr>
+<tr>
+<td><strong>Partial Encryption</strong></td>
+<td>Some ransomware only encrypts the first N bytes or every Nth block for speed; unencrypted portions may aid recovery</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>Ghidra</strong>: Reverse engineering suite for analyzing ransomware encryption routines at the assembly level</li>
+<li><strong>PyCryptodome</strong>: Python cryptographic library for implementing and testing decryption routines</li>
+<li><strong>NoMoreRansom.org</strong>: Free decryption tool repository maintained by Europol and security vendors for known ransomware families</li>
+<li><strong>Volatility</strong>: Memory forensics framework for extracting encryption keys from RAM dumps of infected systems</li>
+<li><strong>CryptoTester</strong>: Tool for identifying cryptographic algorithms based on constants and code patterns</li>
+</ul>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<h3 id="s-scenario-assessing-decryption-feasibility-for-a-ransomware-incident">Scenario: Assessing Decryption Feasibility for a Ransomware Incident</h3>
+<p><strong>Context</strong>: An organization is hit with ransomware encrypting file servers. Management needs to know if decryption is possible without paying the ransom before making a recovery decision.</p>
+<p><strong>Approach</strong>:</p>
+<ol>
+<li>Identify the ransomware family from ransom note, file extension, and sample hash (check ID Ransomware)</li>
+<li>Check NoMoreRansom.org for existing free decryptors for this family</li>
+<li>Reverse engineer the encryption routine in Ghidra to identify the algorithm and key management</li>
+<li>Test for implementation weaknesses (key reuse, predictable seeds, ECB mode)</li>
+<li>Check if PCAP from the incident captured the key transmission to C2 (if key was sent before encryption)</li>
+<li>Scan memory dumps from affected machines for AES key schedules in RAM</li>
+<li>Report findings: decryption possible/impossible with specific technical justification</li>
+</ol>
+<p><strong>Pitfalls</strong>:</p>
+<ul>
+<li>Testing decryption methods on the only copy of encrypted files (always work on copies)</li>
+<li>Assuming all files use the same key without verifying (some ransomware uses per-file keys)</li>
+<li>Not checking for volume shadow copies (vssadmin) which ransomware may have failed to delete</li>
+<li>Confusing the file encryption algorithm with the key wrapping algorithm in reports</li>
+</ul>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>RANSOMWARE ENCRYPTION ANALYSIS
+================================
+Sample:           lockbit3.exe
+Family:           LockBit 3.0 / LockBit Black
+SHA-256:          abc123def456...
+
+ENCRYPTION SCHEME
+File Cipher:      AES-256-CTR (per-file unique key)
+Key Wrapping:     RSA-2048 (public key embedded in binary)
+Key Generation:   CryptGenRandom (CSPRNG - unpredictable)
+IV Generation:    Random 16 bytes per file
+File Structure:   [encrypted_data][rsa_encrypted_key(256B)][iv(16B)][magic(8B)]
+
+TARGETED EXTENSIONS
+Total:            412 extensions targeted
+Categories:       Documents (.doc, .xls, .pdf), Databases (.sql, .mdb),
+                  Archives (.zip, .7z), Source code (.py, .java, .cs)
+Excluded:         .exe, .dll, .sys, .lnk (system files preserved)
+
+IMPLEMENTATION ANALYSIS
+Key Strength:     STRONG - per-file random keys, no reuse
+Mode Security:    STRONG - CTR mode with unique nonces
+Key Storage:      RSA-encrypted key appended to each file
+Shadow Copies:    Deleted via vssadmin and WMI
+
+DECRYPTION FEASIBILITY
+Without Key:      NOT POSSIBLE
+  - No implementation flaws identified
+  - RSA-2048 key wrapping prevents brute force
+  - CSPRNG prevents key prediction
+  - No existing free decryptor available
+
+RECOVERY OPTIONS
+1. Restore from offline backups (recommended)
+2. Check for volume shadow copies (low probability - ransomware deletes them)
+3. Memory forensics if machine was not rebooted (key may persist in RAM)
+4. Negotiate with attacker (last resort - no guarantee of decryption)</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/malware-analysis">Malware analysis</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>analyzing-ransomware-encryption-mechanisms</code></li>
+<li>MITRE ATT&amp;CK: T1486, T1573.001, T1573.002, T1027</li>
+<li>NIST CSF: DE.AE-02, RS.AN-03, ID.RA-01, DE.CM-01</li>
+<li>Tools: <a href="/wiki/security-tools#t-ghidra">Ghidra</a>, <a href="/wiki/security-tools#t-pycryptodome">PyCryptodome</a>, <a href="/wiki/security-tools#t-nomoreransom-org">NoMoreRansom.org</a>, <a href="/wiki/security-tools#t-volatility">Volatility</a>, <a href="/wiki/security-tools#t-cryptotester">CryptoTester</a></li>
+<li><a href="/skills/analyzing-ransomware-encryption-mechanisms/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/reverse-engineering-ransomware-encryption-routine">Reverse Engineering Ransomware Encryption Routine</a></li><li><a href="/wiki/guides/analyzing-linux-elf-malware">Analyzing Linux ELF Malware</a></li><li><a href="/wiki/guides/performing-static-malware-analysis-with-pe-studio">Performing Static Malware Analysis with PEStudio</a></li><li><a href="/wiki/guides/reverse-engineering-dotnet-malware-with-dnspy">Reverse Engineering .NET Malware with dnSpy</a></li><li><a href="/wiki/guides/reverse-engineering-android-malware-with-jadx">Reverse Engineering Android Malware with JADX</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

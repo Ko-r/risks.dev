@@ -1,0 +1,402 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Configuring Identity-Aware Proxy with Google IAP | risks.dev</title>
+<meta name="description" content="Configures Google Cloud Identity-Aware Proxy (IAP) via gcloud to enforce per-request identity verification on Compute Engine, App Engine, Cloud Run,...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/configuring-identity-aware-proxy-with-google-iap">
+<meta property="og:title" content="Configuring Identity-Aware Proxy with Google IAP | risks.dev">
+<meta property="og:description" content="Configures Google Cloud Identity-Aware Proxy (IAP) via gcloud to enforce per-request identity verification on Compute Engine, App Engine, Cloud Run,...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/configuring-identity-aware-proxy-with-google-iap">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/zero-trust-architecture">Zero trust architecture</a></nav>
+<h1>Configuring Identity-Aware Proxy with Google IAP</h1>
+<p class="lead">Configures Google Cloud Identity-Aware Proxy (IAP) via gcloud to enforce per-request identity verification on Compute Engine, App Engine, Cloud Run, and GKE, including IAM bindings, Access Context Manager access levels, session/reauth settings, and service-account programmatic access. Use when replacing VPN access with identity-based access to GCP backends or configuring context-aware, zero-trust policies for Google Cloud services.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 19, 2026: replaced Google Cloud commands and options that don&#39;t exist with the current ones.</p>
+</blockquote>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When protecting Google Cloud applications (App Engine, Cloud Run, GKE, Compute Engine) with identity-based access</li>
+<li>When implementing context-aware access requiring device posture and location verification</li>
+<li>When providing secure access to internal tools without VPN or public IP exposure</li>
+<li>When needing per-request authentication and authorization for web applications and TCP services</li>
+<li>When configuring programmatic access to IAP-protected resources using service accounts</li>
+</ul>
+<p><strong>Do not use</strong> for non-HTTP applications that cannot be placed behind an HTTPS load balancer, for public-facing applications that need unauthenticated access, or when applications handle their own authentication and IAP would conflict with existing auth flows.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Google Cloud project with billing enabled</li>
+<li>IAP API enabled (<code>gcloud services enable iap.googleapis.com</code>)</li>
+<li>Application deployed behind HTTPS Load Balancer, App Engine, or Cloud Run</li>
+<li>Cloud Identity or Google Workspace for user management</li>
+<li>Access Context Manager API enabled for access levels</li>
+<li>OAuth consent screen configured for the project</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-enable-iap-on-backend-services">Step 1: Enable IAP on Backend Services</h3>
+<p>Configure IAP for different GCP compute platforms.</p>
+<pre tabindex="0"><code># Enable required APIs
+gcloud services enable iap.googleapis.com
+gcloud services enable accesscontextmanager.googleapis.com
+
+# Google shut down the API behind gcloud iap oauth-brands and oauth-clients in March 2026,
+# so create the OAuth consent screen and client in the console instead: Google Auth Platform &gt; Clients
+
+# === Enable IAP on Compute Engine Backend Service ===
+gcloud compute backend-services update my-backend-service \
+  --iap=enabled,oauth2-client-id=CLIENT_ID,oauth2-client-secret=CLIENT_SECRET \
+  --global
+
+# === Enable IAP on App Engine ===
+gcloud iap web enable \
+  --resource-type=app-engine \
+  --oauth2-client-id=CLIENT_ID \
+  --oauth2-client-secret=CLIENT_SECRET
+
+# === Enable IAP on Cloud Run ===
+# First grant IAP service account the Cloud Run Invoker role
+gcloud run services add-iam-policy-binding my-service \
+  --member=&quot;serviceAccount:service-PROJECT_NUM@gcp-sa-iap.iam.gserviceaccount.com&quot; \
+  --role=&quot;roles/run.invoker&quot; \
+  --region=us-central1
+
+# Enable IAP on the Cloud Run backend service
+gcloud compute backend-services update my-cloud-run-backend \
+  --iap=enabled,oauth2-client-id=CLIENT_ID,oauth2-client-secret=CLIENT_SECRET \
+  --global
+
+# === Enable IAP TCP Forwarding for SSH/RDP ===
+# No load balancer needed - uses IAP tunnel
+gcloud compute instances add-iam-policy-binding my-vm \
+  --member=&quot;group:developers@company.com&quot; \
+  --role=&quot;roles/iap.tunnelResourceAccessor&quot; \
+  --zone=us-central1-a
+
+# SSH through IAP tunnel
+gcloud compute ssh my-vm --zone=us-central1-a --tunnel-through-iap
+
+# RDP through IAP tunnel
+gcloud compute start-iap-tunnel my-windows-vm 3389 \
+  --local-host-port=localhost:3390 \
+  --zone=us-central1-a</code></pre>
+<h3 id="s-step-2-configure-iam-bindings-for-access-control">Step 2: Configure IAM Bindings for Access Control</h3>
+<p>Grant access to specific users and groups with optional access level conditions.</p>
+<pre tabindex="0"><code># Grant basic access to a group
+gcloud iap web add-iam-policy-binding \
+  --resource-type=backend-services \
+  --service=my-backend-service \
+  --member=&quot;group:engineering@company.com&quot; \
+  --role=&quot;roles/iap.httpsResourceAccessor&quot;
+
+# Grant access with access level condition
+gcloud iap web add-iam-policy-binding \
+  --resource-type=backend-services \
+  --service=finance-app \
+  --member=&quot;group:finance@company.com&quot; \
+  --role=&quot;roles/iap.httpsResourceAccessor&quot; \
+  --condition='expression=&quot;accessPolicies/POLICY_ID/accessLevels/managed_device&quot; in request.auth.access_levels,title=RequireCorporateDevice,description=Requires managed corporate device'
+
+# Grant access only during business hours
+gcloud iap web add-iam-policy-binding \
+  --resource-type=backend-services \
+  --service=admin-console \
+  --member=&quot;group:admins@company.com&quot; \
+  --role=&quot;roles/iap.httpsResourceAccessor&quot; \
+  --condition='expression=request.time.getHours(&quot;America/New_York&quot;) &gt;= 8 &amp;&amp; request.time.getHours(&quot;America/New_York&quot;) &lt;= 18 &amp;&amp; request.time.getDayOfWeek(&quot;America/New_York&quot;) &gt;= 1 &amp;&amp; request.time.getDayOfWeek(&quot;America/New_York&quot;) &lt;= 5,title=BusinessHoursOnly'
+
+# Grant access to a specific URL path
+gcloud iap web add-iam-policy-binding \
+  --resource-type=backend-services \
+  --service=internal-api \
+  --member=&quot;group:api-consumers@company.com&quot; \
+  --role=&quot;roles/iap.httpsResourceAccessor&quot; \
+  --condition='expression=request.path.startsWith(&quot;/api/v2/&quot;),title=APIv2Access'</code></pre>
+<h3 id="s-step-3-create-access-levels-with-access-context-manager">Step 3: Create Access Levels with Access Context Manager</h3>
+<p>Define context-based access requirements using device attributes and network conditions.</p>
+<pre tabindex="0"><code># Create access level requiring encrypted corporate device
+cat &gt; managed-device.yaml &lt;&lt; 'EOF'
+- devicePolicy:
+    allowedEncryptionStatuses:
+      - ENCRYPTED
+    osConstraints:
+      - osType: DESKTOP_WINDOWS
+        minimumVersion: &quot;10.0.19045&quot;
+      - osType: DESKTOP_MAC
+        minimumVersion: &quot;14.0&quot;
+      - osType: DESKTOP_CHROME_OS
+    requireScreenlock: true
+    requireAdminApproval: true
+    allowedDeviceManagementLevels:
+      - ADVANCED
+EOF
+
+gcloud access-context-manager levels create managed_device \
+  --policy=POLICY_ID \
+  --title=&quot;Managed Device&quot; \
+  --basic-level-spec=managed-device.yaml
+
+# Create access level for corporate network
+cat &gt; corp-network.yaml &lt;&lt; 'EOF'
+- ipSubnetworks:
+    - &quot;203.0.113.0/24&quot;
+    - &quot;198.51.100.0/24&quot;
+  regions:
+    - US
+    - GB
+EOF
+
+gcloud access-context-manager levels create corp_network \
+  --policy=POLICY_ID \
+  --title=&quot;Corporate Network&quot; \
+  --basic-level-spec=corp-network.yaml
+
+# Create custom access level using CEL for complex logic
+cat &gt; high-trust.yaml &lt;&lt; 'EOF'
+expression: &gt;
+  device.encryption_status == DeviceEncryptionStatus.ENCRYPTED &amp;&amp;
+  device.is_admin_approved_device == true &amp;&amp;
+  (
+    inIpRange(origin.ip, [&quot;203.0.113.0/24&quot;]) ||
+    device.os_type == OsType.DESKTOP_CHROME_OS
+  ) &amp;&amp;
+  request.auth.claims.hd == &quot;company.com&quot;
+EOF
+
+gcloud access-context-manager levels create high_trust \
+  --policy=POLICY_ID \
+  --title=&quot;High Trust&quot; \
+  --custom-level-spec=high-trust.yaml</code></pre>
+<h3 id="s-step-4-configure-session-settings-and-re-authentication">Step 4: Configure Session Settings and Re-authentication</h3>
+<p>Set session duration and re-authentication policies per application.</p>
+<pre tabindex="0"><code># Configure re-authentication for a backend service
+# Requires login every 4 hours for sensitive apps
+cat &gt; finance-reauth.yaml &lt;&lt; 'EOF'
+accessSettings:
+  reauthSettings:
+    method: LOGIN
+    maxAge: 14400s
+    policyType: MINIMUM
+EOF
+
+gcloud iap settings set finance-reauth.yaml \
+  --project=PROJECT_ID \
+  --resource-type=backend-services \
+  --service=finance-app
+
+# Configure session settings for App Engine
+cat &gt; appengine-reauth.yaml &lt;&lt; 'EOF'
+accessSettings:
+  reauthSettings:
+    method: SECURE_KEY
+    maxAge: 3600s
+    policyType: MINIMUM
+EOF
+
+gcloud iap settings set appengine-reauth.yaml \
+  --project=PROJECT_ID \
+  --resource-type=app-engine
+
+# View current IAP settings
+gcloud iap settings get \
+  --project=PROJECT_ID \
+  --resource-type=backend-services \
+  --service=finance-app</code></pre>
+<h3 id="s-step-5-configure-programmatic-access-for-service-accounts">Step 5: Configure Programmatic Access for Service Accounts</h3>
+<p>Enable service-to-service communication through IAP-protected endpoints.</p>
+<pre tabindex="0"><code>#!/usr/bin/env python3
+&quot;&quot;&quot;Access IAP-protected resource using service account credentials.&quot;&quot;&quot;
+
+import google.auth
+import google.auth.transport.requests
+from google.auth import impersonated_credentials
+import requests as req
+
+IAP_CLIENT_ID = &quot;YOUR_IAP_OAUTH_CLIENT_ID.apps.googleusercontent.com&quot;
+IAP_URL = &quot;https://my-app.company.com/api/data&quot;
+
+def access_iap_resource():
+    # Get default credentials (works with service account key or workload identity)
+    credentials, project = google.auth.default()
+
+    # Create IAP-authenticated request
+    authed_session = google.auth.transport.requests.AuthorizedSession(
+        credentials,
+        target_audience=IAP_CLIENT_ID
+    )
+
+    # Make request to IAP-protected resource
+    response = authed_session.get(IAP_URL)
+    print(f&quot;Status: {response.status_code}&quot;)
+    print(f&quot;Response: {response.text[:500]}&quot;)
+
+    return response
+
+if __name__ == &quot;__main__&quot;:
+    access_iap_resource()</code></pre>
+<h3 id="s-step-6-set-up-audit-logging-and-monitoring">Step 6: Set Up Audit Logging and Monitoring</h3>
+<p>Configure logging for all IAP access decisions.</p>
+<pre tabindex="0"><code># Enable data access audit logs for IAP
+gcloud projects get-iam-policy PROJECT_ID --format=json &gt; policy.json
+
+# Add IAP audit config to policy.json:
+# {
+#   &quot;service&quot;: &quot;iap.googleapis.com&quot;,
+#   &quot;auditLogConfigs&quot;: [
+#     {&quot;logType&quot;: &quot;ADMIN_READ&quot;},
+#     {&quot;logType&quot;: &quot;DATA_READ&quot;},
+#     {&quot;logType&quot;: &quot;DATA_WRITE&quot;}
+#   ]
+# }
+
+gcloud projects set-iam-policy PROJECT_ID policy.json
+
+# Create log-based metric for denied access
+gcloud logging metrics create iap-denied-access \
+  --description=&quot;Count of IAP access denials&quot; \
+  --log-filter='resource.type=&quot;gce_backend_service&quot; AND protoPayload.status.code=16'
+
+# Create alerting policy for high denial rates
+gcloud alpha monitoring policies create \
+  --display-name=&quot;IAP High Denial Rate&quot; \
+  --combiner=OR \
+  --condition-display-name=&quot;Denied access &gt; 50 in 5 min&quot; \
+  --condition-filter='metric.type=&quot;logging.googleapis.com/user/iap-denied-access&quot; AND resource.type=&quot;gce_backend_service&quot;' \
+  --aggregation='{&quot;alignmentPeriod&quot;: &quot;300s&quot;, &quot;perSeriesAligner&quot;: &quot;ALIGN_DELTA&quot;}' \
+  --if=&quot;&gt; 50&quot; \
+  --duration=0s \
+  --notification-channels=projects/PROJECT_ID/notificationChannels/CHANNEL_ID
+
+# Query IAP access logs
+gcloud logging read '
+  resource.type=&quot;gce_backend_service&quot;
+  protoPayload.serviceName=&quot;iap.googleapis.com&quot;
+  timestamp &gt;= &quot;2026-02-22T00:00:00Z&quot;
+' --project=PROJECT_ID --format='table(timestamp,protoPayload.authenticationInfo.principalEmail,protoPayload.status.code,resource.labels.backend_service_name)' --limit=50</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Identity-Aware Proxy</td>
+<td>GCP service that intercepts web requests and TCP connections, authenticating users and evaluating access policies before proxying to backend services</td>
+</tr>
+<tr>
+<td>Backend Service</td>
+<td>GCP load balancer component that IAP protects; can serve Compute Engine instances, GKE pods, Cloud Run services, or App Engine</td>
+</tr>
+<tr>
+<td>IAP Tunnel</td>
+<td>Secure TCP tunnel through IAP allowing SSH, RDP, and other TCP access to VMs without public IPs or VPN</td>
+</tr>
+<tr>
+<td>OAuth Consent Screen</td>
+<td>GCP configuration specifying the application name and support email shown to users during IAP authentication</td>
+</tr>
+<tr>
+<td>Access Level</td>
+<td>Named condition in Access Context Manager evaluated during IAP authorization (device posture, IP, geography)</td>
+</tr>
+<tr>
+<td>Re-authentication</td>
+<td>IAP feature requiring users to prove their identity again after a configurable session duration</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>Google Cloud IAP</strong>: Identity-aware reverse proxy for GCP applications and TCP services</li>
+<li><strong>Access Context Manager</strong>: Defines access levels based on device, network, and geographic attributes</li>
+<li><strong>gcloud CLI</strong>: Command-line tool for configuring IAP, access levels, and IAM bindings</li>
+<li><strong>IAP TCP Forwarding</strong>: Tunnel-based access to VMs for SSH/RDP without public IPs</li>
+<li><strong>Cloud Audit Logs</strong>: Immutable records of all IAP access decisions for compliance</li>
+<li><strong>Endpoint Verification</strong>: Chrome extension collecting device attributes for access level evaluation</li>
+</ul>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<h3 id="s-scenario-securing-15-internal-gcp-services-with-iap">Scenario: Securing 15 Internal GCP Services with IAP</h3>
+<p><strong>Context</strong>: An e-commerce company runs 15 internal services on GKE and Cloud Run (admin dashboards, internal APIs, monitoring tools). Currently, these services are protected only by VPN and firewall rules, creating excessive network-level access.</p>
+<p><strong>Approach</strong>:</p>
+<ol>
+<li>Deploy all services behind an HTTPS Load Balancer with managed SSL certificates</li>
+<li>Enable IAP on each backend service with per-service OAuth clients</li>
+<li>Create IAM bindings mapping Google Groups to specific services (admin group -&gt; admin dashboard, engineering -&gt; monitoring)</li>
+<li>Define access levels: managed-device (encryption + screen lock), corp-network (office IP ranges)</li>
+<li>Apply managed-device access level to admin dashboard and financial tools</li>
+<li>Configure IAP TCP tunneling for SSH access to GKE nodes (replacing SSH bastion host)</li>
+<li>Set re-authentication to 4 hours for admin tools, 8 hours for monitoring</li>
+<li>Configure Cloud Audit Logs and create alerting for repeated denials</li>
+</ol>
+<p><strong>Pitfalls</strong>: IAP adds 10-50ms latency per request; test application performance. WebSocket connections through IAP require specific backend service configuration. Service-to-service calls within GKE should bypass IAP using internal service mesh, not external IAP endpoints. Break-glass access should use a separate IAM binding without access level conditions.</p>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>Google Cloud IAP Configuration Report
+==================================================
+Project: ecommerce-internal
+Report Date: 2026-02-23
+
+IAP-PROTECTED SERVICES:
+  Backend Services:     12
+  App Engine:            1
+  Cloud Run:             2
+  IAP TCP Tunnels:       4 (SSH access)
+  Total:                19
+
+ACCESS CONTROL:
+  IAM Bindings:         34
+  With Access Levels:   18 (52.9%)
+  Access Levels:         3 (managed-device, corp-network, high-trust)
+
+SESSION POLICIES:
+  Admin tools:          4h re-auth (SECURE_KEY)
+  Sensitive apps:       4h re-auth (LOGIN)
+  General tools:        8h re-auth (LOGIN)
+
+ACCESS LOGS (last 24h):
+  Total requests:       23,456
+  Authenticated:        23,289 (99.3%)
+  Denied by IAM:           112
+  Denied by access level:   55
+  Unique users:            134</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/zero-trust-architecture">Zero trust architecture</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>configuring-identity-aware-proxy-with-google-iap</code></li>
+<li>MITRE ATT&amp;CK: T1078.004, T1133, T1021.007</li>
+<li>NIST CSF: PR.AA-01, PR.AA-05, PR.IR-01, GV.PO-01</li>
+<li>Tools: <a href="/wiki/security-tools#t-google-cloud-iap">Google Cloud IAP</a>, <a href="/wiki/security-tools#t-access-context-manager">Access Context Manager</a>, <a href="/wiki/security-tools#t-gcloud-cli">gcloud CLI</a>, <a href="/wiki/security-tools#t-iap-tcp-forwarding">IAP TCP Forwarding</a>, <a href="/wiki/security-tools#t-cloud-audit-logs">Cloud Audit Logs</a>, <a href="/wiki/security-tools#t-endpoint-verification">Endpoint Verification</a></li>
+<li><a href="/skills/configuring-identity-aware-proxy-with-google-iap/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/implementing-beyondcorp-zero-trust-access-model">Implementing BeyondCorp Zero Trust Access Model</a></li><li><a href="/wiki/guides/implementing-gcp-binary-authorization">Implementing GCP Binary Authorization</a></li><li><a href="/wiki/guides/implementing-zero-trust-with-hashicorp-boundary">Implementing Zero Trust with HashiCorp Boundary</a></li><li><a href="/wiki/guides/implementing-zero-trust-in-cloud">Implementing Zero Trust in Cloud</a></li><li><a href="/wiki/guides/implementing-zero-trust-network-access">Implementing Zero Trust Network Access</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

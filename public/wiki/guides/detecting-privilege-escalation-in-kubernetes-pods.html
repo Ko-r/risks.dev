@@ -1,0 +1,294 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Detecting Privilege Escalation in Kubernetes Pods | risks.dev</title>
+<meta name="description" content="Detects and prevents privilege escalation inside Kubernetes pods by combining admission control (OPA policies), runtime monitoring (Falco), and audit...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/detecting-privilege-escalation-in-kubernetes-pods">
+<meta property="og:title" content="Detecting Privilege Escalation in Kubernetes Pods | risks.dev">
+<meta property="og:description" content="Detects and prevents privilege escalation inside Kubernetes pods by combining admission control (OPA policies), runtime monitoring (Falco), and audit...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/detecting-privilege-escalation-in-kubernetes-pods">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/container-security">Container security</a></nav>
+<h1>Detecting Privilege Escalation in Kubernetes Pods</h1>
+<p class="lead">Detects and prevents privilege escalation inside Kubernetes pods by combining admission control (OPA policies), runtime monitoring (Falco), and audit log analysis of security contexts, Linux capabilities, and syscall patterns. Use when investigating a pod running as root or privileged, hardening workloads against in-pod escalation, or hunting for containers exceeding their intended scope. Keywords: allowPrivilegeEscalation, runAsRoot, capabilities, securityContext, OPA, Falco, audit log. Do not use for escalation through RBAC and service-account permissions - use auditing-kubernetes-rbac-privilege-escalation.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-privilege-escalation-vectors-in-kubernetes">Privilege Escalation Vectors in Kubernetes</a></li><li><a href="#s-detection-with-admission-control">Detection with Admission Control</a></li><li><a href="#s-runtime-detection-with-falco">Runtime Detection with Falco</a></li><li><a href="#s-kubernetes-audit-log-detection">Kubernetes Audit Log Detection</a></li><li><a href="#s-investigation-playbook">Investigation Playbook</a></li><li><a href="#s-best-practices">Best Practices</a></li></ul></details>
+<h2 id="s-overview">Overview</h2>
+<p>Privilege escalation in Kubernetes occurs when a pod or container gains elevated permissions beyond its intended scope. This includes running as root, using privileged mode, mounting host filesystems, enabling dangerous Linux capabilities, or exploiting kernel vulnerabilities. Detection combines admission control (prevention), runtime monitoring (detection), and audit logging (investigation).</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When investigating security incidents that require detecting privilege escalation in kubernetes pods</li>
+<li>When building detection rules or threat hunting queries for this domain</li>
+<li>When SOC analysts need structured procedures for this analysis type</li>
+<li>When validating security monitoring coverage for related attack techniques</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Kubernetes cluster v1.25+ (Pod Security Admission support)</li>
+<li>kubectl with cluster-admin access</li>
+<li>Falco or similar runtime security tool</li>
+<li>OPA Gatekeeper or Kyverno for admission policies</li>
+</ul>
+<h2 id="s-privilege-escalation-vectors-in-kubernetes">Privilege Escalation Vectors in Kubernetes</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Vector</th>
+<th>Risk</th>
+<th>Detection Method</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>privileged: true</td>
+<td>Full host access</td>
+<td>Admission control + audit</td>
+</tr>
+<tr>
+<td>hostPID: true</td>
+<td>Access host processes</td>
+<td>Admission control</td>
+</tr>
+<tr>
+<td>hostNetwork: true</td>
+<td>Access host network stack</td>
+<td>Admission control</td>
+</tr>
+<tr>
+<td>hostPath volumes</td>
+<td>Read/write host filesystem</td>
+<td>Admission control</td>
+</tr>
+<tr>
+<td>SYS_ADMIN capability</td>
+<td>Near-privileged access</td>
+<td>Admission + runtime</td>
+</tr>
+<tr>
+<td>allowPrivilegeEscalation: true</td>
+<td>setuid/setgid exploitation</td>
+<td>Admission control</td>
+</tr>
+<tr>
+<td>runAsUser: 0</td>
+<td>Container root</td>
+<td>Admission control</td>
+</tr>
+<tr>
+<td>automountServiceAccountToken</td>
+<td>Token theft for API access</td>
+<td>Admission control</td>
+</tr>
+<tr>
+<td>Writable /proc or /sys</td>
+<td>Kernel parameter manipulation</td>
+<td>Runtime monitoring</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-detection-with-admission-control">Detection with Admission Control</h2>
+<h3 id="s-pod-security-admission-built-in">Pod Security Admission (Built-in)</h3>
+<pre tabindex="0"><code># Enforce restricted policy on namespace
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: production
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/warn: restricted</code></pre>
+<h3 id="s-opa-gatekeeper-policies">OPA Gatekeeper Policies</h3>
+<pre tabindex="0"><code># Block dangerous capabilities
+apiVersion: templates.gatekeeper.sh/v1
+kind: ConstraintTemplate
+metadata:
+  name: k8sdangerouspriv
+spec:
+  crd:
+    spec:
+      names:
+        kind: K8sDangerousPriv
+  targets:
+    - target: admission.k8s.gatekeeper.sh
+      rego: |
+        package k8sdangerouspriv
+
+        dangerous_caps := {&quot;SYS_ADMIN&quot;, &quot;SYS_PTRACE&quot;, &quot;SYS_MODULE&quot;, &quot;DAC_OVERRIDE&quot;, &quot;NET_ADMIN&quot;, &quot;NET_RAW&quot;}
+
+        violation[{&quot;msg&quot;: msg}] {
+          container := input.review.object.spec.containers[_]
+          cap := container.securityContext.capabilities.add[_]
+          dangerous_caps[cap]
+          msg := sprintf(&quot;Container %v adds dangerous capability: %v&quot;, [container.name, cap])
+        }
+
+        violation[{&quot;msg&quot;: msg}] {
+          container := input.review.object.spec.containers[_]
+          container.securityContext.privileged == true
+          msg := sprintf(&quot;Container %v runs in privileged mode&quot;, [container.name])
+        }
+
+        violation[{&quot;msg&quot;: msg}] {
+          container := input.review.object.spec.containers[_]
+          container.securityContext.allowPrivilegeEscalation == true
+          msg := sprintf(&quot;Container %v allows privilege escalation&quot;, [container.name])
+        }
+
+        violation[{&quot;msg&quot;: msg}] {
+          input.review.object.spec.hostPID == true
+          msg := &quot;Pod uses host PID namespace&quot;
+        }
+
+        violation[{&quot;msg&quot;: msg}] {
+          input.review.object.spec.hostNetwork == true
+          msg := &quot;Pod uses host network&quot;
+        }</code></pre>
+<h2 id="s-runtime-detection-with-falco">Runtime Detection with Falco</h2>
+<pre tabindex="0"><code># /etc/falco/rules.d/privesc-detection.yaml
+- rule: Setuid Binary Execution in Container
+  desc: Detect execution of setuid/setgid binaries in a container
+  condition: &gt;
+    spawned_process and container and
+    (proc.name in (su, sudo, newgrp, chsh, passwd) or
+     proc.is_exe_upper_layer=true)
+  output: &gt;
+    Setuid/setgid binary executed in container
+    (user=%user.name container=%container.name image=%container.image.repository
+     command=%proc.cmdline parent=%proc.pname)
+  priority: WARNING
+  tags: [container, privilege-escalation, T1548]
+
+- rule: Capability Gained in Container
+  desc: Detect when a process gains elevated capabilities
+  condition: &gt;
+    evt.type = capset and container and
+    evt.arg.cap != &quot;&quot;
+  output: &gt;
+    Process gained capabilities in container
+    (container=%container.name image=%container.image.repository
+     capabilities=%evt.arg.cap command=%proc.cmdline)
+  priority: WARNING
+  tags: [container, privilege-escalation, T1548.001]
+
+- rule: Container with Dangerous Capabilities Started
+  desc: Detect container launched with dangerous capabilities
+  condition: &gt;
+    container_started and container and
+    (container.image.repository != &quot;registry.k8s.io/pause&quot;) and
+    (container.cap_effective contains SYS_ADMIN or
+     container.cap_effective contains SYS_PTRACE or
+     container.cap_effective contains SYS_MODULE)
+  output: &gt;
+    Container with dangerous capabilities
+    (container=%container.name image=%container.image.repository
+     caps=%container.cap_effective)
+  priority: CRITICAL
+  tags: [container, privilege-escalation, T1068]
+
+- rule: Write to /etc/passwd in Container
+  desc: Detect writes to /etc/passwd inside container
+  condition: &gt;
+    open_write and container and fd.name = /etc/passwd
+  output: &gt;
+    Write to /etc/passwd in container
+    (container=%container.name image=%container.image.repository
+     command=%proc.cmdline user=%user.name)
+  priority: CRITICAL
+  tags: [container, privilege-escalation, T1136]</code></pre>
+<h2 id="s-kubernetes-audit-log-detection">Kubernetes Audit Log Detection</h2>
+<pre tabindex="0"><code># audit-policy.yaml - Capture privilege escalation events
+apiVersion: audit.k8s.io/v1
+kind: Policy
+rules:
+  # Log pod creation with security context details
+  - level: RequestResponse
+    resources:
+      - group: &quot;&quot;
+        resources: [&quot;pods&quot;]
+    verbs: [&quot;create&quot;, &quot;update&quot;, &quot;patch&quot;]
+
+  # Log privilege escalation attempts
+  - level: RequestResponse
+    resources:
+      - group: &quot;rbac.authorization.k8s.io&quot;
+        resources: [&quot;clusterroles&quot;, &quot;clusterrolebindings&quot;, &quot;roles&quot;, &quot;rolebindings&quot;]
+    verbs: [&quot;create&quot;, &quot;update&quot;, &quot;patch&quot;, &quot;bind&quot;, &quot;escalate&quot;]
+
+  # Log service account token requests
+  - level: Metadata
+    resources:
+      - group: &quot;&quot;
+        resources: [&quot;serviceaccounts/token&quot;]
+    verbs: [&quot;create&quot;]</code></pre>
+<h3 id="s-query-audit-logs-for-privilege-escalation">Query Audit Logs for Privilege Escalation</h3>
+<pre tabindex="0"><code># Find pods created with privileged security context
+kubectl logs -n kube-system kube-apiserver-* | \
+  jq 'select(.verb == &quot;create&quot; and .objectRef.resource == &quot;pods&quot;) |
+  select(.requestObject.spec.containers[].securityContext.privileged == true)'
+
+# Find RBAC escalation attempts
+kubectl logs -n kube-system kube-apiserver-* | \
+  jq 'select(.objectRef.resource == &quot;clusterrolebindings&quot; and .verb == &quot;create&quot;)'</code></pre>
+<h2 id="s-investigation-playbook">Investigation Playbook</h2>
+<pre tabindex="0"><code># Check pod security context
+kubectl get pod &lt;pod-name&gt; -n &lt;ns&gt; -o jsonpath='{.spec.containers[*].securityContext}'
+
+# Check effective capabilities
+kubectl exec &lt;pod-name&gt; -n &lt;ns&gt; -- cat /proc/1/status | grep -i cap
+
+# List pods running as root
+kubectl get pods --all-namespaces -o json | \
+  jq '.items[] | select(.spec.containers[].securityContext.runAsUser == 0 or .spec.containers[].securityContext.privileged == true) | {name: .metadata.name, ns: .metadata.namespace}'
+
+# Check for hostPath volumes
+kubectl get pods --all-namespaces -o json | \
+  jq '.items[] | select(.spec.volumes[]?.hostPath != null) | {name: .metadata.name, ns: .metadata.namespace, paths: [.spec.volumes[].hostPath.path]}'</code></pre>
+<h2 id="s-best-practices">Best Practices</h2>
+<ol>
+<li><strong>Enable Pod Security Admission</strong> at <code>restricted</code> level for production namespaces</li>
+<li><strong>Drop ALL capabilities</strong> and add back only what is needed</li>
+<li><strong>Set allowPrivilegeEscalation: false</strong> on all containers</li>
+<li><strong>Run as non-root</strong> (runAsNonRoot: true, runAsUser &gt; 0)</li>
+<li><strong>Disable automountServiceAccountToken</strong> unless API access is needed</li>
+<li><strong>Monitor with Falco</strong> for runtime privilege escalation attempts</li>
+<li><strong>Audit RBAC changes</strong> with Kubernetes audit logging</li>
+<li><strong>Use seccomp profiles</strong> to restrict syscalls</li>
+</ol>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/container-security">Container security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>detecting-privilege-escalation-in-kubernetes-pods</code></li>
+<li>MITRE ATT&amp;CK: T1610, T1611, T1609, T1525, T1068</li>
+<li>NIST CSF: PR.PS-01, PR.IR-01, ID.AM-08, DE.CM-01</li>
+<li><a href="/skills/detecting-privilege-escalation-in-kubernetes-pods/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/implementing-kubernetes-pod-security-standards">Implementing Kubernetes Pod Security Standards</a></li><li><a href="/wiki/guides/detecting-container-escape-with-falco-rules">Detecting Container Escape with Falco Rules</a></li><li><a href="/wiki/guides/auditing-kubernetes-rbac-privilege-escalation">Auditing Kubernetes RBAC Privilege Escalation</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/escaping-containers-to-host">Escaping Containers to Host</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/detecting-azure-service-principal-abuse">Detecting Azure Service Principal Abuse</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

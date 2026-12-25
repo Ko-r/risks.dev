@@ -1,0 +1,325 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Building Attack Pattern Library from CTI Reports | risks.dev</title>
+<meta name="description" content="Parse cyber threat intelligence reports (Mandiant, CrowdStrike, Talos, Microsoft) with stix2, mitreattack-python, and spaCy to extract adversary...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/building-attack-pattern-library-from-cti-reports">
+<meta property="og:title" content="Building Attack Pattern Library from CTI Reports | risks.dev">
+<meta property="og:description" content="Parse cyber threat intelligence reports (Mandiant, CrowdStrike, Talos, Microsoft) with stix2, mitreattack-python, and spaCy to extract adversary...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/building-attack-pattern-library-from-cti-reports">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/threat-intelligence">Threat intelligence</a></nav>
+<h1>Building Attack Pattern Library from CTI Reports</h1>
+<p class="lead">Parse cyber threat intelligence reports (Mandiant, CrowdStrike, Talos, Microsoft) with stix2, mitreattack-python, and spaCy to extract adversary behaviors, map them to MITRE ATT&amp;CK technique IDs, and build a searchable STIX 2.1 attack-pattern library with detection templates. Use when cataloging attack patterns from CTI reports for threat-informed detection engineering, or generating Sigma/YARA templates from documented behaviors.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-validation-criteria">Validation Criteria</a></li><li><a href="#s-references">References</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 19, 2026: updated MITRE ATT&amp;CK IDs that MITRE has replaced.</p>
+</blockquote>
+<h2 id="s-overview">Overview</h2>
+<p>Cyber threat intelligence (CTI) reports from vendors like Mandiant, CrowdStrike, Talos, and Microsoft contain detailed descriptions of adversary behaviors that can be extracted, normalized, and cataloged into a structured attack pattern library. This skill covers parsing CTI reports to extract adversary techniques, mapping behaviors to MITRE ATT&amp;CK technique IDs, creating STIX 2.1 Attack Pattern objects, building a searchable library indexed by tactic, technique, and threat actor, and generating detection rule templates from documented patterns.</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When deploying or configuring building attack pattern library from cti reports capabilities in your environment</li>
+<li>When establishing security controls aligned to compliance requirements</li>
+<li>When building or improving security architecture for this domain</li>
+<li>When conducting security assessments that require this implementation</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Python 3.9+ with <code>stix2</code>, <code>mitreattack-python</code>, <code>spacy</code>, <code>requests</code> libraries</li>
+<li>Collection of CTI reports (PDF, HTML, or text format)</li>
+<li>MITRE ATT&amp;CK STIX data (local or via TAXII)</li>
+<li>Understanding of ATT&amp;CK technique structure and naming conventions</li>
+<li>Familiarity with detection engineering concepts (Sigma, YARA)</li>
+</ul>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<h3 id="s-attack-pattern-extraction">Attack Pattern Extraction</h3>
+<p>CTI reports describe adversary behaviors in natural language. Extraction involves identifying action verbs and technical terms that map to ATT&amp;CK techniques, recognizing tool names and malware families, identifying infrastructure indicators, and mapping sequences of behaviors to attack chains (kill chain phases).</p>
+<h3 id="s-stix-2-1-attack-pattern-objects">STIX 2.1 Attack Pattern Objects</h3>
+<p>STIX defines Attack Pattern as a Structured Domain Object (SDO) that describes ways threat actors attempt to compromise targets. Each pattern links to ATT&amp;CK via external references, includes kill chain phases (tactics), and can be related to Intrusion Sets, Malware, and Tool objects.</p>
+<h3 id="s-detection-rule-generation">Detection Rule Generation</h3>
+<p>Extracted attack patterns inform detection engineering by providing: specific procedure examples for Sigma rule creation, behavioral sequences for correlation rules, IOC patterns for YARA and Snort rules, and data source requirements for telemetry gaps.</p>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-parse-cti-reports-and-extract-behaviors">Step 1: Parse CTI Reports and Extract Behaviors</h3>
+<pre tabindex="0"><code>import re
+import json
+from collections import defaultdict
+
+class CTIReportParser:
+    &quot;&quot;&quot;Parse CTI reports to extract adversary behaviors.&quot;&quot;&quot;
+
+    BEHAVIOR_INDICATORS = [
+        &quot;used&quot;, &quot;executed&quot;, &quot;deployed&quot;, &quot;leveraged&quot;, &quot;exploited&quot;,
+        &quot;established&quot;, &quot;created&quot;, &quot;modified&quot;, &quot;downloaded&quot;, &quot;uploaded&quot;,
+        &quot;exfiltrated&quot;, &quot;injected&quot;, &quot;enumerated&quot;, &quot;spawned&quot;, &quot;dropped&quot;,
+        &quot;persisted&quot;, &quot;escalated&quot;, &quot;moved laterally&quot;, &quot;collected&quot;,
+        &quot;encrypted&quot;, &quot;compressed&quot;, &quot;encoded&quot;, &quot;obfuscated&quot;,
+    ]
+
+    TOOL_PATTERNS = [
+        r'\b(Cobalt Strike|Mimikatz|PsExec|BloodHound|Rubeus|Impacket)\b',
+        r'\b(PowerShell|cmd\.exe|WMI|WMIC|certutil|bitsadmin)\b',
+        r'\b(Metasploit|Empire|Covenant|Sliver|Brute Ratel)\b',
+        r'\b(Lazagne|SharpHound|ADFind|Sharphound|Invoke-Obfuscation)\b',
+    ]
+
+    TECHNIQUE_KEYWORDS = {
+        &quot;spearphishing&quot;: &quot;T1566&quot;,
+        &quot;phishing attachment&quot;: &quot;T1566.001&quot;,
+        &quot;phishing link&quot;: &quot;T1566.002&quot;,
+        &quot;powershell&quot;: &quot;T1059.001&quot;,
+        &quot;command line&quot;: &quot;T1059.003&quot;,
+        &quot;scheduled task&quot;: &quot;T1053.005&quot;,
+        &quot;registry run key&quot;: &quot;T1547.001&quot;,
+        &quot;process injection&quot;: &quot;T1055&quot;,
+        &quot;dll side-loading&quot;: &quot;T1574.001&quot;,
+        &quot;credential dumping&quot;: &quot;T1003&quot;,
+        &quot;lsass&quot;: &quot;T1003.001&quot;,
+        &quot;kerberoasting&quot;: &quot;T1558.003&quot;,
+        &quot;pass the hash&quot;: &quot;T1550.002&quot;,
+        &quot;remote desktop&quot;: &quot;T1021.001&quot;,
+        &quot;smb&quot;: &quot;T1021.002&quot;,
+        &quot;winrm&quot;: &quot;T1021.006&quot;,
+        &quot;data staging&quot;: &quot;T1074&quot;,
+        &quot;exfiltration over c2&quot;: &quot;T1041&quot;,
+        &quot;dns tunneling&quot;: &quot;T1071.004&quot;,
+        &quot;web shell&quot;: &quot;T1505.003&quot;,
+    }
+
+    def parse_report(self, text, report_metadata=None):
+        &quot;&quot;&quot;Parse a CTI report and extract behaviors.&quot;&quot;&quot;
+        sentences = re.split(r'[.!?]\s+', text)
+        behaviors = []
+
+        for sentence in sentences:
+            sentence_lower = sentence.lower()
+            # Check for behavior indicators
+            for indicator in self.BEHAVIOR_INDICATORS:
+                if indicator in sentence_lower:
+                    behavior = {
+                        &quot;sentence&quot;: sentence.strip(),
+                        &quot;action&quot;: indicator,
+                        &quot;tools&quot;: self._extract_tools(sentence),
+                        &quot;technique_hints&quot;: self._match_techniques(sentence_lower),
+                    }
+                    if behavior[&quot;technique_hints&quot;]:
+                        behaviors.append(behavior)
+                    break
+
+        print(f&quot;[+] Extracted {len(behaviors)} behavioral indicators from report&quot;)
+        return behaviors
+
+    def _extract_tools(self, text):
+        &quot;&quot;&quot;Extract tool/malware names from text.&quot;&quot;&quot;
+        tools = set()
+        for pattern in self.TOOL_PATTERNS:
+            matches = re.findall(pattern, text, re.IGNORECASE)
+            tools.update(matches)
+        return list(tools)
+
+    def _match_techniques(self, text):
+        &quot;&quot;&quot;Match text to ATT&amp;CK technique hints.&quot;&quot;&quot;
+        matches = []
+        for keyword, tech_id in self.TECHNIQUE_KEYWORDS.items():
+            if keyword in text:
+                matches.append({&quot;keyword&quot;: keyword, &quot;technique_id&quot;: tech_id})
+        return matches
+
+parser = CTIReportParser()
+sample_report = &quot;&quot;&quot;
+The threat actor used spearphishing attachments with macro-enabled documents to
+gain initial access. Once inside, they executed PowerShell scripts to download
+additional tooling. The actor leveraged Mimikatz to dump credentials from LSASS
+memory. They then used pass the hash techniques for lateral movement via SMB
+to multiple systems. Data was staged in a compressed archive and exfiltrated
+over the existing C2 channel. The actor established persistence through
+scheduled tasks and registry run keys.
+&quot;&quot;&quot;
+behaviors = parser.parse_report(sample_report)</code></pre>
+<h3 id="s-step-2-map-behaviors-to-att-ck-techniques">Step 2: Map Behaviors to ATT&amp;CK Techniques</h3>
+<pre tabindex="0"><code>from attackcti import attack_client
+
+class ATTACKMapper:
+    def __init__(self):
+        self.lift = attack_client()
+        self.techniques = {}
+        self._load_techniques()
+
+    def _load_techniques(self):
+        &quot;&quot;&quot;Load all ATT&amp;CK techniques for mapping.&quot;&quot;&quot;
+        all_techs = self.lift.get_enterprise_techniques()
+        for tech in all_techs:
+            tech_id = &quot;&quot;
+            for ref in tech.get(&quot;external_references&quot;, []):
+                if ref.get(&quot;source_name&quot;) == &quot;mitre-attack&quot;:
+                    tech_id = ref.get(&quot;external_id&quot;, &quot;&quot;)
+                    break
+            if tech_id:
+                self.techniques[tech_id] = {
+                    &quot;name&quot;: tech.get(&quot;name&quot;, &quot;&quot;),
+                    &quot;description&quot;: tech.get(&quot;description&quot;, &quot;&quot;)[:500],
+                    &quot;tactics&quot;: [p.get(&quot;phase_name&quot;) for p in tech.get(&quot;kill_chain_phases&quot;, [])],
+                    &quot;platforms&quot;: tech.get(&quot;x_mitre_platforms&quot;, []),
+                    &quot;data_sources&quot;: tech.get(&quot;x_mitre_data_sources&quot;, []),
+                }
+        print(f&quot;[+] Loaded {len(self.techniques)} ATT&amp;CK techniques&quot;)
+
+    def map_behaviors(self, behaviors):
+        &quot;&quot;&quot;Map extracted behaviors to ATT&amp;CK techniques.&quot;&quot;&quot;
+        mapped = []
+        for behavior in behaviors:
+            for hint in behavior.get(&quot;technique_hints&quot;, []):
+                tech_id = hint[&quot;technique_id&quot;]
+                if tech_id in self.techniques:
+                    tech_info = self.techniques[tech_id]
+                    mapped.append({
+                        &quot;technique_id&quot;: tech_id,
+                        &quot;technique_name&quot;: tech_info[&quot;name&quot;],
+                        &quot;tactics&quot;: tech_info[&quot;tactics&quot;],
+                        &quot;source_sentence&quot;: behavior[&quot;sentence&quot;],
+                        &quot;tools_observed&quot;: behavior[&quot;tools&quot;],
+                        &quot;keyword_matched&quot;: hint[&quot;keyword&quot;],
+                        &quot;data_sources&quot;: tech_info[&quot;data_sources&quot;],
+                    })
+        print(f&quot;[+] Mapped {len(mapped)} behaviors to ATT&amp;CK techniques&quot;)
+        return mapped
+
+mapper = ATTACKMapper()
+mapped_behaviors = mapper.map_behaviors(behaviors)</code></pre>
+<h3 id="s-step-3-create-stix-2-1-attack-pattern-library">Step 3: Create STIX 2.1 Attack Pattern Library</h3>
+<pre tabindex="0"><code>from stix2 import AttackPattern, Relationship, Bundle, TLP_GREEN
+from datetime import datetime
+
+class AttackPatternLibrary:
+    def __init__(self):
+        self.patterns = []
+        self.relationships = []
+
+    def add_pattern_from_mapping(self, mapping, report_source=&quot;CTI Report&quot;):
+        &quot;&quot;&quot;Create STIX Attack Pattern from mapped behavior.&quot;&quot;&quot;
+        pattern = AttackPattern(
+            name=mapping[&quot;technique_name&quot;],
+            description=f&quot;Observed: {mapping['source_sentence']}\n\n&quot;
+                        f&quot;Tools: {', '.join(mapping['tools_observed']) or 'None identified'}\n&quot;
+                        f&quot;Source: {report_source}&quot;,
+            external_references=[{
+                &quot;source_name&quot;: &quot;mitre-attack&quot;,
+                &quot;external_id&quot;: mapping[&quot;technique_id&quot;],
+                &quot;url&quot;: f&quot;https://attack.mitre.org/techniques/{mapping['technique_id'].replace('.', '/')}/&quot;,
+            }],
+            kill_chain_phases=[{
+                &quot;kill_chain_name&quot;: &quot;mitre-attack&quot;,
+                &quot;phase_name&quot;: tactic,
+            } for tactic in mapping[&quot;tactics&quot;]],
+            object_marking_refs=[TLP_GREEN],
+        )
+        self.patterns.append(pattern)
+        return pattern
+
+    def build_library(self, mapped_behaviors, report_source=&quot;CTI Report&quot;):
+        &quot;&quot;&quot;Build complete attack pattern library from mappings.&quot;&quot;&quot;
+        seen_techniques = set()
+        for mapping in mapped_behaviors:
+            tech_id = mapping[&quot;technique_id&quot;]
+            if tech_id not in seen_techniques:
+                self.add_pattern_from_mapping(mapping, report_source)
+                seen_techniques.add(tech_id)
+
+        bundle = Bundle(objects=self.patterns + self.relationships)
+        print(f&quot;[+] Library: {len(self.patterns)} attack patterns&quot;)
+        return bundle
+
+    def export_library(self, output_file=&quot;attack_pattern_library.json&quot;):
+        bundle = Bundle(objects=self.patterns + self.relationships)
+        with open(output_file, &quot;w&quot;) as f:
+            f.write(bundle.serialize(pretty=True))
+        print(f&quot;[+] Library exported to {output_file}&quot;)
+
+    def generate_detection_templates(self, mapped_behaviors):
+        &quot;&quot;&quot;Generate Sigma rule templates from attack patterns.&quot;&quot;&quot;
+        templates = []
+        for mapping in mapped_behaviors:
+            template = {
+                &quot;title&quot;: f&quot;Detection: {mapping['technique_name']} ({mapping['technique_id']})&quot;,
+                &quot;status&quot;: &quot;experimental&quot;,
+                &quot;description&quot;: f&quot;Detects {mapping['technique_name']} based on CTI report observation&quot;,
+                &quot;references&quot;: [
+                    f&quot;https://attack.mitre.org/techniques/{mapping['technique_id'].replace('.', '/')}/&quot;,
+                ],
+                &quot;tags&quot;: [
+                    f&quot;attack.{mapping['tactics'][0]}&quot; if mapping['tactics'] else &quot;attack.unknown&quot;,
+                    f&quot;attack.{mapping['technique_id'].lower()}&quot;,
+                ],
+                &quot;data_sources&quot;: mapping.get(&quot;data_sources&quot;, []),
+                &quot;observed_tools&quot;: mapping.get(&quot;tools_observed&quot;, []),
+                &quot;source_context&quot;: mapping[&quot;source_sentence&quot;],
+            }
+            templates.append(template)
+
+        with open(&quot;detection_templates.json&quot;, &quot;w&quot;) as f:
+            json.dump(templates, f, indent=2)
+        print(f&quot;[+] Generated {len(templates)} detection templates&quot;)
+        return templates
+
+library = AttackPatternLibrary()
+bundle = library.build_library(mapped_behaviors, &quot;Sample CTI Report&quot;)
+library.export_library()
+templates = library.generate_detection_templates(mapped_behaviors)</code></pre>
+<h2 id="s-validation-criteria">Validation Criteria</h2>
+<ul>
+<li>CTI report parsed and behavioral indicators extracted</li>
+<li>Behaviors mapped to ATT&amp;CK techniques with confidence</li>
+<li>STIX 2.1 Attack Pattern objects created with proper references</li>
+<li>Library searchable by tactic, technique, and threat actor</li>
+<li>Detection templates generated from documented patterns</li>
+<li>Library exportable as STIX bundle for sharing</li>
+</ul>
+<h2 id="s-references">References</h2>
+<ul>
+<li><a href="https://attack.mitre.org/" rel="nofollow noopener">MITRE ATT&amp;CK</a></li>
+<li><a href="https://docs.oasis-open.org/cti/stix/v2.1/os/stix-v2.1-os.html#_axjijf603msy" rel="nofollow noopener">STIX 2.1 Attack Pattern SDO</a></li>
+<li><a href="https://www.cisa.gov/sites/default/files/2023-01/Best%20Practices%20for%20MITRE%20ATTCK%20Mapping.pdf" rel="nofollow noopener">CISA: Best Practices for ATT&amp;CK Mapping</a></li>
+<li><a href="https://github.com/OTRF/ATTACK-Python-Client" rel="nofollow noopener">attackcti Python Library</a></li>
+<li><a href="https://github.com/SigmaHQ/sigma" rel="nofollow noopener">Sigma Rules Project</a></li>
+<li><a href="https://github.com/mitre/cti" rel="nofollow noopener">MITRE ATT&amp;CK STIX Data</a></li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/threat-intelligence">Threat intelligence</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>building-attack-pattern-library-from-cti-reports</code></li>
+<li>MITRE ATT&amp;CK: T1566.001, T1059.001, T1003.001, T1558.003, T1550.002</li>
+<li>NIST CSF: ID.RA-01, ID.RA-05, DE.CM-01, DE.AE-02</li>
+<li><a href="/skills/building-attack-pattern-library-from-cti-reports/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/detecting-business-email-compromise-with-ai">Detecting Business Email Compromise with AI</a></li><li><a href="/wiki/guides/performing-firmware-extraction-with-binwalk">Performing Firmware Extraction with Binwalk</a></li><li><a href="/wiki/guides/analyzing-campaign-attribution-evidence">Analyzing Campaign Attribution Evidence</a></li><li><a href="/wiki/guides/analyzing-threat-actor-ttps-with-mitre-attack">Analyzing Threat Actor TTPs with MITRE ATT&amp;CK</a></li><li><a href="/wiki/guides/analyzing-threat-actor-ttps-with-mitre-navigator">Analyzing Threat Actor TTPs with MITRE Navigator</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

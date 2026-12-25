@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Deploying Decoy Files for Ransomware Detection | risks.dev</title>
+<meta name="description" content="Deploys canary files (honeytokens) across file systems to detect ransomware encryption activity in real time. Uses strategically placed decoy documents...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/deploying-decoy-files-for-ransomware-detection">
+<meta property="og:title" content="Deploying Decoy Files for Ransomware Detection | risks.dev">
+<meta property="og:description" content="Deploys canary files (honeytokens) across file systems to detect ransomware encryption activity in real time. Uses strategically placed decoy documents...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/deploying-decoy-files-for-ransomware-detection">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/guides?filter=ransomware-defense">Ransomware defense</a></nav>
+<h1>Deploying Decoy Files for Ransomware Detection</h1>
+<p class="lead">Deploys canary files (honeytokens) across file systems to detect ransomware encryption activity in real time. Uses strategically placed decoy documents monitored via file integrity monitoring or OS-level watchdogs to trigger alerts when ransomware modifies or encrypts them. Activates for requests involving ransomware canary deployment, honeyfile setup, deception-based ransomware detection, or file integrity monitoring for encryption.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-verification">Verification</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li></ul></details>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>Setting up early-warning detection for ransomware on file servers or endpoints</li>
+<li>Supplementing EDR/AV with a deception-based detection layer that catches unknown ransomware variants</li>
+<li>Creating high-fidelity ransomware alerts that have very low false-positive rates (legitimate users have no reason to touch decoy files)</li>
+<li>Testing ransomware response procedures by validating that canary file modifications trigger the expected alerting pipeline</li>
+<li>Protecting high-value file shares (finance, HR, legal) with tripwire files that indicate unauthorized encryption activity</li>
+</ul>
+<p><strong>Do not use</strong> decoy files as the sole ransomware defense. They are a detection mechanism, not a prevention mechanism, and should complement backups, EDR, and access controls.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Python 3.8+ with <code>watchdog</code> library for cross-platform file system monitoring</li>
+<li>Administrative access to target file shares or endpoints for canary placement</li>
+<li>File integrity monitoring (FIM) tool or SIEM integration for alert routing</li>
+<li>Understanding of target directory structure to place canaries in high-value locations</li>
+<li>Windows: NTFS change journal or ReadDirectoryChangesW API access</li>
+<li>Linux: inotify support in kernel (standard in modern kernels)</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-design-canary-file-strategy">Step 1: Design Canary File Strategy</h3>
+<p>Plan file placement for maximum detection coverage:</p>
+<pre tabindex="0"><code>Canary File Placement Strategy:
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+Naming Convention:
+  - Use names that sort FIRST and LAST alphabetically in each directory
+  - Ransomware typically enumerates directories A-Z or Z-A
+  - Examples: _AAAA_budget_2024.docx, ~zzzz_report_final.xlsx
+
+Placement Locations:
+  - Root of every file share (\\server\share\_AAAA_canary.docx)
+  - Desktop, Documents, Downloads on each endpoint
+  - Department-specific shares (Finance, HR, Legal)
+  - Backup staging directories
+  - Home directories of high-privilege accounts
+
+File Types:
+  - .docx, .xlsx, .pdf (most targeted by ransomware)
+  - .sql, .bak (database files, high value)
+  - Mix of file types to detect ransomware that targets specific extensions</code></pre>
+<h3 id="s-step-2-generate-realistic-canary-files">Step 2: Generate Realistic Canary Files</h3>
+<p>Create decoy files with realistic content and metadata:</p>
+<pre tabindex="0"><code>import os
+import time
+
+def create_canary_docx(filepath, content=&quot;Q4 Financial Summary - Confidential&quot;):
+    &quot;&quot;&quot;Create a realistic .docx canary file using python-docx.&quot;&quot;&quot;
+    from docx import Document
+    doc = Document()
+    doc.add_heading(&quot;Financial Report - CONFIDENTIAL&quot;, level=1)
+    doc.add_paragraph(content)
+    doc.add_paragraph(f&quot;Generated: {time.strftime('%Y-%m-%d')}&quot;)
+    doc.save(filepath)
+
+def create_canary_txt(filepath):
+    &quot;&quot;&quot;Create a simple text canary with known content for hash verification.&quot;&quot;&quot;
+    content = &quot;CANARY_TOKEN_DO_NOT_MODIFY\n&quot;
+    content += f&quot;Created: {time.strftime('%Y-%m-%dT%H:%M:%S')}\n&quot;
+    content += &quot;This file is monitored for unauthorized changes.\n&quot;
+    with open(filepath, &quot;w&quot;) as f:
+        f.write(content)</code></pre>
+<h3 id="s-step-3-deploy-file-system-watcher">Step 3: Deploy File System Watcher</h3>
+<p>Monitor canary files for any modification, rename, or deletion:</p>
+<pre tabindex="0"><code>from watchdog.observers import Observer
+from watchdog.events import FileSystemEventHandler
+
+class CanaryHandler(FileSystemEventHandler):
+    def __init__(self, canary_paths, alert_callback):
+        self.canary_paths = set(canary_paths)
+        self.alert_callback = alert_callback
+
+    def on_modified(self, event):
+        if event.src_path in self.canary_paths:
+            self.alert_callback(&quot;MODIFIED&quot;, event.src_path)
+
+    def on_deleted(self, event):
+        if event.src_path in self.canary_paths:
+            self.alert_callback(&quot;DELETED&quot;, event.src_path)
+
+    def on_moved(self, event):
+        if event.src_path in self.canary_paths:
+            self.alert_callback(&quot;RENAMED&quot;, event.src_path)</code></pre>
+<h3 id="s-step-4-configure-alerting-and-response">Step 4: Configure Alerting and Response</h3>
+<p>Define automated responses when canary files are triggered:</p>
+<pre tabindex="0"><code>Alert Response Matrix:
+━━━━━━━━━━━━━━━━━━━━━
+Event: Canary MODIFIED
+  → Severity: CRITICAL
+  → Action: Alert SOC, identify modifying process (PID), isolate endpoint
+
+Event: Canary DELETED
+  → Severity: HIGH
+  → Action: Alert SOC, check for ransomware note in same directory
+
+Event: Canary RENAMED (new extension added)
+  → Severity: CRITICAL
+  → Action: Alert SOC, check extension against known ransomware extensions
+  → Automated: Kill modifying process, disable network interface
+
+Event: Multiple canaries triggered within 60 seconds
+  → Severity: EMERGENCY
+  → Action: Network-wide isolation, activate incident response plan</code></pre>
+<h3 id="s-step-5-validate-detection-coverage">Step 5: Validate Detection Coverage</h3>
+<p>Test that canary files detect actual ransomware behavior:</p>
+<pre tabindex="0"><code># Simulate ransomware encryption (safe test - modifies canary content)
+echo &quot;ENCRYPTED_BY_TEST&quot; &gt; /path/to/canary/_AAAA_budget.docx
+
+# Simulate ransomware rename (adds extension)
+mv /path/to/canary/report.xlsx /path/to/canary/report.xlsx.locked
+
+# Verify alerts were generated in SIEM/alerting system</code></pre>
+<h2 id="s-verification">Verification</h2>
+<ul>
+<li>Confirm all canary files are present and unmodified using stored hash baselines</li>
+<li>Verify that modifying any canary file generates an alert within the expected timeframe (under 30 seconds)</li>
+<li>Test that alert routing to SOC/SIEM is functional with a controlled modification</li>
+<li>Validate that automated response actions (process kill, network isolation) execute correctly</li>
+<li>Check that canary files survive normal backup and restore operations</li>
+<li>Ensure legitimate users and processes are excluded from false-positive alerts (backup agents, AV scans)</li>
+</ul>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>Canary File</strong></td>
+<td>A decoy file placed in a directory that is monitored for any access or modification, serving as a tripwire for unauthorized activity</td>
+</tr>
+<tr>
+<td><strong>Honeytoken</strong></td>
+<td>A broader category of deception artifacts (files, credentials, database records) designed to alert when accessed</td>
+</tr>
+<tr>
+<td><strong>File Integrity Monitoring</strong></td>
+<td>Continuous monitoring of file attributes (hash, size, permissions, timestamps) to detect unauthorized changes</td>
+</tr>
+<tr>
+<td><strong>ReadDirectoryChangesW</strong></td>
+<td>Windows API for monitoring file system changes in a directory; used by the watchdog library on Windows</td>
+</tr>
+<tr>
+<td><strong>inotify</strong></td>
+<td>Linux kernel subsystem for monitoring file system events; provides near-instant notification of file changes</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>watchdog (Python)</strong>: Cross-platform file system event monitoring library supporting Windows, Linux, and macOS</li>
+<li><strong>Canarytokens (Thinkst)</strong>: Free hosted service for generating various types of canary tokens including files, URLs, and DNS tokens</li>
+<li><strong>OSSEC/Wazuh</strong>: Open-source HIDS with built-in file integrity monitoring and alerting capabilities</li>
+<li><strong>Elastic Endpoint</strong>: Uses canary files internally for ransomware protection and key capture</li>
+<li><strong>Sysmon</strong>: Windows system monitor that logs file creation events (Event ID 11) for canary file monitoring</li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/guides?filter=ransomware-defense">Ransomware defense</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>deploying-decoy-files-for-ransomware-detection</code></li>
+<li>MITRE ATT&amp;CK: T1486, T1083, T1490, T1485</li>
+<li>NIST CSF: PR.DS-11, RS.MA-01, RC.RP-01, PR.IR-01</li>
+<li>Tools: <a href="/wiki/security-tools#t-watchdog-python">watchdog (Python)</a>, <a href="/wiki/security-tools#t-canarytokens-thinkst">Canarytokens (Thinkst)</a>, <a href="/wiki/security-tools#t-ossec-wazuh">OSSEC/Wazuh</a>, <a href="/wiki/security-tools#t-elastic-endpoint">Elastic Endpoint</a>, <a href="/wiki/security-tools#t-sysmon">Sysmon</a></li>
+<li><a href="/skills/deploying-decoy-files-for-ransomware-detection/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/deploying-ransomware-canary-files">Deploying Ransomware Canary Files</a></li><li><a href="/wiki/guides/implementing-file-integrity-monitoring-with-aide">Implementing File Integrity Monitoring with AIDE</a></li><li><a href="/wiki/guides/deploying-active-directory-honeytokens">Deploying Active Directory Honeytokens</a></li><li><a href="/wiki/guides/implementing-canary-tokens-for-network-intrusion">Implementing Canary Tokens for Network Intrusion Detection</a></li><li><a href="/wiki/guides/implementing-deception-based-detection-with-canarytoken">Implementing Deception-Based Detection with Canarytoken</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

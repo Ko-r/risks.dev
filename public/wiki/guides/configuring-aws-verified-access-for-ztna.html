@@ -1,0 +1,423 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Configuring AWS Verified Access for ZTNA | risks.dev</title>
+<meta name="description" content="Configure AWS Verified Access to provide VPN-less zero trust network access to internal apps, combining identity trust providers (IAM Identity Center,...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/configuring-aws-verified-access-for-ztna">
+<meta property="og:title" content="Configuring AWS Verified Access for ZTNA | risks.dev">
+<meta property="og:description" content="Configure AWS Verified Access to provide VPN-less zero trust network access to internal apps, combining identity trust providers (IAM Identity Center,...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/configuring-aws-verified-access-for-ztna">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/zero-trust-architecture">Zero trust architecture</a></nav>
+<h1>Configuring AWS Verified Access for ZTNA</h1>
+<p class="lead">Configure AWS Verified Access to provide VPN-less zero trust network access to internal apps, combining identity trust providers (IAM Identity Center, Okta/OIDC), device posture providers (CrowdStrike, Jamf), Cedar policy authoring, and Terraform deployment. Use when replacing VPN access with ZTNA, writing Cedar access policies, or deploying Verified Access instances, groups, and endpoints across AWS accounts.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-architecture">Architecture</a></li><li><a href="#s-core-components">Core Components</a></li><li><a href="#s-cedar-policy-language">Cedar Policy Language</a></li><li><a href="#s-terraform-configuration">Terraform Configuration</a></li><li><a href="#s-multi-account-deployment-with-aws-ram">Multi-Account Deployment with AWS RAM</a></li><li><a href="#s-monitoring-and-logging">Monitoring and Logging</a></li><li><a href="#s-security-best-practices">Security Best Practices</a></li><li><a href="#s-references">References</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 20, 2026: corrected access policies that used functions and device fields that don&#39;t exist, one of which let any Mac in as an administrator.</p>
+</blockquote>
+<h2 id="s-overview">Overview</h2>
+<p>AWS Verified Access is a Zero Trust Network Access (ZTNA) service that provides secure, VPN-less access to corporate applications hosted in AWS. It evaluates each access request in real-time against granular conditional access policies written in the Cedar policy language, ensuring access is granted per-application only when specific security requirements such as user identity and device security posture are met and maintained. Verified Access integrates with AWS IAM Identity Center, third-party identity providers (Okta, CrowdStrike, JumpCloud, Jamf), and device management solutions. For multi-account deployments, AWS Resource Access Manager (RAM) enables sharing Verified Access groups across organizational units.</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When deploying or configuring configuring aws verified access for ztna capabilities in your environment</li>
+<li>When establishing security controls aligned to compliance requirements</li>
+<li>When building or improving security architecture for this domain</li>
+<li>When conducting security assessments that require this implementation</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>AWS account with appropriate IAM permissions</li>
+<li>Identity provider (AWS IAM Identity Center, Okta, or OIDC-compatible)</li>
+<li>Device trust provider (CrowdStrike, Jamf, JumpCloud, or AWS Verified Access native)</li>
+<li>Internal Application Load Balancer (ALB) or network interface endpoint</li>
+<li>Understanding of Cedar policy language</li>
+<li>VPC with application workloads to protect</li>
+</ul>
+<h2 id="s-architecture">Architecture</h2>
+<pre tabindex="0"><code>    End User (Browser)
+         |
+         | HTTPS
+         v
+  +------+--------+
+  | Verified      |
+  | Access        |
+  | Endpoint      |
+  | (Public DNS)  |
+  +------+--------+
+         |
+  +------+--------+
+  | Verified      |  &lt;-- Cedar Access Policies
+  | Access        |  &lt;-- Identity Provider Signals
+  | Instance      |  &lt;-- Device Trust Signals
+  | (Policy       |
+  |  Evaluation)  |
+  +------+--------+
+         |
+  +------+--------+
+  | Verified      |
+  | Access Group  |
+  | (App Group)   |
+  +------+--------+
+         |
+  +------+--------+
+  | Internal ALB  |
+  | or ENI Target |
+  +------+--------+
+         |
+  +------+--------+
+  | Application   |
+  | (Private VPC) |
+  +--------------+</code></pre>
+<h2 id="s-core-components">Core Components</h2>
+<h3 id="s-verified-access-instance">Verified Access Instance</h3>
+<p>The regional entity that evaluates access requests against policies.</p>
+<pre tabindex="0"><code># Create Verified Access Instance via AWS CLI
+aws ec2 create-verified-access-instance \
+  --description &quot;Production Zero Trust Instance&quot; \
+  --tag-specifications 'ResourceType=verified-access-instance,Tags=[{Key=Environment,Value=production}]'</code></pre>
+<h3 id="s-trust-providers">Trust Providers</h3>
+<h4 id="s-identity-trust-provider-aws-iam-identity-center">Identity Trust Provider (AWS IAM Identity Center)</h4>
+<pre tabindex="0"><code># Create identity trust provider
+aws ec2 create-verified-access-trust-provider \
+  --trust-provider-type user \
+  --user-trust-provider-type iam-identity-center \
+  --policy-reference-name &quot;idc&quot; \
+  --description &quot;IAM Identity Center trust provider&quot; \
+  --tag-specifications 'ResourceType=verified-access-trust-provider,Tags=[{Key=Type,Value=identity}]'</code></pre>
+<h4 id="s-identity-trust-provider-oidc-okta">Identity Trust Provider (OIDC - Okta)</h4>
+<pre tabindex="0"><code>aws ec2 create-verified-access-trust-provider \
+  --trust-provider-type user \
+  --user-trust-provider-type oidc \
+  --oidc-options '{
+    &quot;Issuer&quot;: &quot;https://company.okta.com/oauth2/default&quot;,
+    &quot;AuthorizationEndpoint&quot;: &quot;https://company.okta.com/oauth2/default/v1/authorize&quot;,
+    &quot;TokenEndpoint&quot;: &quot;https://company.okta.com/oauth2/default/v1/token&quot;,
+    &quot;UserInfoEndpoint&quot;: &quot;https://company.okta.com/oauth2/default/v1/userinfo&quot;,
+    &quot;ClientId&quot;: &quot;0oa1234567890&quot;,
+    &quot;ClientSecret&quot;: &quot;client-secret-here&quot;,
+    &quot;Scope&quot;: &quot;openid profile groups&quot;
+  }' \
+  --policy-reference-name &quot;okta&quot; \
+  --description &quot;Okta OIDC trust provider&quot;</code></pre>
+<h4 id="s-device-trust-provider-crowdstrike">Device Trust Provider (CrowdStrike)</h4>
+<pre tabindex="0"><code>aws ec2 create-verified-access-trust-provider \
+  --trust-provider-type device \
+  --device-trust-provider-type crowdstrike \
+  --device-options '{
+    &quot;TenantId&quot;: &quot;crowdstrike-tenant-id&quot;,
+    &quot;PublicSigningKeyUrl&quot;: &quot;https://api.crowdstrike.com/zero-trust/v2/certificates&quot;
+  }' \
+  --policy-reference-name &quot;crowdstrike&quot; \
+  --description &quot;CrowdStrike device trust provider&quot;</code></pre>
+<h3 id="s-attach-trust-providers-to-instance">Attach Trust Providers to Instance</h3>
+<pre tabindex="0"><code># Attach identity provider
+aws ec2 attach-verified-access-trust-provider \
+  --verified-access-instance-id vai-0123456789abcdef \
+  --verified-access-trust-provider-id vatp-0123456789abcdef
+
+# Attach device provider
+aws ec2 attach-verified-access-trust-provider \
+  --verified-access-instance-id vai-0123456789abcdef \
+  --verified-access-trust-provider-id vatp-device123456</code></pre>
+<h3 id="s-verified-access-groups">Verified Access Groups</h3>
+<pre tabindex="0"><code># Create a group for web applications
+aws ec2 create-verified-access-group \
+  --verified-access-instance-id vai-0123456789abcdef \
+  --description &quot;Production Web Applications&quot; \
+  --policy-document 'permit(principal, action, resource)
+    when {
+      context.okta.groups.contains(&quot;production-access&quot;) &amp;&amp;
+      context.crowdstrike.assessment.overall &gt; 50
+    };' \
+  --tag-specifications 'ResourceType=verified-access-group,Tags=[{Key=Tier,Value=web}]'</code></pre>
+<h3 id="s-verified-access-endpoints">Verified Access Endpoints</h3>
+<pre tabindex="0"><code># Create endpoint for ALB-backed application
+aws ec2 create-verified-access-endpoint \
+  --verified-access-group-id vag-0123456789abcdef \
+  --endpoint-type load-balancer \
+  --attachment-type vpc \
+  --domain-certificate-arn arn:aws:acm:us-east-1:123456789012:certificate/xxxx \
+  --application-domain app.internal.company.com \
+  --endpoint-domain-prefix myapp \
+  --load-balancer-options '{
+    &quot;LoadBalancerArn&quot;: &quot;arn:aws:elasticloadbalancing:us-east-1:123456789012:loadbalancer/app/internal-alb/xxxx&quot;,
+    &quot;Port&quot;: 443,
+    &quot;Protocol&quot;: &quot;https&quot;,
+    &quot;SubnetIds&quot;: [&quot;subnet-abc123&quot;, &quot;subnet-def456&quot;]
+  }' \
+  --security-group-ids sg-0123456789abcdef \
+  --description &quot;Internal HR Application&quot;</code></pre>
+<h2 id="s-cedar-policy-language">Cedar Policy Language</h2>
+<h3 id="s-policy-basics">Policy Basics</h3>
+<pre tabindex="0"><code>// Allow access for users in the engineering group with compliant devices
+permit(principal, action, resource)
+when {
+    context.okta.groups.contains(&quot;engineering&quot;) &amp;&amp;
+    context.crowdstrike.assessment.overall &gt; 70 &amp;&amp;
+    context.crowdstrike.assessment.sensor_config &gt; 70
+};
+
+// Deny access from unmanaged devices
+forbid(principal, action, resource)
+when {
+    !(context has crowdstrike)
+};</code></pre>
+<h3 id="s-advanced-policy-examples">Advanced Policy Examples</h3>
+<pre tabindex="0"><code>// Contractors can only read, and need a higher device score
+permit(principal, action, resource)
+when {
+    context.okta.groups.contains(&quot;contractors&quot;) &amp;&amp;
+    context.http_request.http_method == &quot;GET&quot; &amp;&amp;
+    context.crowdstrike.assessment.overall &gt; 80
+};
+
+// Restrict admin access to specific user group with high device trust
+permit(principal, action, resource)
+when {
+    context.idc.groups has &quot;ADMINS_GROUP_ID&quot; &amp;&amp;   // IAM Identity Center uses group IDs, not names
+    context.crowdstrike.assessment.overall &gt; 90 &amp;&amp;
+    (context.crowdstrike.platform == &quot;Windows 11&quot; ||
+     context.crowdstrike.platform == &quot;macOS&quot;)
+};
+
+// Allow read-only access for lower trust levels
+permit(principal, action, resource)
+when {
+    context.okta.groups.contains(&quot;read-only&quot;) &amp;&amp;
+    context.crowdstrike.assessment.overall &gt; 30 &amp;&amp;
+    context.http_request.http_method == &quot;GET&quot;
+};</code></pre>
+<h3 id="s-group-level-vs-endpoint-level-policies">Group-Level vs Endpoint-Level Policies</h3>
+<pre tabindex="0"><code>// Group-level policy (applies to all endpoints in the group)
+// Set on the Verified Access Group
+permit(principal, action, resource)
+when {
+    context.okta.groups.contains(&quot;employees&quot;) &amp;&amp;
+    context.crowdstrike.assessment.overall &gt; 50
+};
+
+// Endpoint-level policy (additional restrictions for specific app)
+// Set on the Verified Access Endpoint
+permit(principal, action, resource)
+when {
+    context.okta.groups.contains(&quot;hr-team&quot;) &amp;&amp;
+    context.okta.email like &quot;*@company.com&quot;
+};</code></pre>
+<h2 id="s-terraform-configuration">Terraform Configuration</h2>
+<pre tabindex="0"><code>terraform {
+  required_providers {
+    aws = {
+      source  = &quot;hashicorp/aws&quot;
+      version = &quot;~&gt; 5.0&quot;
+    }
+  }
+}
+
+# Verified Access Instance
+resource &quot;aws_verifiedaccess_instance&quot; &quot;main&quot; {
+  description = &quot;Production Zero Trust Access&quot;
+  tags = {
+    Environment = &quot;production&quot;
+  }
+}
+
+# Identity Trust Provider (OIDC)
+resource &quot;aws_verifiedaccess_trust_provider&quot; &quot;okta&quot; {
+  policy_reference_name    = &quot;okta&quot;
+  trust_provider_type      = &quot;user&quot;
+  user_trust_provider_type = &quot;oidc&quot;
+  description              = &quot;Okta identity provider&quot;
+
+  oidc_options {
+    authorization_endpoint = &quot;https://company.okta.com/oauth2/default/v1/authorize&quot;
+    client_id              = var.okta_client_id
+    client_secret          = var.okta_client_secret
+    issuer                 = &quot;https://company.okta.com/oauth2/default&quot;
+    scope                  = &quot;openid profile groups&quot;
+    token_endpoint         = &quot;https://company.okta.com/oauth2/default/v1/token&quot;
+    user_info_endpoint     = &quot;https://company.okta.com/oauth2/default/v1/userinfo&quot;
+  }
+}
+
+# Device Trust Provider (CrowdStrike)
+resource &quot;aws_verifiedaccess_trust_provider&quot; &quot;crowdstrike&quot; {
+  policy_reference_name     = &quot;crowdstrike&quot;
+  trust_provider_type       = &quot;device&quot;
+  device_trust_provider_type = &quot;crowdstrike&quot;
+  description               = &quot;CrowdStrike device trust&quot;
+
+  device_options {
+    tenant_id = var.crowdstrike_tenant_id
+  }
+}
+
+# Attach providers to instance
+resource &quot;aws_verifiedaccess_instance_trust_provider_attachment&quot; &quot;okta&quot; {
+  verifiedaccess_instance_id       = aws_verifiedaccess_instance.main.id
+  verifiedaccess_trust_provider_id = aws_verifiedaccess_trust_provider.okta.id
+}
+
+resource &quot;aws_verifiedaccess_instance_trust_provider_attachment&quot; &quot;crowdstrike&quot; {
+  verifiedaccess_instance_id       = aws_verifiedaccess_instance.main.id
+  verifiedaccess_trust_provider_id = aws_verifiedaccess_trust_provider.crowdstrike.id
+}
+
+# Verified Access Group
+resource &quot;aws_verifiedaccess_group&quot; &quot;web_apps&quot; {
+  verifiedaccess_instance_id = aws_verifiedaccess_instance.main.id
+  description                = &quot;Production Web Applications&quot;
+
+  policy_document = &lt;&lt;-CEDAR
+    permit(principal, action, resource)
+    when {
+      context.okta.groups.contains(&quot;production-access&quot;) &amp;&amp;
+      context.crowdstrike.assessment.overall &gt; 50
+    };
+  CEDAR
+
+  tags = {
+    Tier = &quot;web&quot;
+  }
+}
+
+# Verified Access Endpoint
+resource &quot;aws_verifiedaccess_endpoint&quot; &quot;internal_app&quot; {
+  verified_access_group_id = aws_verifiedaccess_group.web_apps.id
+  endpoint_type            = &quot;load-balancer&quot;
+  attachment_type          = &quot;vpc&quot;
+  domain_certificate_arn   = aws_acm_certificate.app.arn
+  application_domain       = &quot;app.internal.company.com&quot;
+  endpoint_domain_prefix   = &quot;myapp&quot;
+  description              = &quot;Internal Application&quot;
+
+  load_balancer_options {
+    load_balancer_arn = aws_lb.internal.arn
+    port              = 443
+    protocol          = &quot;https&quot;
+    subnet_ids        = var.private_subnet_ids
+  }
+
+  security_group_ids = [aws_security_group.verified_access.id]
+
+  policy_document = &lt;&lt;-CEDAR
+    permit(principal, action, resource)
+    when {
+      context.okta.groups.contains(&quot;app-users&quot;)
+    };
+  CEDAR
+}
+
+# Logging configuration
+resource &quot;aws_verifiedaccess_instance_logging_configuration&quot; &quot;main&quot; {
+  verifiedaccess_instance_id = aws_verifiedaccess_instance.main.id
+
+  access_logs {
+    cloudwatch_logs {
+      enabled   = true
+      log_group = aws_cloudwatch_log_group.verified_access.name
+    }
+    s3 {
+      enabled     = true
+      bucket_name = aws_s3_bucket.access_logs.id
+      prefix      = &quot;verified-access/&quot;
+    }
+  }
+}
+
+resource &quot;aws_cloudwatch_log_group&quot; &quot;verified_access&quot; {
+  name              = &quot;/aws/verified-access/production&quot;
+  retention_in_days = 90
+}</code></pre>
+<h2 id="s-multi-account-deployment-with-aws-ram">Multi-Account Deployment with AWS RAM</h2>
+<pre tabindex="0"><code># Share Verified Access Group across accounts via RAM
+resource &quot;aws_ram_resource_share&quot; &quot;verified_access&quot; {
+  name                      = &quot;verified-access-share&quot;
+  allow_external_principals = false
+}
+
+resource &quot;aws_ram_resource_association&quot; &quot;group_share&quot; {
+  resource_arn       = aws_verifiedaccess_group.web_apps.verified_access_group_arn
+  resource_share_arn = aws_ram_resource_share.verified_access.arn
+}
+
+resource &quot;aws_ram_principal_association&quot; &quot;workload_ou&quot; {
+  principal          = &quot;arn:aws:organizations::123456789012:ou/o-xxxx/ou-xxxx-xxxxxxxx&quot;
+  resource_share_arn = aws_ram_resource_share.verified_access.arn
+}</code></pre>
+<h2 id="s-monitoring-and-logging">Monitoring and Logging</h2>
+<pre tabindex="0"><code># Query access logs in CloudWatch
+aws logs filter-log-events \
+  --log-group-name /aws/verified-access/production \
+  --filter-pattern '{ $.status_code = &quot;403&quot; }' \
+  --start-time $(date -d '1 hour ago' +%s000)
+
+# CloudWatch alarm for access denials
+aws cloudwatch put-metric-alarm \
+  --alarm-name &quot;VerifiedAccess-HighDenialRate&quot; \
+  --metric-name &quot;AccessDenied&quot; \
+  --namespace &quot;AWS/VerifiedAccess&quot; \
+  --statistic Sum \
+  --period 300 \
+  --threshold 100 \
+  --comparison-operator GreaterThanThreshold \
+  --evaluation-periods 2 \
+  --alarm-actions arn:aws:sns:us-east-1:123456789012:security-alerts</code></pre>
+<h2 id="s-security-best-practices">Security Best Practices</h2>
+<ol>
+<li><strong>Layer policies</strong>: Use group-level policies for broad controls and endpoint-level for app-specific restrictions</li>
+<li><strong>Require device trust</strong>: Always include device posture checks in Cedar policies</li>
+<li><strong>Enable access logging</strong>: Send to both CloudWatch and S3 for real-time monitoring and long-term retention</li>
+<li><strong>Use RAM for multi-account</strong>: Share groups across OUs instead of duplicating configuration</li>
+<li><strong>Rotate OIDC secrets</strong>: Automate client secret rotation via Secrets Manager</li>
+<li><strong>Test policies in non-production</strong>: Validate Cedar policies before production deployment</li>
+<li><strong>Set high device trust thresholds</strong>: Require overall score above 70 for production access</li>
+<li><strong>Monitor for policy drift</strong>: Use AWS Config rules to detect unauthorized changes</li>
+</ol>
+<h2 id="s-references">References</h2>
+<ul>
+<li><a href="https://docs.aws.amazon.com/verified-access/" rel="nofollow noopener">AWS Verified Access Documentation</a></li>
+<li><a href="https://www.cedarpolicy.com/" rel="nofollow noopener">Cedar Policy Language</a></li>
+<li><a href="https://aws.amazon.com/blogs/networking-and-content-delivery/building-zero-trust-access-across-multi-account-aws-environments/" rel="nofollow noopener">Building Zero Trust Across Multi-Account AWS Environments</a></li>
+<li><a href="https://medium.com/@chaim_sanders/a-visual-guide-to-setting-up-aws-verified-access-1333466f7222" rel="nofollow noopener">Visual Guide to AWS Verified Access Setup</a></li>
+<li><a href="https://csrc.nist.gov/publications/detail/sp/800-207/final" rel="nofollow noopener">NIST SP 800-207 Zero Trust Architecture</a></li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/zero-trust-architecture">Zero trust architecture</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>configuring-aws-verified-access-for-ztna</code></li>
+<li>MITRE ATT&amp;CK: T1078.004, T1133, T1021.007</li>
+<li>NIST CSF: PR.AA-01, PR.AA-05, PR.IR-01, GV.PO-01</li>
+<li><a href="/skills/configuring-aws-verified-access-for-ztna/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/implementing-device-posture-assessment-in-zero-trust">Implementing Device Posture Assessment in Zero Trust</a></li><li><a href="/wiki/guides/implementing-identity-verification-for-zero-trust">Implementing Identity Verification for Zero Trust</a></li><li><a href="/wiki/guides/configuring-zscaler-private-access-for-ztna">Configuring Zscaler Private Access for ZTNA</a></li><li><a href="/wiki/guides/deploying-cloudflare-access-for-zero-trust">Deploying Cloudflare Access for Zero Trust</a></li><li><a href="/wiki/guides/deploying-palo-alto-prisma-access-zero-trust">Deploying Palo Alto Prisma Access Zero Trust</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

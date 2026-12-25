@@ -1,0 +1,325 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Detecting Attacks on Historian Servers | risks.dev</title>
+<meta name="description" content="Detect cyber attacks on OT historian servers (OSIsoft PI, Ignition, GE Proficy, Wonderware InSQL) using a Python detector that flags unauthorized...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/detecting-attacks-on-historian-servers">
+<meta property="og:title" content="Detecting Attacks on Historian Servers | risks.dev">
+<meta property="og:description" content="Detect cyber attacks on OT historian servers (OSIsoft PI, Ignition, GE Proficy, Wonderware InSQL) using a Python detector that flags unauthorized...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/detecting-attacks-on-historian-servers">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/ot-ics-security">OT and ICS security</a></nav>
+<h1>Detecting Attacks on Historian Servers</h1>
+<p class="lead">Detect cyber attacks on OT historian servers (OSIsoft PI, Ignition, GE Proficy, Wonderware InSQL) using a Python detector that flags unauthorized queries, data manipulation, and lateral-movement indicators as historians pivot between IT and OT networks. Use when monitoring historians bridging IT/OT zones for compromise, investigating historian-specific CVE exploitation, or validating historian data integrity after a suspected OT incident.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When monitoring historian servers that bridge IT and OT networks for compromise indicators</li>
+<li>When detecting unauthorized queries or data manipulation in process historian databases</li>
+<li>When investigating lateral movement through historian servers between IT and OT zones</li>
+<li>When responding to alerts about exploitation of historian-specific vulnerabilities (CVE-2025-0921)</li>
+<li>When validating historian data integrity after a suspected OT security incident</li>
+</ul>
+<p><strong>Do not use</strong> for general database security monitoring (see database security skills), for historian deployment and configuration, or for IT-only data warehouse security.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Historian server inventory (OSIsoft PI, Ignition, GE Proficy, Wonderware InSQL)</li>
+<li>Network monitoring on historian network segments (both IT-facing and OT-facing interfaces)</li>
+<li>Historian API access for data integrity validation</li>
+<li>Baseline of normal historian query patterns (which applications query which tags)</li>
+<li>Understanding of historian architecture (data sources, interfaces, client connections)</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-monitor-historian-for-attack-indicators">Step 1: Monitor Historian for Attack Indicators</h3>
+<pre tabindex="0"><code>#!/usr/bin/env python3
+&quot;&quot;&quot;OT Historian Attack Detector.
+
+Monitors historian servers for unauthorized access, data manipulation,
+lateral movement indicators, and exploitation of historian-specific
+vulnerabilities. Supports OSIsoft PI and Ignition platforms.
+&quot;&quot;&quot;
+
+import json
+import sys
+from collections import defaultdict
+from datetime import datetime, timedelta
+from typing import Dict, List, Optional
+
+try:
+    import requests
+except ImportError:
+    print(&quot;Install requests: pip install requests&quot;)
+    sys.exit(1)
+
+
+class HistorianAttackDetector:
+    &quot;&quot;&quot;Detects attacks targeting OT historian servers.&quot;&quot;&quot;
+
+    def __init__(self, historian_type: str, historian_url: str,
+                 api_credentials: dict, verify_ssl: bool = False):
+        self.historian_type = historian_type
+        self.historian_url = historian_url.rstrip(&quot;/&quot;)
+        self.credentials = api_credentials
+        self.verify_ssl = verify_ssl
+        self.alerts = []
+        self.authorized_clients = set()
+        self.authorized_queries = {}
+
+    def set_baseline(self, authorized_clients: List[str],
+                     authorized_query_patterns: Dict[str, List[str]]):
+        &quot;&quot;&quot;Set baseline of authorized historian clients and query patterns.&quot;&quot;&quot;
+        self.authorized_clients = set(authorized_clients)
+        self.authorized_queries = authorized_query_patterns
+
+    def check_active_connections(self) -&gt; List[dict]:
+        &quot;&quot;&quot;Check for unauthorized connections to historian.&quot;&quot;&quot;
+        connections = []
+
+        if self.historian_type == &quot;osisoft_pi&quot;:
+            try:
+                resp = requests.get(
+                    f&quot;{self.historian_url}/piwebapi/system/status&quot;,
+                    auth=(self.credentials.get(&quot;username&quot;), self.credentials.get(&quot;password&quot;)),
+                    verify=self.verify_ssl,
+                    timeout=10,
+                )
+                if resp.status_code == 200:
+                    data = resp.json()
+                    connections = data.get(&quot;ConnectedClients&quot;, [])
+            except requests.RequestException as e:
+                print(f&quot;[!] PI Web API error: {e}&quot;)
+
+        elif self.historian_type == &quot;ignition&quot;:
+            try:
+                resp = requests.get(
+                    f&quot;{self.historian_url}/data/status/connections&quot;,
+                    headers={&quot;Authorization&quot;: f&quot;Bearer {self.credentials.get('token')}&quot;},
+                    verify=self.verify_ssl,
+                    timeout=10,
+                )
+                if resp.status_code == 200:
+                    connections = resp.json().get(&quot;connections&quot;, [])
+            except requests.RequestException as e:
+                print(f&quot;[!] Ignition API error: {e}&quot;)
+
+        # Check for unauthorized clients
+        for conn in connections:
+            client_ip = conn.get(&quot;client_ip&quot;, conn.get(&quot;address&quot;, &quot;&quot;))
+            if self.authorized_clients and client_ip not in self.authorized_clients:
+                self.alerts.append({
+                    &quot;severity&quot;: &quot;HIGH&quot;,
+                    &quot;type&quot;: &quot;UNAUTHORIZED_HISTORIAN_CLIENT&quot;,
+                    &quot;timestamp&quot;: datetime.now().isoformat(),
+                    &quot;source_ip&quot;: client_ip,
+                    &quot;details&quot;: f&quot;Unauthorized client {client_ip} connected to {self.historian_type} historian&quot;,
+                    &quot;mitre&quot;: &quot;T0802 - Automated Collection&quot;,
+                })
+
+        return connections
+
+    def check_data_integrity(self, tags: List[str], hours_back: int = 24):
+        &quot;&quot;&quot;Check historian data for manipulation indicators.&quot;&quot;&quot;
+        print(f&quot;[*] Checking data integrity for {len(tags)} tags over last {hours_back}h&quot;)
+
+        integrity_issues = []
+        for tag in tags:
+            try:
+                if self.historian_type == &quot;osisoft_pi&quot;:
+                    resp = requests.get(
+                        f&quot;{self.historian_url}/piwebapi/streams/{tag}/recorded&quot;,
+                        params={&quot;startTime&quot;: f&quot;*-{hours_back}h&quot;, &quot;endTime&quot;: &quot;*&quot;},
+                        auth=(self.credentials.get(&quot;username&quot;), self.credentials.get(&quot;password&quot;)),
+                        verify=self.verify_ssl,
+                        timeout=15,
+                    )
+                    if resp.status_code == 200:
+                        items = resp.json().get(&quot;Items&quot;, [])
+                        # Check for suspicious patterns
+                        if len(items) == 0:
+                            integrity_issues.append({
+                                &quot;tag&quot;: tag, &quot;issue&quot;: &quot;NO_DATA&quot;,
+                                &quot;detail&quot;: &quot;No data points in expected timeframe - possible deletion&quot;,
+                            })
+                        else:
+                            values = [i.get(&quot;Value&quot;, 0) for i in items if isinstance(i.get(&quot;Value&quot;), (int, float))]
+                            if values and len(set(values)) == 1 and len(values) &gt; 100:
+                                integrity_issues.append({
+                                    &quot;tag&quot;: tag, &quot;issue&quot;: &quot;FLATLINE&quot;,
+                                    &quot;detail&quot;: f&quot;Constant value {values[0]} for {len(values)} points - possible replay/spoofing&quot;,
+                                })
+            except requests.RequestException:
+                pass
+
+        for issue in integrity_issues:
+            self.alerts.append({
+                &quot;severity&quot;: &quot;HIGH&quot;,
+                &quot;type&quot;: f&quot;DATA_INTEGRITY_{issue['issue']}&quot;,
+                &quot;timestamp&quot;: datetime.now().isoformat(),
+                &quot;tag&quot;: issue[&quot;tag&quot;],
+                &quot;details&quot;: issue[&quot;detail&quot;],
+                &quot;mitre&quot;: &quot;T0809 - Data Destruction&quot; if issue[&quot;issue&quot;] == &quot;NO_DATA&quot; else &quot;T0832 - Manipulation of View&quot;,
+            })
+
+        return integrity_issues
+
+    def check_lateral_movement_indicators(self):
+        &quot;&quot;&quot;Check for indicators of historian being used as pivot point.&quot;&quot;&quot;
+        indicators = []
+
+        # Check 1: Historian making outbound connections to Level 1 devices
+        # (Historian should receive data, not initiate connections to PLCs)
+        indicators.append({
+            &quot;check&quot;: &quot;Outbound connections to PLC subnets&quot;,
+            &quot;description&quot;: &quot;Historian initiating connections to Level 1 devices may indicate compromise&quot;,
+            &quot;detection&quot;: &quot;Monitor firewall logs for historian IP connecting to PLC ports (502, 102, 44818)&quot;,
+        })
+
+        # Check 2: New processes or services on historian
+        indicators.append({
+            &quot;check&quot;: &quot;Unauthorized processes on historian server&quot;,
+            &quot;description&quot;: &quot;Attackers may install tools on historian for lateral movement&quot;,
+            &quot;detection&quot;: &quot;Monitor process creation events (Sysmon EventID 1) on historian&quot;,
+        })
+
+        # Check 3: Unusual authentication to historian
+        indicators.append({
+            &quot;check&quot;: &quot;Authentication from unexpected sources&quot;,
+            &quot;description&quot;: &quot;Compromised IT systems authenticating to historian for pivoting&quot;,
+            &quot;detection&quot;: &quot;Monitor Windows Security Event 4624 for logons from non-baseline sources&quot;,
+        })
+
+        return indicators
+
+    def generate_report(self):
+        &quot;&quot;&quot;Generate historian attack detection report.&quot;&quot;&quot;
+        print(f&quot;\n{'='*70}&quot;)
+        print(&quot;HISTORIAN ATTACK DETECTION REPORT&quot;)
+        print(f&quot;{'='*70}&quot;)
+        print(f&quot;Historian Type: {self.historian_type}&quot;)
+        print(f&quot;Historian URL: {self.historian_url}&quot;)
+        print(f&quot;Report Time: {datetime.now().isoformat()}&quot;)
+        print(f&quot;Total Alerts: {len(self.alerts)}&quot;)
+
+        if self.alerts:
+            print(f&quot;\n--- ALERTS ---&quot;)
+            for alert in self.alerts:
+                print(f&quot;\n  [{alert['severity']}] {alert['type']}&quot;)
+                print(f&quot;    Time: {alert['timestamp']}&quot;)
+                print(f&quot;    Detail: {alert['details']}&quot;)
+                print(f&quot;    MITRE ICS: {alert.get('mitre', 'N/A')}&quot;)
+
+        print(f&quot;\n--- LATERAL MOVEMENT CHECKS ---&quot;)
+        for indicator in self.check_lateral_movement_indicators():
+            print(f&quot;\n  Check: {indicator['check']}&quot;)
+            print(f&quot;    Risk: {indicator['description']}&quot;)
+            print(f&quot;    Detection: {indicator['detection']}&quot;)
+
+
+if __name__ == &quot;__main__&quot;:
+    detector = HistorianAttackDetector(
+        historian_type=&quot;osisoft_pi&quot;,
+        historian_url=&quot;https://pi-server.plant.local&quot;,
+        api_credentials={&quot;username&quot;: &quot;pi_reader&quot;, &quot;password&quot;: &quot;api_key_here&quot;},
+    )
+
+    detector.set_baseline(
+        authorized_clients=[&quot;10.10.2.10&quot;, &quot;10.10.2.20&quot;, &quot;10.10.3.50&quot;, &quot;10.10.150.10&quot;],
+        authorized_query_patterns={},
+    )
+
+    detector.check_active_connections()
+    detector.check_data_integrity(tags=[&quot;REACTOR_01.TEMP&quot;, &quot;PUMP_03.FLOW&quot;], hours_back=24)
+    detector.generate_report()</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>OT Historian</td>
+<td>Database server (OSIsoft PI, Ignition, Wonderware) storing time-series process data from SCADA/DCS systems</td>
+</tr>
+<tr>
+<td>Pivot Point</td>
+<td>Historian&#39;s position between IT and OT networks makes it a prime target for attackers to move between zones</td>
+</tr>
+<tr>
+<td>Data Replay Attack</td>
+<td>Feeding historical data to an HMI to mask real-time process manipulation (Stuxnet technique)</td>
+</tr>
+<tr>
+<td>OSIsoft PI</td>
+<td>Most widely deployed OT historian, used by 65% of Global 500 process companies</td>
+</tr>
+<tr>
+<td>Ignition</td>
+<td>Inductive Automation SCADA platform with historian module, increasingly targeted due to Python scripting capabilities</td>
+</tr>
+<tr>
+<td>CVE-2025-0921</td>
+<td>Ignition SCADA privileged file system vulnerability allowing escalation through malicious project files</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>HISTORIAN ATTACK DETECTION REPORT
+====================================
+Historian: [type and hostname]
+Date: YYYY-MM-DD
+
+CONNECTION ANALYSIS:
+  Authorized Clients: [count]
+  Unauthorized Clients Detected: [count with IPs]
+
+DATA INTEGRITY:
+  Tags Checked: [count]
+  Integrity Issues: [count]
+  Flatline Detections: [count]
+  Data Gaps: [count]
+
+LATERAL MOVEMENT INDICATORS:
+  Outbound PLC Connections: [found/not found]
+  Unauthorized Processes: [found/not found]
+  Anomalous Authentication: [found/not found]</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/ot-ics-security">OT and ICS security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>detecting-attacks-on-historian-servers</code></li>
+<li>MITRE ATT&amp;CK: T0811, T0882, T0888, T0846, T0859</li>
+<li>NIST CSF: PR.IR-01, DE.CM-01, ID.AM-05, GV.OC-02</li>
+<li><a href="/skills/detecting-attacks-on-historian-servers/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/securing-historian-server-in-ot-environment">Securing Historian Server in OT Environment</a></li><li><a href="/wiki/guides/detecting-anomalies-in-industrial-control-systems">Detecting Anomalies in Industrial Control Systems</a></li><li><a href="/wiki/guides/detecting-attacks-on-scada-systems">Detecting Attacks on SCADA Systems</a></li><li><a href="/wiki/guides/detecting-dnp3-protocol-anomalies">Detecting DNP3 Protocol Anomalies</a></li><li><a href="/wiki/guides/detecting-modbus-command-injection-attacks">Detecting Modbus Command Injection Attacks</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

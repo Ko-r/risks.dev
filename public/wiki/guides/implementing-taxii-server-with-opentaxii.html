@@ -1,0 +1,372 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Implementing TAXII Server with OpenTAXII | risks.dev</title>
+<meta name="description" content="Deploy and configure a TAXII 2.1 server (Medallion) with Docker, publish and consume STIX 2.1 bundles across collections, and integrate the feed with...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/implementing-taxii-server-with-opentaxii">
+<meta property="og:title" content="Implementing TAXII Server with OpenTAXII | risks.dev">
+<meta property="og:description" content="Deploy and configure a TAXII 2.1 server (Medallion) with Docker, publish and consume STIX 2.1 bundles across collections, and integrate the feed with...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/implementing-taxii-server-with-opentaxii">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/threat-intelligence">Threat intelligence</a></nav>
+<h1>Implementing TAXII Server with OpenTAXII</h1>
+<p class="lead">Deploy and configure a TAXII 2.1 server (Medallion) with Docker, publish and consume STIX 2.1 bundles across collections, and integrate the feed with SIEM/SOAR platforms for automated indicator exchange between organizations. Use when standing up a TAXII server to share threat intel, configuring collections for CTI feeds, or automating STIX indicator ingestion into a SIEM/SOAR.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-validation-criteria">Validation Criteria</a></li><li><a href="#s-references">References</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 19, 2026: installs now use fixed versions and check downloads before running them; added imports that a Python sample needs to run.</p>
+</blockquote>
+<h2 id="s-overview">Overview</h2>
+<p>TAXII (Trusted Automated eXchange of Intelligence Information) is an OASIS standard protocol for exchanging cyber threat intelligence over HTTPS. OpenTAXII is an open-source TAXII server implementation by EclecticIQ that supports TAXII 1.x, while the OASIS cti-taxii-server provides a TAXII 2.1 reference implementation. This skill covers deploying a TAXII server, configuring collections for threat intelligence feeds, publishing STIX 2.1 bundles, and integrating with SIEM/SOAR platforms for automated indicator ingestion.</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When deploying or configuring implementing taxii server with opentaxii capabilities in your environment</li>
+<li>When establishing security controls aligned to compliance requirements</li>
+<li>When building or improving security architecture for this domain</li>
+<li>When conducting security assessments that require this implementation</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Python 3.9+ with <code>medallion</code>, <code>stix2</code>, <code>taxii2-client</code>, <code>opentaxii</code>, <code>cabby</code> libraries</li>
+<li>Docker and Docker Compose for containerized deployment</li>
+<li>Understanding of STIX 2.1 objects (Indicator, Malware, Attack Pattern, Relationship)</li>
+<li>Familiarity with REST APIs and HTTPS configuration</li>
+<li>TLS certificates for production deployment</li>
+</ul>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<h3 id="s-taxii-2-1-architecture">TAXII 2.1 Architecture</h3>
+<p>TAXII 2.1 defines three services: Discovery (find available API roots), API Root (entry point for collections), and Collections (repositories of CTI objects). Collections support two access models: the Collection endpoint allows consumers to poll for objects, and the Status endpoint tracks the result of add operations. TAXII uses HTTP content negotiation with <code>application/taxii+json;version=2.1</code>.</p>
+<h3 id="s-sharing-models">Sharing Models</h3>
+<p>TAXII supports hub-and-spoke (central server distributes to consumers), peer-to-peer (bidirectional sharing between partners), and source-subscriber (producer publishes, consumers subscribe) models. Each collection can have read-only, write-only, or read-write access controls.</p>
+<h3 id="s-stix-2-1-content">STIX 2.1 Content</h3>
+<p>TAXII transports STIX 2.1 bundles containing Structured Threat Information objects: Indicators (detection patterns), Observed Data, Malware, Attack Patterns, Threat Actors, Intrusion Sets, Campaigns, Relationships, and Sightings. Each object has a unique STIX ID, creation/modification timestamps, and optional TLP marking definitions.</p>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-deploy-taxii-2-1-server-with-medallion">Step 1: Deploy TAXII 2.1 Server with Medallion</h3>
+<pre tabindex="0"><code># Install medallion (OASIS reference implementation)
+# pip install medallion
+
+# medallion_config.json
+import json
+
+config = {
+    &quot;backend&quot;: {
+        &quot;module_class&quot;: &quot;MemoryBackend&quot;,
+        &quot;filename&quot;: &quot;taxii_data.json&quot;
+    },
+    &quot;users&quot;: {
+        &quot;admin&quot;: &quot;admin_password_change_me&quot;,
+        &quot;analyst&quot;: &quot;analyst_password_change_me&quot;,
+        &quot;readonly&quot;: &quot;readonly_password_change_me&quot;
+    },
+    &quot;taxii&quot;: {
+        &quot;max_content_length&quot;: 10485760
+    }
+}
+
+# Create initial data store
+taxii_data = {
+    &quot;discovery&quot;: {
+        &quot;title&quot;: &quot;Threat Intelligence TAXII Server&quot;,
+        &quot;description&quot;: &quot;TAXII 2.1 server for sharing CTI indicators&quot;,
+        &quot;contact&quot;: &quot;soc@organization.com&quot;,
+        &quot;default&quot;: &quot;https://taxii.organization.com/api/&quot;,
+        &quot;api_roots&quot;: [&quot;https://taxii.organization.com/api/&quot;]
+    },
+    &quot;api_roots&quot;: {
+        &quot;api&quot;: {
+            &quot;title&quot;: &quot;Threat Intelligence API Root&quot;,
+            &quot;description&quot;: &quot;Primary API root for threat intelligence sharing&quot;,
+            &quot;versions&quot;: [&quot;application/taxii+json;version=2.1&quot;],
+            &quot;max_content_length&quot;: 10485760,
+            &quot;collections&quot;: {
+                &quot;malware-iocs&quot;: {
+                    &quot;id&quot;: &quot;91a7b528-80eb-42ed-a74d-c6fbd5a26116&quot;,
+                    &quot;title&quot;: &quot;Malware IOCs&quot;,
+                    &quot;description&quot;: &quot;Indicators of compromise from malware analysis&quot;,
+                    &quot;can_read&quot;: True,
+                    &quot;can_write&quot;: True,
+                    &quot;media_types&quot;: [&quot;application/stix+json;version=2.1&quot;]
+                },
+                &quot;apt-intelligence&quot;: {
+                    &quot;id&quot;: &quot;52892447-4d7e-4f70-b94a-5460e242dd23&quot;,
+                    &quot;title&quot;: &quot;APT Intelligence&quot;,
+                    &quot;description&quot;: &quot;Advanced persistent threat group intelligence&quot;,
+                    &quot;can_read&quot;: True,
+                    &quot;can_write&quot;: True,
+                    &quot;media_types&quot;: [&quot;application/stix+json;version=2.1&quot;]
+                },
+                &quot;phishing-indicators&quot;: {
+                    &quot;id&quot;: &quot;64993447-4d7e-4f70-b94a-5460e242ee34&quot;,
+                    &quot;title&quot;: &quot;Phishing Indicators&quot;,
+                    &quot;description&quot;: &quot;Phishing URLs, domains, and email indicators&quot;,
+                    &quot;can_read&quot;: True,
+                    &quot;can_write&quot;: True,
+                    &quot;media_types&quot;: [&quot;application/stix+json;version=2.1&quot;]
+                }
+            }
+        }
+    }
+}
+
+with open(&quot;medallion_config.json&quot;, &quot;w&quot;) as f:
+    json.dump(config, f, indent=2)
+with open(&quot;taxii_data.json&quot;, &quot;w&quot;) as f:
+    json.dump(taxii_data, f, indent=2)
+print(&quot;[+] TAXII server configuration created&quot;)</code></pre>
+<h3 id="s-step-2-docker-deployment">Step 2: Docker Deployment</h3>
+<pre tabindex="0"><code># docker-compose.yml
+version: '3.8'
+services:
+  taxii-server:
+    image: python:3.11-slim
+    container_name: taxii-server
+    working_dir: /app
+    volumes:
+      - ./medallion_config.json:/app/medallion_config.json
+      - ./taxii_data.json:/app/taxii_data.json
+      - ./certs:/app/certs
+    ports:
+      - &quot;6100:6100&quot;
+    command: &gt;
+      bash -c &quot;pip install medallion==3.0.0 &amp;&amp;
+      medallion --host 0.0.0.0 --port 6100
+      /app/medallion_config.json&quot;
+    restart: unless-stopped
+    healthcheck:
+      test: [&quot;CMD&quot;, &quot;curl&quot;, &quot;-f&quot;, &quot;http://localhost:6100/taxii2/&quot;]
+      interval: 30s
+      timeout: 10s
+      retries: 3</code></pre>
+<h3 id="s-step-3-publish-stix-2-1-objects-to-collections">Step 3: Publish STIX 2.1 Objects to Collections</h3>
+<pre tabindex="0"><code>from stix2 import Indicator, Malware, Relationship, Bundle, TLP_WHITE
+from taxii2client.v21 import Server, Collection, as_pages
+import json
+from datetime import datetime
+
+class TAXIIPublisher:
+    def __init__(self, server_url, username, password):
+        self.server = Server(
+            server_url,
+            user=username,
+            password=password,
+        )
+
+    def list_collections(self):
+        &quot;&quot;&quot;List all available collections.&quot;&quot;&quot;
+        api_root = self.server.api_roots[0]
+        for collection in api_root.collections:
+            print(f&quot;  [{collection.id}] {collection.title} &quot;
+                  f&quot;(read={collection.can_read}, write={collection.can_write})&quot;)
+        return api_root.collections
+
+    def publish_indicators(self, collection_id, indicators):
+        &quot;&quot;&quot;Publish STIX indicators to a TAXII collection.&quot;&quot;&quot;
+        api_root = self.server.api_roots[0]
+        collection = Collection(
+            f&quot;{api_root.url}collections/{collection_id}/&quot;,
+            user=self.server._user,
+            password=self.server._password,
+        )
+        bundle = Bundle(objects=indicators)
+        response = collection.add_objects(bundle.serialize())
+        print(f&quot;[+] Published {len(indicators)} objects to {collection_id}&quot;)
+        print(f&quot;    Status: {response.status}&quot;)
+        return response
+
+    def create_malware_indicators(self):
+        &quot;&quot;&quot;Create sample STIX malware indicators.&quot;&quot;&quot;
+        malware = Malware(
+            name=&quot;SUNBURST&quot;,
+            description=&quot;Backdoor used in SolarWinds supply chain attack (2020). &quot;
+                        &quot;Trojanized SolarWinds.Orion.Core.BusinessLayer.dll module.&quot;,
+            malware_types=[&quot;backdoor&quot;, &quot;trojan&quot;],
+            is_family=True,
+            object_marking_refs=[TLP_WHITE],
+        )
+
+        indicator_hash = Indicator(
+            name=&quot;SUNBURST SHA-256 Hash&quot;,
+            description=&quot;SHA-256 hash of trojanized SolarWinds Orion DLL&quot;,
+            pattern=&quot;[file:hashes.'SHA-256' = &quot;
+                    &quot;'32519b85c0b422e4656de6e6c41878e95fd95026267daab4215ee59c107d6c77']&quot;,
+            pattern_type=&quot;stix&quot;,
+            valid_from=datetime(2020, 12, 13),
+            indicator_types=[&quot;malicious-activity&quot;],
+            object_marking_refs=[TLP_WHITE],
+        )
+
+        indicator_domain = Indicator(
+            name=&quot;SUNBURST C2 Domain Pattern&quot;,
+            description=&quot;DGA domain pattern used by SUNBURST for C2&quot;,
+            pattern=&quot;[domain-name:value MATCHES &quot;
+                    &quot;'^[a-z0-9]{4,}\\.appsync-api\\..*\\.avsvmcloud\\.com$']&quot;,
+            pattern_type=&quot;stix&quot;,
+            valid_from=datetime(2020, 12, 13),
+            indicator_types=[&quot;malicious-activity&quot;],
+            object_marking_refs=[TLP_WHITE],
+        )
+
+        rel = Relationship(
+            relationship_type=&quot;indicates&quot;,
+            source_ref=indicator_hash.id,
+            target_ref=malware.id,
+        )
+
+        return [malware, indicator_hash, indicator_domain, rel]
+
+publisher = TAXIIPublisher(
+    &quot;https://taxii.organization.com/taxii2/&quot;,
+    &quot;admin&quot;, &quot;admin_password_change_me&quot;
+)
+collections = publisher.list_collections()
+indicators = publisher.create_malware_indicators()
+publisher.publish_indicators(&quot;91a7b528-80eb-42ed-a74d-c6fbd5a26116&quot;, indicators)</code></pre>
+<h3 id="s-step-4-consume-intelligence-from-taxii-collections">Step 4: Consume Intelligence from TAXII Collections</h3>
+<pre tabindex="0"><code>from taxii2client.v21 import Server, Collection, as_pages
+import json
+
+class TAXIIConsumer:
+    def __init__(self, server_url, username, password):
+        self.server = Server(server_url, user=username, password=password)
+
+    def poll_collection(self, collection_id, added_after=None):
+        &quot;&quot;&quot;Poll a collection for new STIX objects.&quot;&quot;&quot;
+        api_root = self.server.api_roots[0]
+        collection = Collection(
+            f&quot;{api_root.url}collections/{collection_id}/&quot;,
+            user=self.server._user,
+            password=self.server._password,
+        )
+
+        kwargs = {}
+        if added_after:
+            kwargs[&quot;added_after&quot;] = added_after
+
+        all_objects = []
+        for bundle in as_pages(collection.get_objects, per_request=50, **kwargs):
+            objects = json.loads(bundle).get(&quot;objects&quot;, [])
+            all_objects.extend(objects)
+
+        indicators = [o for o in all_objects if o.get(&quot;type&quot;) == &quot;indicator&quot;]
+        malware = [o for o in all_objects if o.get(&quot;type&quot;) == &quot;malware&quot;]
+        relationships = [o for o in all_objects if o.get(&quot;type&quot;) == &quot;relationship&quot;]
+
+        print(f&quot;[+] Polled {len(all_objects)} objects: &quot;
+              f&quot;{len(indicators)} indicators, {len(malware)} malware, &quot;
+              f&quot;{len(relationships)} relationships&quot;)
+        return all_objects
+
+    def extract_iocs_for_siem(self, stix_objects):
+        &quot;&quot;&quot;Extract IOCs from STIX objects for SIEM ingestion.&quot;&quot;&quot;
+        iocs = []
+        for obj in stix_objects:
+            if obj.get(&quot;type&quot;) == &quot;indicator&quot;:
+                pattern = obj.get(&quot;pattern&quot;, &quot;&quot;)
+                iocs.append({
+                    &quot;id&quot;: obj.get(&quot;id&quot;),
+                    &quot;name&quot;: obj.get(&quot;name&quot;, &quot;&quot;),
+                    &quot;pattern&quot;: pattern,
+                    &quot;valid_from&quot;: obj.get(&quot;valid_from&quot;, &quot;&quot;),
+                    &quot;indicator_types&quot;: obj.get(&quot;indicator_types&quot;, []),
+                    &quot;confidence&quot;: obj.get(&quot;confidence&quot;, 0),
+                })
+        return iocs
+
+consumer = TAXIIConsumer(
+    &quot;https://taxii.organization.com/taxii2/&quot;,
+    &quot;analyst&quot;, &quot;analyst_password_change_me&quot;
+)
+objects = consumer.poll_collection(&quot;91a7b528-80eb-42ed-a74d-c6fbd5a26116&quot;)
+iocs = consumer.extract_iocs_for_siem(objects)</code></pre>
+<h3 id="s-step-5-integrate-with-siem-soar">Step 5: Integrate with SIEM/SOAR</h3>
+<pre tabindex="0"><code>import os
+import requests
+
+def push_to_splunk(iocs, splunk_url, hec_token):
+    &quot;&quot;&quot;Push extracted IOCs to Splunk via HEC.&quot;&quot;&quot;
+    headers = {&quot;Authorization&quot;: f&quot;Splunk {hec_token}&quot;}
+    for ioc in iocs:
+        event = {
+            &quot;event&quot;: ioc,
+            &quot;sourcetype&quot;: &quot;stix:indicator&quot;,
+            &quot;source&quot;: &quot;taxii-server&quot;,
+            &quot;index&quot;: &quot;threat_intel&quot;,
+        }
+        resp = requests.post(
+            f&quot;{splunk_url}/services/collector/event&quot;,
+            headers=headers,
+            json=event,
+            verify=not os.environ.get(&quot;SKIP_TLS_VERIFY&quot;, &quot;&quot;).lower() == &quot;true&quot;,  # Set SKIP_TLS_VERIFY=true for self-signed certs in lab environments
+        )
+        if resp.status_code != 200:
+            print(f&quot;[-] Splunk HEC error: {resp.text}&quot;)
+    print(f&quot;[+] Pushed {len(iocs)} IOCs to Splunk&quot;)
+
+def push_to_elasticsearch(iocs, es_url, index=&quot;threat-intel&quot;):
+    &quot;&quot;&quot;Push IOCs to Elasticsearch.&quot;&quot;&quot;
+    for ioc in iocs:
+        resp = requests.post(
+            f&quot;{es_url}/{index}/_doc&quot;,
+            json=ioc,
+            headers={&quot;Content-Type&quot;: &quot;application/json&quot;},
+        )
+        if resp.status_code not in (200, 201):
+            print(f&quot;[-] ES error: {resp.text}&quot;)
+    print(f&quot;[+] Indexed {len(iocs)} IOCs in Elasticsearch&quot;)</code></pre>
+<h2 id="s-validation-criteria">Validation Criteria</h2>
+<ul>
+<li>TAXII 2.1 server deployed and accessible via HTTPS</li>
+<li>Collections created with appropriate read/write permissions</li>
+<li>STIX 2.1 bundles published successfully to collections</li>
+<li>Consumer can poll and retrieve objects with filtering</li>
+<li>IOCs extracted and forwarded to SIEM platform</li>
+<li>Authentication and authorization enforced correctly</li>
+</ul>
+<h2 id="s-references">References</h2>
+<ul>
+<li><a href="https://docs.oasis-open.org/cti/taxii/v2.1/os/taxii-v2.1-os.html" rel="nofollow noopener">TAXII 2.1 Specification</a></li>
+<li><a href="https://oasis-open.github.io/cti-documentation/" rel="nofollow noopener">OASIS CTI Documentation</a></li>
+<li><a href="https://www.eclecticiq.com/open-source" rel="nofollow noopener">EclecticIQ OpenTAXII</a></li>
+<li><a href="https://github.com/oasis-open/cti-taxii-server" rel="nofollow noopener">cti-taxii-server (Medallion)</a></li>
+<li><a href="https://github.com/oasis-open/cti-taxii-client" rel="nofollow noopener">taxii2-client Python Library</a></li>
+<li><a href="https://kravensecurity.com/stix-and-taxii-a-full-guide/" rel="nofollow noopener">Kraven Security: STIX/TAXII Complete Guide</a></li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/threat-intelligence">Threat intelligence</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>implementing-taxii-server-with-opentaxii</code></li>
+<li>MITRE ATT&amp;CK: T1591, T1592, T1593, T1589</li>
+<li>NIST CSF: ID.RA-01, ID.RA-05, DE.CM-01, DE.AE-02</li>
+<li><a href="/skills/implementing-taxii-server-with-opentaxii/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/collecting-threat-intelligence-with-misp">Collecting Threat Intelligence with MISP</a></li><li><a href="/wiki/guides/implementing-security-information-sharing-with-stix2">Implementing Security Information Sharing with STIX 2.1</a></li><li><a href="/wiki/guides/building-ioc-defanging-and-sharing-pipeline">Building IOC Defanging and Sharing Pipeline</a></li><li><a href="/wiki/guides/analyzing-threat-landscape-with-misp">Analyzing Threat Landscape with MISP</a></li><li><a href="/wiki/guides/analyzing-threat-intelligence-feeds">Analyzing Threat Intelligence Feeds</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

@@ -1,0 +1,322 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Analyzing Typosquatting Domains with DNSTwist | risks.dev</title>
+<meta name="description" content="Generate domain permutations with dnstwist and check DNS resolution to detect typosquatting, homograph phishing, and brand impersonation domains...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/analyzing-typosquatting-domains-with-dnstwist">
+<meta property="og:title" content="Analyzing Typosquatting Domains with DNSTwist | risks.dev">
+<meta property="og:description" content="Generate domain permutations with dnstwist and check DNS resolution to detect typosquatting, homograph phishing, and brand impersonation domains...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/analyzing-typosquatting-domains-with-dnstwist">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/threat-intelligence">Threat intelligence</a></nav>
+<h1>Analyzing Typosquatting Domains with DNSTwist</h1>
+<p class="lead">Generate domain permutations with dnstwist and check DNS resolution to detect typosquatting, homograph phishing, and brand impersonation domains registered against your organization. Use when asked to monitor for lookalike domains, investigate a phishing domain, or assess brand-impersonation risk.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-validation-criteria">Validation Criteria</a></li><li><a href="#s-references">References</a></li></ul></details>
+<h2 id="s-overview">Overview</h2>
+<p>DNSTwist is a domain name permutation engine that generates similar-looking domain names to detect typosquatting, homograph phishing attacks, and brand impersonation. It creates thousands of domain permutations using techniques like character substitution, transposition, insertion, omission, and homoglyph replacement, then checks DNS records (A, AAAA, NS, MX), calculates web page similarity using fuzzy hashing (ssdeep) and perceptual hashing (pHash), and identifies potentially malicious registered domains.</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When investigating security incidents that require analyzing typosquatting domains with dnstwist</li>
+<li>When building detection rules or threat hunting queries for this domain</li>
+<li>When SOC analysts need structured procedures for this analysis type</li>
+<li>When validating security monitoring coverage for related attack techniques</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Python 3.9+ with <code>dnstwist</code> installed (<code>pip install dnstwist[full]</code>)</li>
+<li>Optional: GeoIP database for IP geolocation</li>
+<li>Optional: Shodan API key for enrichment</li>
+<li>Network access to perform DNS queries</li>
+<li>Understanding of DNS record types and domain registration</li>
+</ul>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<h3 id="s-domain-permutation-techniques">Domain Permutation Techniques</h3>
+<p>DNSTwist generates permutations using: addition (appending characters), bitsquatting (bit-flip errors), homoglyph (visually similar Unicode characters like rn vs m), hyphenation (adding hyphens), insertion (inserting characters), omission (removing characters), repetition (repeating characters), replacement (replacing with adjacent keyboard keys), subdomain (inserting dots), transposition (swapping adjacent characters), vowel-swap (swapping vowels), and dictionary-based (appending common words).</p>
+<h3 id="s-fuzzy-hashing-and-visual-similarity">Fuzzy Hashing and Visual Similarity</h3>
+<p>DNSTwist uses ssdeep (locality-sensitive hash) to compare HTML content and pHash (perceptual hash) to compare screenshots of web pages. This helps identify cloned phishing sites that visually mimic the legitimate site. A high similarity score indicates a likely phishing page.</p>
+<h3 id="s-detection-workflow">Detection Workflow</h3>
+<p>The typical workflow is: generate domain permutations -&gt; resolve DNS records -&gt; check for registered domains -&gt; compare web page similarity -&gt; flag suspicious domains -&gt; alert security team -&gt; request takedown. For a typical corporate domain, dnstwist generates 5,000-10,000 permutations.</p>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-basic-domain-permutation-scan">Step 1: Basic Domain Permutation Scan</h3>
+<pre tabindex="0"><code>import subprocess
+import json
+import csv
+from datetime import datetime
+
+def run_dnstwist_scan(domain, output_file=None):
+    &quot;&quot;&quot;Run dnstwist scan against a target domain.&quot;&quot;&quot;
+    cmd = [
+        &quot;dnstwist&quot;,
+        &quot;--registered&quot;,     # Only show registered domains
+        &quot;--format&quot;, &quot;json&quot;, # Output in JSON
+        &quot;--nameservers&quot;, &quot;8.8.8.8,1.1.1.1&quot;,
+        &quot;--threads&quot;, &quot;50&quot;,
+        &quot;--mxcheck&quot;,        # Check MX records
+        &quot;--ssdeep&quot;,         # Fuzzy hash comparison
+        &quot;--geoip&quot;,          # GeoIP lookup
+        domain,
+    ]
+
+    print(f&quot;[*] Scanning permutations for: {domain}&quot;)
+    result = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+
+    if result.returncode == 0:
+        results = json.loads(result.stdout)
+        registered = [r for r in results if r.get(&quot;dns_a&quot;) or r.get(&quot;dns_aaaa&quot;)]
+        print(f&quot;[+] Found {len(registered)} registered lookalike domains&quot;)
+
+        if output_file:
+            with open(output_file, &quot;w&quot;) as f:
+                json.dump(registered, f, indent=2)
+            print(f&quot;[+] Results saved to {output_file}&quot;)
+
+        return registered
+    else:
+        print(f&quot;[-] dnstwist error: {result.stderr}&quot;)
+        return []
+
+results = run_dnstwist_scan(&quot;example.com&quot;, &quot;typosquat_results.json&quot;)</code></pre>
+<h3 id="s-step-2-analyze-and-prioritize-results">Step 2: Analyze and Prioritize Results</h3>
+<pre tabindex="0"><code>def analyze_results(results, legitimate_ips=None):
+    &quot;&quot;&quot;Analyze dnstwist results and prioritize threats.&quot;&quot;&quot;
+    legitimate_ips = legitimate_ips or set()
+    high_risk = []
+    medium_risk = []
+    low_risk = []
+
+    for entry in results:
+        domain = entry.get(&quot;domain&quot;, &quot;&quot;)
+        fuzzer = entry.get(&quot;fuzzer&quot;, &quot;&quot;)
+        dns_a = entry.get(&quot;dns_a&quot;, [])
+        dns_mx = entry.get(&quot;dns_mx&quot;, [])
+        ssdeep_score = entry.get(&quot;ssdeep_score&quot;, 0)
+
+        risk_score = 0
+        risk_factors = []
+
+        # High similarity to legitimate site
+        if ssdeep_score and ssdeep_score &gt; 50:
+            risk_score += 40
+            risk_factors.append(f&quot;high web similarity ({ssdeep_score}%)&quot;)
+
+        # Has MX records (can receive email / phishing)
+        if dns_mx:
+            risk_score += 20
+            risk_factors.append(&quot;has MX records (email capable)&quot;)
+
+        # Recently registered (if whois data available)
+        whois_created = entry.get(&quot;whois_created&quot;, &quot;&quot;)
+        if whois_created:
+            try:
+                created = datetime.fromisoformat(whois_created.replace(&quot;Z&quot;, &quot;+00:00&quot;))
+                age_days = (datetime.now(created.tzinfo) - created).days
+                if age_days &lt; 30:
+                    risk_score += 30
+                    risk_factors.append(f&quot;recently registered ({age_days} days)&quot;)
+                elif age_days &lt; 90:
+                    risk_score += 15
+                    risk_factors.append(f&quot;registered {age_days} days ago&quot;)
+            except (ValueError, TypeError):
+                pass
+
+        # Homoglyph attacks are highest risk
+        if fuzzer == &quot;homoglyph&quot;:
+            risk_score += 25
+            risk_factors.append(&quot;homoglyph (visually identical)&quot;)
+        elif fuzzer in (&quot;addition&quot;, &quot;replacement&quot;, &quot;transposition&quot;):
+            risk_score += 10
+            risk_factors.append(f&quot;permutation type: {fuzzer}&quot;)
+
+        # Not pointing to legitimate infrastructure
+        if dns_a and not set(dns_a).intersection(legitimate_ips):
+            risk_score += 10
+            risk_factors.append(&quot;different IP from legitimate&quot;)
+
+        entry[&quot;risk_score&quot;] = risk_score
+        entry[&quot;risk_factors&quot;] = risk_factors
+
+        if risk_score &gt;= 50:
+            high_risk.append(entry)
+        elif risk_score &gt;= 25:
+            medium_risk.append(entry)
+        else:
+            low_risk.append(entry)
+
+    high_risk.sort(key=lambda x: x[&quot;risk_score&quot;], reverse=True)
+    medium_risk.sort(key=lambda x: x[&quot;risk_score&quot;], reverse=True)
+
+    print(f&quot;\n=== Typosquatting Analysis ===&quot;)
+    print(f&quot;High Risk: {len(high_risk)}&quot;)
+    print(f&quot;Medium Risk: {len(medium_risk)}&quot;)
+    print(f&quot;Low Risk: {len(low_risk)}&quot;)
+
+    if high_risk:
+        print(f&quot;\n--- High Risk Domains ---&quot;)
+        for entry in high_risk[:10]:
+            print(f&quot;  {entry['domain']} (score: {entry['risk_score']})&quot;)
+            for factor in entry['risk_factors']:
+                print(f&quot;    - {factor}&quot;)
+
+    return {&quot;high&quot;: high_risk, &quot;medium&quot;: medium_risk, &quot;low&quot;: low_risk}
+
+analysis = analyze_results(results, legitimate_ips={&quot;93.184.216.34&quot;})</code></pre>
+<h3 id="s-step-3-continuous-monitoring-pipeline">Step 3: Continuous Monitoring Pipeline</h3>
+<pre tabindex="0"><code>import time
+import hashlib
+
+class TyposquatMonitor:
+    def __init__(self, domains, known_domains_file=&quot;known_typosquats.json&quot;):
+        self.domains = domains
+        self.known_file = known_domains_file
+        self.known_domains = self._load_known()
+
+    def _load_known(self):
+        try:
+            with open(self.known_file, &quot;r&quot;) as f:
+                return json.load(f)
+        except FileNotFoundError:
+            return {}
+
+    def _save_known(self):
+        with open(self.known_file, &quot;w&quot;) as f:
+            json.dump(self.known_domains, f, indent=2)
+
+    def scan_all_domains(self):
+        &quot;&quot;&quot;Scan all monitored domains for new typosquats.&quot;&quot;&quot;
+        new_findings = []
+        for domain in self.domains:
+            results = run_dnstwist_scan(domain)
+            for entry in results:
+                domain_key = entry.get(&quot;domain&quot;, &quot;&quot;)
+                if domain_key not in self.known_domains:
+                    entry[&quot;first_seen&quot;] = datetime.now().isoformat()
+                    entry[&quot;monitored_domain&quot;] = domain
+                    self.known_domains[domain_key] = entry
+                    new_findings.append(entry)
+                    print(f&quot;  [NEW] {domain_key} ({entry.get('fuzzer', '')})&quot;)
+
+        self._save_known()
+        print(f&quot;\n[+] New typosquatting domains found: {len(new_findings)}&quot;)
+        return new_findings
+
+    def generate_alert(self, findings):
+        &quot;&quot;&quot;Generate alert for new high-risk typosquatting domains.&quot;&quot;&quot;
+        analysis = analyze_results(findings)
+        alerts = []
+        for entry in analysis[&quot;high&quot;]:
+            alerts.append({
+                &quot;severity&quot;: &quot;HIGH&quot;,
+                &quot;domain&quot;: entry[&quot;domain&quot;],
+                &quot;target&quot;: entry.get(&quot;monitored_domain&quot;, &quot;&quot;),
+                &quot;risk_score&quot;: entry[&quot;risk_score&quot;],
+                &quot;risk_factors&quot;: entry[&quot;risk_factors&quot;],
+                &quot;dns_a&quot;: entry.get(&quot;dns_a&quot;, []),
+                &quot;dns_mx&quot;: entry.get(&quot;dns_mx&quot;, []),
+                &quot;timestamp&quot;: datetime.now().isoformat(),
+            })
+        return alerts
+
+monitor = TyposquatMonitor([&quot;mycompany.com&quot;, &quot;mycompany.org&quot;])
+new_findings = monitor.scan_all_domains()
+alerts = monitor.generate_alert(new_findings)</code></pre>
+<h3 id="s-step-4-export-for-blocklist-and-takedown">Step 4: Export for Blocklist and Takedown</h3>
+<pre tabindex="0"><code>def export_blocklist(analysis, output_file=&quot;blocklist.txt&quot;):
+    &quot;&quot;&quot;Export high-risk domains as blocklist for firewall/proxy.&quot;&quot;&quot;
+    domains = []
+    for entry in analysis[&quot;high&quot;] + analysis[&quot;medium&quot;]:
+        domain = entry.get(&quot;domain&quot;, &quot;&quot;)
+        if domain:
+            domains.append(domain)
+
+    with open(output_file, &quot;w&quot;) as f:
+        f.write(f&quot;# Typosquatting blocklist generated {datetime.now().isoformat()}\n&quot;)
+        for d in sorted(set(domains)):
+            f.write(f&quot;{d}\n&quot;)
+
+    print(f&quot;[+] Blocklist saved: {len(domains)} domains -&gt; {output_file}&quot;)
+    return domains
+
+def generate_takedown_report(high_risk_domains):
+    &quot;&quot;&quot;Generate takedown request report.&quot;&quot;&quot;
+    report = f&quot;&quot;&quot;# Domain Takedown Request
+Generated: {datetime.now().isoformat()}
+
+## Summary
+{len(high_risk_domains)} domains identified as potential typosquatting/phishing.
+
+## Domains Requiring Takedown
+&quot;&quot;&quot;
+    for entry in high_risk_domains:
+        report += f&quot;&quot;&quot;
+### {entry['domain']}
+- **Permutation Type**: {entry.get('fuzzer', 'unknown')}
+- **IP Address**: {', '.join(entry.get('dns_a', ['N/A']))}
+- **MX Records**: {', '.join(entry.get('dns_mx', ['N/A']))}
+- **Risk Score**: {entry.get('risk_score', 0)}
+- **Risk Factors**: {'; '.join(entry.get('risk_factors', []))}
+- **Web Similarity**: {entry.get('ssdeep_score', 'N/A')}%
+&quot;&quot;&quot;
+    with open(&quot;takedown_report.md&quot;, &quot;w&quot;) as f:
+        f.write(report)
+    print(&quot;[+] Takedown report generated: takedown_report.md&quot;)
+
+export_blocklist(analysis)
+generate_takedown_report(analysis[&quot;high&quot;])</code></pre>
+<h2 id="s-validation-criteria">Validation Criteria</h2>
+<ul>
+<li>DNSTwist generates domain permutations for target domain</li>
+<li>DNS resolution identifies registered lookalike domains</li>
+<li>Web similarity scoring detects cloned phishing pages</li>
+<li>Risk scoring prioritizes domains by threat level</li>
+<li>Continuous monitoring detects newly registered typosquats</li>
+<li>Blocklist and takedown reports generated correctly</li>
+</ul>
+<h2 id="s-references">References</h2>
+<ul>
+<li><a href="https://github.com/elceef/dnstwist" rel="nofollow noopener">dnstwist GitHub Repository</a></li>
+<li><a href="https://dnstwister.report/" rel="nofollow noopener">dnstwister Online Service</a></li>
+<li><a href="https://hawk-eye.io/2022/11/how-to-detect-typosquatting-using-dnstwist/" rel="nofollow noopener">HawkEye: Detect Typosquatting with DNSTwist</a></li>
+<li><a href="https://www.darktrace.com/blog/vigilance-in-action-monitoring-typosquatting-domains" rel="nofollow noopener">Darktrace: Monitoring Typosquatting Domains</a></li>
+<li><a href="https://sra.io/blog/domain-monitoring-fast-and-cheap/" rel="nofollow noopener">Security Risk Advisors: Domain Monitoring</a></li>
+<li><a href="https://conscia.com/blog/diving-deep-how-to-detect-typosquatting/" rel="nofollow noopener">Conscia: How to Detect Typosquatting</a></li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/threat-intelligence">Threat intelligence</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>analyzing-typosquatting-domains-with-dnstwist</code></li>
+<li>MITRE ATT&amp;CK: T1583.001, T1566.002, T1598.003, T1583.006</li>
+<li>NIST CSF: ID.RA-01, ID.RA-05, DE.CM-01, DE.AE-02</li>
+<li><a href="/skills/analyzing-typosquatting-domains-with-dnstwist/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/performing-brand-monitoring-for-impersonation">Performing Brand Monitoring for Impersonation</a></li><li><a href="/wiki/guides/analyzing-certificate-transparency-for-phishing">Analyzing Certificate Transparency for Phishing</a></li><li><a href="/wiki/guides/detecting-typosquatting-packages">Detecting Typosquatting Packages</a></li><li><a href="/wiki/guides/detecting-typosquatting-packages-in-npm-pypi">Detecting Typosquatting Packages in npm and PyPI</a></li><li><a href="/wiki/guides/performing-supply-chain-attack-simulation">Performing Supply Chain Attack Simulation</a> <span class="badge">Authorized testing</span></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

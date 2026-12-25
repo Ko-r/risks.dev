@@ -1,0 +1,315 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Building Detection Rules with Sigma | risks.dev</title>
+<meta name="description" content="Builds vendor-agnostic detection rules using the Sigma rule format for threat detection across SIEM platforms including Splunk, Elastic, and Microsoft...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/building-detection-rules-with-sigma">
+<meta property="og:title" content="Building Detection Rules with Sigma | risks.dev">
+<meta property="og:description" content="Builds vendor-agnostic detection rules using the Sigma rule format for threat detection across SIEM platforms including Splunk, Elastic, and Microsoft...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/building-detection-rules-with-sigma">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/soc-operations">SOC operations</a></nav>
+<h1>Building Detection Rules with Sigma</h1>
+<p class="lead">Builds vendor-agnostic detection rules using the Sigma rule format for threat detection across SIEM platforms including Splunk, Elastic, and Microsoft Sentinel. Use when creating portable detection logic from threat intelligence, mapping rules to MITRE ATT&amp;CK techniques, or converting community Sigma rules into platform-specific queries using sigmac or pySigma backends.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 19, 2026: corrected the Sigma installs, imports and test command.</p>
+</blockquote>
+<h2 id="s-when-to-use">When to Use</h2>
+<p>Use this skill when:</p>
+<ul>
+<li>SOC engineers need to create detection rules portable across multiple SIEM platforms</li>
+<li>Threat intelligence reports describe TTPs requiring new detection coverage</li>
+<li>Existing vendor-specific rules need standardization into a shareable format</li>
+<li>The team adopts Sigma as a detection-as-code standard in CI/CD pipelines</li>
+</ul>
+<p><strong>Do not use</strong> for real-time streaming detection (Sigma is for batch/scheduled searches) or when the target SIEM has native detection features that Sigma cannot express (e.g., Splunk RBA risk scoring).</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Python 3.8+ with <code>pySigma</code> and appropriate backend (<code>pySigma-backend-splunk</code>, <code>pySigma-backend-elasticsearch</code>, <code>pySigma-backend-microsoft365defender</code>)</li>
+<li>Sigma rule repository cloned: <code>git clone https://github.com/SigmaHQ/sigma.git</code></li>
+<li>MITRE ATT&amp;CK framework knowledge for technique mapping</li>
+<li>Understanding of target SIEM log source field mappings</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-define-detection-logic-from-threat-intelligence">Step 1: Define Detection Logic from Threat Intelligence</h3>
+<p>Start with a threat report or ATT&amp;CK technique. Example: detecting Mimikatz credential dumping (T1003.001 — LSASS Memory):</p>
+<pre tabindex="0"><code>title: Mimikatz Credential Dumping via LSASS Access
+id: 0d894093-71bc-43c3-8d63-bf520e73a7c5
+status: stable
+level: high
+description: Detects process accessing lsass.exe memory, indicative of credential dumping tools like Mimikatz
+references:
+    - https://attack.mitre.org/techniques/T1003/001/
+    - https://github.com/gentilkiwi/mimikatz
+author: mahipal
+date: 2024/03/15
+modified: 2024/03/15
+tags:
+    - attack.credential_access
+    - attack.t1003.001
+logsource:
+    category: process_access
+    product: windows
+detection:
+    selection:
+        TargetImage|endswith: '\lsass.exe'
+        GrantedAccess|contains:
+            - '0x1010'
+            - '0x1038'
+            - '0x1fffff'
+            - '0x40'
+    filter_main_svchost:
+        SourceImage|endswith: '\svchost.exe'
+    filter_main_csrss:
+        SourceImage|endswith: '\csrss.exe'
+    filter_main_wininit:
+        SourceImage|endswith: '\wininit.exe'
+    condition: selection and not 1 of filter_main_*
+falsepositives:
+    - Legitimate security tools accessing LSASS
+    - Windows Defender scanning
+    - CrowdStrike Falcon sensor</code></pre>
+<h3 id="s-step-2-validate-sigma-rule-syntax">Step 2: Validate Sigma Rule Syntax</h3>
+<p>Use <code>sigma check</code> to validate the rule:</p>
+<pre tabindex="0"><code># Install the sigma command, the validators and the backends used below
+pip install sigma-cli pySigma-validators-sigmaHQ pySigma-backend-splunk pySigma-backend-elasticsearch pySigma-backend-kusto
+
+# Validate rule
+sigma check rule.yml</code></pre>
+<p>Alternatively, validate with Python:</p>
+<pre tabindex="0"><code>from sigma.rule import SigmaRule
+from sigma.plugins import InstalledSigmaPlugins
+from sigma.validation import SigmaValidator
+
+rule = SigmaRule.from_yaml(open(&quot;rule.yml&quot;).read())
+validator = SigmaValidator(InstalledSigmaPlugins.autodiscover().validators.values())
+issues = validator.validate_rule(rule)
+for issue in issues:
+    print(f&quot;{issue.severity.name}: {issue}&quot;)</code></pre>
+<h3 id="s-step-3-convert-to-target-siem-query">Step 3: Convert to Target SIEM Query</h3>
+<p><strong>Convert to Splunk SPL:</strong></p>
+<pre tabindex="0"><code>from sigma.rule import SigmaRule
+from sigma.backends.splunk import SplunkBackend
+from sigma.pipelines.splunk import splunk_windows_pipeline
+
+pipeline = splunk_windows_pipeline()
+backend = SplunkBackend(pipeline)
+
+rule = SigmaRule.from_yaml(open(&quot;rule.yml&quot;).read())
+splunk_query = backend.convert_rule(rule)
+print(splunk_query[0])</code></pre>
+<p>Output:</p>
+<pre tabindex="0"><code>TargetImage=&quot;*\\lsass.exe&quot; (GrantedAccess=&quot;*0x1010*&quot; OR GrantedAccess=&quot;*0x1038*&quot;
+OR GrantedAccess=&quot;*0x1fffff*&quot; OR GrantedAccess=&quot;*0x40*&quot;)
+NOT (SourceImage=&quot;*\\svchost.exe&quot;) NOT (SourceImage=&quot;*\\csrss.exe&quot;)
+NOT (SourceImage=&quot;*\\wininit.exe&quot;)</code></pre>
+<p><strong>Convert to Elastic Query (Lucene):</strong></p>
+<pre tabindex="0"><code>from sigma.backends.elasticsearch import LuceneBackend
+from sigma.pipelines.elasticsearch import ecs_windows
+
+pipeline = ecs_windows()
+backend = LuceneBackend(pipeline)
+elastic_query = backend.convert_rule(rule)
+print(elastic_query[0])</code></pre>
+<p><strong>Convert to Microsoft Sentinel KQL:</strong></p>
+<pre tabindex="0"><code>from sigma.backends.kusto import KustoBackend
+from sigma.pipelines.microsoftxdr import microsoft_xdr_pipeline
+
+# Uses the Defender XDR tables, which Sentinel can also hold
+backend = KustoBackend(processing_pipeline=microsoft_xdr_pipeline())
+kql_query = backend.convert_rule(rule)
+print(kql_query[0])</code></pre>
+<h3 id="s-step-4-map-to-mitre-att-ck-and-add-coverage-metadata">Step 4: Map to MITRE ATT&amp;CK and Add Coverage Metadata</h3>
+<p>Tag every rule with ATT&amp;CK technique IDs in the <code>tags</code> field:</p>
+<pre tabindex="0"><code>tags:
+    - attack.credential_access        # Tactic
+    - attack.t1003.001                # Sub-technique
+    - attack.t1003                    # Parent technique</code></pre>
+<p>Track detection coverage using the ATT&amp;CK Navigator:</p>
+<pre tabindex="0"><code>import json
+
+# Generate ATT&amp;CK Navigator layer from Sigma rules
+layer = {
+    &quot;name&quot;: &quot;SOC Detection Coverage&quot;,
+    &quot;versions&quot;: {&quot;attack&quot;: &quot;14&quot;, &quot;navigator&quot;: &quot;4.9&quot;, &quot;layer&quot;: &quot;4.5&quot;},
+    &quot;domain&quot;: &quot;enterprise-attack&quot;,
+    &quot;techniques&quot;: []
+}
+
+# Parse Sigma rules directory for technique tags
+import os
+from sigma.rule import SigmaRule
+
+for root, dirs, files in os.walk(&quot;sigma/rules/windows/&quot;):
+    for f in files:
+        if f.endswith(&quot;.yml&quot;):
+            rule = SigmaRule.from_yaml(open(os.path.join(root, f)).read())
+            for tag in rule.tags:
+                if str(tag).startswith(&quot;attack.t&quot;):
+                    technique_id = str(tag).replace(&quot;attack.&quot;, &quot;&quot;).upper()
+                    layer[&quot;techniques&quot;].append({
+                        &quot;techniqueID&quot;: technique_id,
+                        &quot;color&quot;: &quot;#31a354&quot;,
+                        &quot;score&quot;: 1
+                    })
+
+with open(&quot;coverage_layer.json&quot;, &quot;w&quot;) as f:
+    json.dump(layer, f, indent=2)</code></pre>
+<h3 id="s-step-5-test-rule-against-sample-data">Step 5: Test Rule Against Sample Data</h3>
+<p>Create test data and validate the rule catches the expected events:</p>
+<pre tabindex="0"><code># Match the rule against saved events (an .evtx file also needs: pip install &quot;sigma-cli[evtx]&quot;)
+sigma match rule.yml --events sample_events.evtx
+
+# Or manually test in Splunk with sample data
+# Upload Sysmon process_access log with known Mimikatz signature</code></pre>
+<p>Validate false positive rate by running against 7 days of production data in a non-alerting saved search.</p>
+<h3 id="s-step-6-deploy-to-production-siem">Step 6: Deploy to Production SIEM</h3>
+<p>Deploy the converted query as a scheduled search or correlation rule:</p>
+<p><strong>Splunk ES Correlation Search:</strong></p>
+<pre tabindex="0"><code>| tstats summariesonly=true count from datamodel=Endpoint.Processes
+  where Processes.process_name=&quot;*\\lsass.exe&quot;
+  by Processes.src, Processes.user, Processes.process_name, Processes.parent_process_name
+| `drop_dm_object_name(Processes)`
+| where count &gt; 0</code></pre>
+<p><strong>Elastic Security Rule (TOML format):</strong></p>
+<pre tabindex="0"><code>[rule]
+name = &quot;LSASS Memory Access - Credential Dumping&quot;
+description = &quot;Detects suspicious access to LSASS process memory&quot;
+risk_score = 73
+severity = &quot;high&quot;
+type = &quot;eql&quot;
+query = '''
+process where event.action == &quot;access&quot; and
+  process.name == &quot;lsass.exe&quot; and
+  not process.executable : (&quot;*\\svchost.exe&quot;, &quot;*\\csrss.exe&quot;)
+'''
+
+[rule.threat]
+framework = &quot;MITRE ATT&amp;CK&quot;
+[[rule.threat.technique]]
+id = &quot;T1003&quot;
+name = &quot;OS Credential Dumping&quot;</code></pre>
+<h3 id="s-step-7-version-control-and-ci-cd-integration">Step 7: Version Control and CI/CD Integration</h3>
+<p>Store rules in Git with automated testing:</p>
+<pre tabindex="0"><code># .github/workflows/sigma-ci.yml
+name: Sigma Rule CI
+on: [push, pull_request]
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install sigma-cli pySigma-validators-sigmaHQ pySigma-backend-splunk
+      - run: sigma check rules/
+      - run: sigma convert -t splunk -p splunk_windows rules/ &gt; /dev/null</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>Sigma</strong></td>
+<td>Vendor-agnostic detection rule format (YAML-based) that compiles to SIEM-specific queries via backends</td>
+</tr>
+<tr>
+<td><strong>pySigma</strong></td>
+<td>Python library replacing legacy sigmac for rule conversion, validation, and pipeline processing</td>
+</tr>
+<tr>
+<td><strong>Backend</strong></td>
+<td>pySigma plugin that translates Sigma detection logic into a target platform query language (SPL, KQL, Lucene)</td>
+</tr>
+<tr>
+<td><strong>Pipeline</strong></td>
+<td>Field mapping configuration that translates generic Sigma field names to SIEM-specific field names</td>
+</tr>
+<tr>
+<td><strong>Logsource</strong></td>
+<td>Sigma rule section defining the category (process_creation, network_connection) and product (windows, linux) of the target data</td>
+</tr>
+<tr>
+<td><strong>Detection-as-Code</strong></td>
+<td>Practice of managing detection rules in version control with CI/CD testing and automated deployment</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>SigmaHQ</strong>: Official Sigma rule repository with 3,000+ community-maintained detection rules on GitHub</li>
+<li><strong>pySigma</strong>: Python-based Sigma rule processing framework with modular backends and pipelines</li>
+<li><strong>ATT&amp;CK Navigator</strong>: MITRE tool for visualizing detection coverage mapped to ATT&amp;CK techniques</li>
+<li><strong>Uncoder.IO</strong>: Web-based Sigma rule converter supporting 30+ SIEM platforms for quick translation</li>
+</ul>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<ul>
+<li><strong>New CVE Detection</strong>: Write Sigma rule for exploitation indicators (e.g., Log4Shell JNDI lookup patterns in web logs)</li>
+<li><strong>Hunting Rule Promotion</strong>: Convert ad-hoc Splunk hunting query into Sigma rule for ongoing automated detection</li>
+<li><strong>Multi-SIEM Migration</strong>: Converting 500+ Splunk correlation searches to Sigma for migration to Elastic Security</li>
+<li><strong>Purple Team Output</strong>: Convert red team findings into Sigma rules for immediate defensive coverage</li>
+<li><strong>Threat Intel Operationalization</strong>: Transform IOC-based threat reports into behavioral Sigma rules</li>
+</ul>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>SIGMA RULE DEPLOYMENT REPORT
+━━━━━━━━━━━━━━━━━━━━━━━━━━━
+Rule ID:      0d894093-71bc-43c3-8d63-bf520e73a7c5
+Title:        Mimikatz Credential Dumping via LSASS Access
+ATT&amp;CK:       T1003.001 - LSASS Memory
+Severity:     High
+Status:       Deployed to Production
+
+Conversions:
+  Splunk SPL:    PASS — Saved search &quot;sigma_lsass_access&quot; created
+  Elastic EQL:   PASS — Detection rule ID elastic-0d894093 enabled
+  Sentinel KQL:  PASS — Analytics rule deployed via ARM template
+
+Testing:
+  True Positives:    4/4 test cases matched
+  False Positives:   2 in 7-day backtest (svchost edge case — filter added)
+  Performance:       Avg execution 3.2s on 50M events/day</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/soc-operations">SOC operations</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>building-detection-rules-with-sigma</code></li>
+<li>MITRE ATT&amp;CK: T1059.001, T1003.001, T1055, T1053.005, T1547.001</li>
+<li>NIST CSF: DE.CM-01, DE.AE-02, RS.MA-01, DE.AE-06</li>
+<li>Tools: <a href="/wiki/security-tools#t-sigmahq">SigmaHQ</a>, <a href="/wiki/security-tools#t-pysigma">pySigma</a>, <a href="/wiki/security-tools#t-att-ck-navigator">ATT&amp;CK Navigator</a>, <a href="/wiki/security-tools#t-uncoder-io">Uncoder.IO</a></li>
+<li><a href="/skills/building-detection-rules-with-sigma/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/implementing-security-monitoring-with-datadog">Implementing Security Monitoring with Datadog</a></li><li><a href="/wiki/guides/implementing-siem-use-cases-for-detection">Implementing SIEM Use Cases for Detection</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/implementing-siem-use-case-tuning">Implementing SIEM Use Case Tuning</a></li><li><a href="/wiki/guides/performing-threat-hunting-with-elastic-siem">Performing Threat Hunting with Elastic SIEM</a></li><li><a href="/wiki/guides/detecting-azure-service-principal-abuse">Detecting Azure Service Principal Abuse</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

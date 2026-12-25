@@ -1,0 +1,321 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Building Cloud SIEM with Sentinel | risks.dev</title>
+<meta name="description" content="Deploy Microsoft Sentinel as a cloud-native SIEM/SOAR by configuring multi-cloud data connectors (AWS, Azure, GCP), writing KQL detection and hunting...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/building-cloud-siem-with-sentinel">
+<meta property="og:title" content="Building Cloud SIEM with Sentinel | risks.dev">
+<meta property="og:description" content="Deploy Microsoft Sentinel as a cloud-native SIEM/SOAR by configuring multi-cloud data connectors (AWS, Azure, GCP), writing KQL detection and hunting...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/building-cloud-siem-with-sentinel">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/cloud-security">Cloud security</a></nav>
+<h1>Building Cloud SIEM with Sentinel</h1>
+<p class="lead">Deploy Microsoft Sentinel as a cloud-native SIEM/SOAR by configuring multi-cloud data connectors (AWS, Azure, GCP), writing KQL detection and hunting queries, and building automated Logic Apps response playbooks. Use when establishing a centralized SOC for multi-cloud environments, migrating from a legacy SIEM, or performing petabyte-scale threat hunting; not for AWS-only setups where Security Hub/GuardDuty suffice or for endpoint EDR needs.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 19, 2026: replaced cloud commands that don&#39;t exist with the current ones; added Azure options that are required.</p>
+</blockquote>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When establishing a centralized security operations center for multi-cloud environments</li>
+<li>When migrating from legacy SIEM platforms (Splunk, QRadar) to cloud-native architecture</li>
+<li>When building automated incident response workflows for cloud-specific threats</li>
+<li>When performing large-scale threat hunting across petabytes of security telemetry</li>
+<li>When integrating threat intelligence feeds with cloud security log analysis</li>
+</ul>
+<p><strong>Do not use</strong> for AWS-only environments where Security Hub and GuardDuty suffice, for endpoint detection requiring EDR capabilities (use Defender for Endpoint), or for compliance posture monitoring (see building-cloud-security-posture-management).</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Azure subscription with Microsoft Sentinel enabled on a Log Analytics workspace</li>
+<li>Data connector permissions for target log sources (AWS CloudTrail, Azure Activity, GCP)</li>
+<li>Logic Apps or Azure Functions for automated response playbooks</li>
+<li>KQL (Kusto Query Language) proficiency for writing detection rules and hunting queries</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-provision-sentinel-workspace-and-data-connectors">Step 1: Provision Sentinel Workspace and Data Connectors</h3>
+<p>Create a Log Analytics workspace optimized for security data and enable data connectors for multi-cloud ingestion.</p>
+<pre tabindex="0"><code># Create Log Analytics workspace
+az monitor log-analytics workspace create \
+  --resource-group security-rg \
+  --workspace-name sentinel-workspace \
+  --location eastus \
+  --retention-time 365 \
+  --sku PerGB2018
+
+# Enable Microsoft Sentinel on the workspace
+az sentinel onboarding-state create \
+  --name default \
+  --resource-group security-rg \
+  --workspace-name sentinel-workspace
+
+# Enable AWS CloudTrail connector
+WS=&quot;https://management.azure.com/subscriptions/SUB_ID/resourceGroups/security-rg/providers/Microsoft.OperationalInsights/workspaces/sentinel-workspace/providers/Microsoft.SecurityInsights&quot;
+az rest --method PUT --url &quot;$WS/dataConnectors/aws-cloudtrail?api-version=2024-09-01&quot; --body '{
+  &quot;kind&quot;: &quot;AmazonWebServicesCloudTrail&quot;,
+  &quot;properties&quot;: {
+    &quot;awsRoleArn&quot;: &quot;arn:aws:iam::123456789012:role/SentinelCloudTrailRole&quot;,
+    &quot;dataTypes&quot;: {&quot;logs&quot;: {&quot;state&quot;: &quot;Enabled&quot;}}
+  }
+}'
+
+# Enable Microsoft Entra ID Protection alerts. Sign-in and audit logs are sent separately:
+# Entra admin center &gt; Monitoring &gt; Diagnostic settings &gt; send to this workspace
+az rest --method PUT --url &quot;$WS/dataConnectors/azure-ad?api-version=2024-09-01&quot; --body '{
+  &quot;kind&quot;: &quot;AzureActiveDirectory&quot;,
+  &quot;properties&quot;: {
+    &quot;tenantId&quot;: &quot;TENANT_ID&quot;,
+    &quot;dataTypes&quot;: {&quot;alerts&quot;: {&quot;state&quot;: &quot;Enabled&quot;}}
+  }
+}'</code></pre>
+<h3 id="s-step-2-write-kql-detection-rules">Step 2: Write KQL Detection Rules</h3>
+<p>Create analytics rules using Kusto Query Language to detect cloud-specific threats. Map each rule to MITRE ATT&amp;CK techniques.</p>
+<pre tabindex="0"><code>// Detect impossible travel - sign-ins from geographically distant locations
+let timeframe = 1h;
+let distance_threshold = 500; // km
+SigninLogs
+| where TimeGenerated &gt; ago(timeframe)
+| where ResultType == 0 // Successful sign-ins only
+| project TimeGenerated, UserPrincipalName, IPAddress, Location,
+          Latitude = toreal(LocationDetails.geoCoordinates.latitude),
+          Longitude = toreal(LocationDetails.geoCoordinates.longitude)
+| sort by UserPrincipalName asc, TimeGenerated asc
+| extend PrevLatitude = prev(Latitude, 1), PrevLongitude = prev(Longitude, 1),
+         PrevTime = prev(TimeGenerated, 1), PrevUser = prev(UserPrincipalName, 1)
+| where UserPrincipalName == PrevUser
+| extend TimeDiff = datetime_diff('minute', TimeGenerated, PrevTime)
+| where TimeDiff &lt; 60
+| extend Distance = geo_distance_2points(Longitude, Latitude, PrevLongitude, PrevLatitude) / 1000
+| where Distance &gt; distance_threshold
+| project TimeGenerated, UserPrincipalName, IPAddress, Location, Distance, TimeDiff</code></pre>
+<pre tabindex="0"><code>// Detect AWS IAM credential abuse from CloudTrail
+AWSCloudTrail
+| where TimeGenerated &gt; ago(24h)
+| where EventName in (&quot;ConsoleLogin&quot;, &quot;AssumeRole&quot;, &quot;GetSessionToken&quot;)
+| where ErrorCode == &quot;&quot;
+| summarize LoginCount = count(), DistinctIPs = dcount(SourceIpAddress),
+            IPList = make_set(SourceIpAddress, 10)
+            by UserIdentityArn, bin(TimeGenerated, 1h)
+| where DistinctIPs &gt; 3
+| project TimeGenerated, UserIdentityArn, LoginCount, DistinctIPs, IPList</code></pre>
+<pre tabindex="0"><code>// Detect mass S3 object deletion (potential ransomware)
+AWSCloudTrail
+| where TimeGenerated &gt; ago(1h)
+| where EventName == &quot;DeleteObject&quot; or EventName == &quot;DeleteObjects&quot;
+| summarize DeleteCount = count(), BucketsAffected = dcount(RequestParameters_bucketName)
+            by UserIdentityArn, bin(TimeGenerated, 10m)
+| where DeleteCount &gt; 100
+| project TimeGenerated, UserIdentityArn, DeleteCount, BucketsAffected</code></pre>
+<h3 id="s-step-3-build-soar-playbooks-with-logic-apps">Step 3: Build SOAR Playbooks with Logic Apps</h3>
+<p>Create automated response playbooks that execute when analytics rules trigger incidents. Common actions include blocking users, isolating resources, and enriching alerts with threat intelligence.</p>
+<pre tabindex="0"><code>{
+  &quot;definition&quot;: {
+    &quot;triggers&quot;: {
+      &quot;Microsoft_Sentinel_incident&quot;: {
+        &quot;type&quot;: &quot;ApiConnectionWebhook&quot;,
+        &quot;inputs&quot;: {
+          &quot;body&quot;: {&quot;incidentArmId&quot;: &quot;subscriptions/@{triggerBody()?['workspaceInfo']?['SubscriptionId']}/resourceGroups/@{triggerBody()?['workspaceInfo']?['ResourceGroupName']}/providers/Microsoft.OperationalInsights/workspaces/@{triggerBody()?['workspaceInfo']?['WorkspaceName']}/providers/Microsoft.SecurityInsights/Incidents/@{triggerBody()?['object']?['properties']?['incidentNumber']}&quot;},
+          &quot;host&quot;: {&quot;connection&quot;: {&quot;name&quot;: &quot;@parameters('$connections')['microsoftsentinel']['connectionId']&quot;}}
+        }
+      }
+    },
+    &quot;actions&quot;: {
+      &quot;Get_incident_entities&quot;: {
+        &quot;type&quot;: &quot;ApiConnection&quot;,
+        &quot;inputs&quot;: {&quot;method&quot;: &quot;post&quot;, &quot;path&quot;: &quot;/Incidents/entities&quot;}
+      },
+      &quot;For_each_account_entity&quot;: {
+        &quot;type&quot;: &quot;Foreach&quot;,
+        &quot;foreach&quot;: &quot;@body('Get_incident_entities')?['Accounts']&quot;,
+        &quot;actions&quot;: {
+          &quot;Disable_Azure_AD_user&quot;: {
+            &quot;type&quot;: &quot;ApiConnection&quot;,
+            &quot;inputs&quot;: {
+              &quot;method&quot;: &quot;PATCH&quot;,
+              &quot;path&quot;: &quot;/v1.0/users/@{items('For_each_account_entity')?['AadUserId']}&quot;,
+              &quot;body&quot;: {&quot;accountEnabled&quot;: false}
+            }
+          },
+          &quot;Add_comment_to_incident&quot;: {
+            &quot;type&quot;: &quot;ApiConnection&quot;,
+            &quot;inputs&quot;: {
+              &quot;body&quot;: {&quot;message&quot;: &quot;User @{items('For_each_account_entity')?['Name']} disabled by automated playbook&quot;}
+            }
+          }
+        }
+      }
+    }
+  }
+}</code></pre>
+<h3 id="s-step-4-configure-sentinel-data-lake-for-long-term-hunting">Step 4: Configure Sentinel Data Lake for Long-Term Hunting</h3>
+<p>Enable the Sentinel data lake for petabyte-scale log retention and advanced threat hunting using both KQL and SQL endpoints.</p>
+<pre tabindex="0"><code>// Threat hunting query: detect lateral movement across AWS accounts
+let suspicious_roles = AWSCloudTrail
+| where TimeGenerated &gt; ago(7d)
+| where EventName == &quot;AssumeRole&quot;
+| extend AssumedRoleArn = tostring(parse_json(RequestParameters).roleArn)
+| where AssumedRoleArn contains &quot;cross-account&quot; or AssumedRoleArn contains &quot;admin&quot;
+| summarize AssumeCount = count(), UniqueSourceAccounts = dcount(RecipientAccountId)
+            by UserIdentityArn, AssumedRoleArn
+| where AssumeCount &gt; 10 and UniqueSourceAccounts &gt; 2;
+suspicious_roles
+| join kind=inner (
+    AWSCloudTrail
+    | where TimeGenerated &gt; ago(7d)
+    | where EventName in (&quot;RunInstances&quot;, &quot;CreateFunction&quot;, &quot;PutBucketPolicy&quot;)
+) on UserIdentityArn
+| project TimeGenerated, UserIdentityArn, AssumedRoleArn, EventName, SourceIpAddress</code></pre>
+<h3 id="s-step-5-integrate-threat-intelligence">Step 5: Integrate Threat Intelligence</h3>
+<p>Connect threat intelligence providers and create indicator-based matching rules to detect communication with known malicious infrastructure.</p>
+<pre tabindex="0"><code># Enable Microsoft Threat Intelligence connector
+WS=&quot;https://management.azure.com/subscriptions/SUB_ID/resourceGroups/security-rg/providers/Microsoft.OperationalInsights/workspaces/sentinel-workspace/providers/Microsoft.SecurityInsights&quot;
+az rest --method PUT --url &quot;$WS/dataConnectors/microsoft-ti?api-version=2024-09-01&quot; --body '{
+  &quot;kind&quot;: &quot;MicrosoftThreatIntelligence&quot;,
+  &quot;properties&quot;: {
+    &quot;tenantId&quot;: &quot;TENANT_ID&quot;,
+    &quot;dataTypes&quot;: {&quot;microsoftEmergingThreatFeed&quot;: {&quot;lookbackPeriod&quot;: &quot;2025-01-01T00:00:00Z&quot;, &quot;state&quot;: &quot;Enabled&quot;}}
+  }
+}'</code></pre>
+<pre tabindex="0"><code>// Match network indicators against cloud flow logs
+let TI_IPs = ThreatIntelligenceIndicator
+| where TimeGenerated &gt; ago(30d)
+| where isnotempty(NetworkIP)
+| distinct NetworkIP;
+AzureNetworkAnalytics_CL
+| where TimeGenerated &gt; ago(24h)
+| where DestIP_s in (TI_IPs)
+| project TimeGenerated, SrcIP_s, DestIP_s, DestPort_d, FlowType_s</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>KQL</td>
+<td>Kusto Query Language, the primary query language for Microsoft Sentinel used to search, analyze, and visualize security data</td>
+</tr>
+<tr>
+<td>Analytics Rule</td>
+<td>Detection logic in Sentinel that evaluates log data on a schedule and creates incidents when conditions match</td>
+</tr>
+<tr>
+<td>SOAR Playbook</td>
+<td>Automated workflow triggered by incidents that performs response actions such as blocking accounts, enriching alerts, or notifying teams</td>
+</tr>
+<tr>
+<td>Data Connector</td>
+<td>Integration module that ingests security logs from cloud services, identity providers, and third-party tools into Sentinel</td>
+</tr>
+<tr>
+<td>Sentinel Data Lake</td>
+<td>Petabyte-scale storage layer providing long-term log retention with KQL and SQL query interfaces for advanced hunting</td>
+</tr>
+<tr>
+<td>Workbook</td>
+<td>Interactive dashboard in Sentinel displaying visualizations of security data, trends, and operational metrics</td>
+</tr>
+<tr>
+<td>Watchlist</td>
+<td>Reference data tables in Sentinel used to enrich alerts with context such as VIP user lists or approved IP ranges</td>
+</tr>
+<tr>
+<td>Fusion Detection</td>
+<td>Machine learning-powered correlation engine that automatically detects multi-stage attacks across data sources</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>Microsoft Sentinel</strong>: Cloud-native SIEM/SOAR platform built on Azure Log Analytics with AI-powered threat detection</li>
+<li><strong>Azure Logic Apps</strong>: Low-code automation platform for building SOAR playbooks triggered by Sentinel incidents</li>
+<li><strong>Microsoft Threat Intelligence</strong>: Integrated threat feeds providing IP, domain, and URL indicators for matching against security logs</li>
+<li><strong>Azure Data Explorer</strong>: High-performance analytics engine underlying Sentinel KQL queries for large-scale data exploration</li>
+<li><strong>MITRE ATT&amp;CK Navigator</strong>: Framework for mapping Sentinel detection rules to adversary tactics and techniques</li>
+</ul>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<h3 id="s-scenario-detecting-cross-cloud-credential-theft-campaign">Scenario: Detecting Cross-Cloud Credential Theft Campaign</h3>
+<p><strong>Context</strong>: An attacker compromises an Azure AD account through phishing, then uses the account to access AWS resources via federated identity. Sentinel needs to correlate the Azure sign-in anomaly with unusual AWS API activity.</p>
+<p><strong>Approach</strong>:</p>
+<ol>
+<li>Create an analytics rule detecting Azure AD impossible travel or anomalous sign-in risk</li>
+<li>Write a KQL query correlating the compromised Azure AD identity with AWS CloudTrail AssumeRoleWithSAML events</li>
+<li>Build a Fusion detection rule that links Azure AD risk events with subsequent AWS privilege escalation activity</li>
+<li>Deploy a SOAR playbook that automatically disables the Azure AD account and revokes AWS STS sessions</li>
+<li>Create a workbook showing the timeline from initial compromise through lateral movement to AWS</li>
+<li>Run a hunting query across the data lake to check for similar patterns affecting other accounts</li>
+</ol>
+<p><strong>Pitfalls</strong>: Not correlating identity across cloud providers misses the full attack chain. Setting analytics rule frequency too low (e.g., 24 hours) allows attackers hours of undetected access.</p>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>Microsoft Sentinel SOC Operations Report
+==========================================
+Workspace: sentinel-workspace
+Data Sources: 14 connectors active
+Report Period: 2025-02-01 to 2025-02-23
+
+DATA INGESTION:
+  Azure AD Sign-in Logs:     2.3 TB (23 days)
+  AWS CloudTrail:            1.8 TB (23 days)
+  Azure Activity:            0.9 TB (23 days)
+  Defender for Cloud Alerts: 45 GB (23 days)
+  Total Ingestion:           5.1 TB
+
+DETECTION SUMMARY:
+  Active Analytics Rules: 87
+  Incidents Created: 234
+    Critical: 8 | High: 34 | Medium: 89 | Low: 103
+  Mean Time to Detect (MTTD): 4.2 minutes
+  Mean Time to Respond (MTTR): 18 minutes
+
+TOP INCIDENT TYPES:
+  Impossible Travel Detected:          42 incidents
+  AWS Unauthorized API Call Pattern:   28 incidents
+  Mass File Deletion in S3:            3 incidents
+  Suspicious Azure AD App Registration: 12 incidents
+
+AUTOMATION:
+  Playbooks Executed: 156
+  Accounts Auto-Disabled: 23
+  Incidents Auto-Enriched: 198
+  False Positive Rate: 12%</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/cloud-security">Cloud security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>building-cloud-siem-with-sentinel</code></li>
+<li>MITRE ATT&amp;CK: T1078.004, T1548.005, T1485, T1530, T1021.007</li>
+<li>NIST CSF: PR.IR-01, ID.AM-08, GV.SC-06, DE.CM-01</li>
+<li>Tools: <a href="/wiki/security-tools#t-microsoft-sentinel">Microsoft Sentinel</a>, <a href="/wiki/security-tools#t-azure-logic-apps">Azure Logic Apps</a>, <a href="/wiki/security-tools#t-microsoft-threat-intelligence">Microsoft Threat Intelligence</a>, <a href="/wiki/security-tools#t-azure-data-explorer">Azure Data Explorer</a>, <a href="/wiki/security-tools#t-mitre-att-ck-navigator">MITRE ATT&amp;CK Navigator</a></li>
+<li><a href="/skills/building-cloud-siem-with-sentinel/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/detecting-aws-cloudtrail-anomalies">Detecting AWS CloudTrail Anomalies</a></li><li><a href="/wiki/guides/detecting-aws-guardduty-findings-automation">Detecting AWS GuardDuty Findings Automation</a></li><li><a href="/wiki/guides/detecting-cloud-threats-with-guardduty">Detecting Cloud Threats with GuardDuty</a></li><li><a href="/wiki/guides/detecting-compromised-cloud-credentials">Detecting Compromised Cloud Credentials</a></li><li><a href="/wiki/guides/detecting-s3-data-exfiltration-attempts">Detecting S3 Data Exfiltration Attempts</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

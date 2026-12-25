@@ -1,0 +1,497 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Implementing API Rate Limiting and Throttling | risks.dev</title>
+<meta name="description" content="Implements API rate limiting and throttling with token bucket, sliding window, and fixed window algorithms, configuring per-user, per-IP, and...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/implementing-api-rate-limiting-and-throttling">
+<meta property="og:title" content="Implementing API Rate Limiting and Throttling | risks.dev">
+<meta property="og:description" content="Implements API rate limiting and throttling with token bucket, sliding window, and fixed window algorithms, configuring per-user, per-IP, and...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/implementing-api-rate-limiting-and-throttling">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/api-security">API security</a></nav>
+<h1>Implementing API Rate Limiting and Throttling</h1>
+<p class="lead">Implements API rate limiting and throttling with token bucket, sliding window, and fixed window algorithms, configuring per-user, per-IP, and per-endpoint limits via Redis-backed counters, API gateway plugins, or middleware, and returning proper HTTP 429 responses with Retry-After headers. Use when setting up request quota management or preventing brute force, credential stuffing, and resource exhaustion attacks against APIs.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>Protecting authentication endpoints against brute force and credential stuffing attacks</li>
+<li>Preventing API abuse and resource exhaustion from automated scripts and bots</li>
+<li>Implementing fair usage quotas for different API consumer tiers (free, premium, enterprise)</li>
+<li>Defending against denial-of-service attacks at the application layer</li>
+<li>Meeting compliance requirements that mandate API abuse prevention controls</li>
+</ul>
+<p><strong>Do not use</strong> rate limiting as the sole defense against attacks. Combine with authentication, authorization, and WAF rules.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Redis 6.0+ for distributed rate limit counters (or in-memory for single-instance deployments)</li>
+<li>API framework (Express.js, FastAPI, Spring Boot, or Django REST Framework)</li>
+<li>Monitoring system for rate limit metrics (Prometheus, CloudWatch, Datadog)</li>
+<li>Understanding of the API&#39;s normal traffic patterns and peak usage</li>
+<li>Load testing tool (k6, Gatling, or Locust) for validating rate limit behavior</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-rate-limiting-strategy-design">Step 1: Rate Limiting Strategy Design</h3>
+<p>Define rate limits per endpoint category and user tier:</p>
+<pre tabindex="0"><code># Rate limit configuration
+RATE_LIMITS = {
+    # Authentication endpoints (most restrictive)
+    &quot;auth&quot;: {
+        &quot;login&quot;: {&quot;requests&quot;: 5, &quot;window_seconds&quot;: 60, &quot;by&quot;: &quot;ip&quot;},
+        &quot;register&quot;: {&quot;requests&quot;: 3, &quot;window_seconds&quot;: 300, &quot;by&quot;: &quot;ip&quot;},
+        &quot;forgot_password&quot;: {&quot;requests&quot;: 3, &quot;window_seconds&quot;: 3600, &quot;by&quot;: &quot;ip&quot;},
+        &quot;verify_mfa&quot;: {&quot;requests&quot;: 5, &quot;window_seconds&quot;: 300, &quot;by&quot;: &quot;user&quot;},
+    },
+    # Standard API endpoints
+    &quot;api&quot;: {
+        &quot;free&quot;: {&quot;requests&quot;: 60, &quot;window_seconds&quot;: 60, &quot;by&quot;: &quot;user&quot;},
+        &quot;premium&quot;: {&quot;requests&quot;: 300, &quot;window_seconds&quot;: 60, &quot;by&quot;: &quot;user&quot;},
+        &quot;enterprise&quot;: {&quot;requests&quot;: 1000, &quot;window_seconds&quot;: 60, &quot;by&quot;: &quot;user&quot;},
+    },
+    # Resource-intensive endpoints
+    &quot;expensive&quot;: {
+        &quot;search&quot;: {&quot;requests&quot;: 10, &quot;window_seconds&quot;: 60, &quot;by&quot;: &quot;user&quot;},
+        &quot;export&quot;: {&quot;requests&quot;: 5, &quot;window_seconds&quot;: 3600, &quot;by&quot;: &quot;user&quot;},
+        &quot;bulk_import&quot;: {&quot;requests&quot;: 2, &quot;window_seconds&quot;: 3600, &quot;by&quot;: &quot;user&quot;},
+    },
+    # Global limits
+    &quot;global&quot;: {
+        &quot;per_ip&quot;: {&quot;requests&quot;: 1000, &quot;window_seconds&quot;: 60, &quot;by&quot;: &quot;ip&quot;},
+        &quot;per_user&quot;: {&quot;requests&quot;: 5000, &quot;window_seconds&quot;: 3600, &quot;by&quot;: &quot;user&quot;},
+    },
+}</code></pre>
+<h3 id="s-step-2-sliding-window-rate-limiter-redis">Step 2: Sliding Window Rate Limiter (Redis)</h3>
+<pre tabindex="0"><code>import redis
+import time
+import hashlib
+from functools import wraps
+from flask import Flask, request, jsonify, g
+
+app = Flask(__name__)
+redis_client = redis.Redis(host='localhost', port=6379, db=0, decode_responses=True)
+
+class SlidingWindowRateLimiter:
+    &quot;&quot;&quot;Sliding window rate limiter using Redis sorted sets.&quot;&quot;&quot;
+
+    def __init__(self, redis_conn):
+        self.redis = redis_conn
+
+    def is_allowed(self, key, max_requests, window_seconds):
+        &quot;&quot;&quot;Check if request is allowed and record it.&quot;&quot;&quot;
+        now = time.time()
+        window_start = now - window_seconds
+        pipe = self.redis.pipeline()
+
+        # Remove expired entries
+        pipe.zremrangebyscore(key, 0, window_start)
+        # Count requests in current window
+        pipe.zcard(key)
+        # Add current request
+        pipe.zadd(key, {f&quot;{now}:{hashlib.md5(str(now).encode()).hexdigest()[:8]}&quot;: now})
+        # Set TTL on the key
+        pipe.expire(key, window_seconds + 1)
+
+        results = pipe.execute()
+        current_count = results[1]
+
+        if current_count &gt;= max_requests:
+            # Calculate retry-after
+            oldest = self.redis.zrange(key, 0, 0, withscores=True)
+            if oldest:
+                retry_after = int(oldest[0][1] + window_seconds - now) + 1
+            else:
+                retry_after = window_seconds
+            return False, current_count, max_requests, retry_after
+
+        return True, current_count + 1, max_requests, 0
+
+rate_limiter = SlidingWindowRateLimiter(redis_client)
+
+def rate_limit(max_requests, window_seconds, key_func=None):
+    &quot;&quot;&quot;Decorator for rate limiting API endpoints.&quot;&quot;&quot;
+    def decorator(f):
+        @wraps(f)
+        def wrapped(*args, **kwargs):
+            # Determine the rate limit key
+            if key_func:
+                identifier = key_func()
+            elif hasattr(g, 'user_id'):
+                identifier = f&quot;user:{g.user_id}&quot;
+            else:
+                identifier = f&quot;ip:{request.remote_addr}&quot;
+
+            key = f&quot;ratelimit:{request.endpoint}:{identifier}&quot;
+            allowed, current, limit, retry_after = rate_limiter.is_allowed(
+                key, max_requests, window_seconds)
+
+            # Always set rate limit headers
+            headers = {
+                &quot;X-RateLimit-Limit&quot;: str(limit),
+                &quot;X-RateLimit-Remaining&quot;: str(max(0, limit - current)),
+                &quot;X-RateLimit-Reset&quot;: str(int(time.time()) + window_seconds),
+            }
+
+            if not allowed:
+                headers[&quot;Retry-After&quot;] = str(retry_after)
+                response = jsonify({
+                    &quot;error&quot;: &quot;rate_limit_exceeded&quot;,
+                    &quot;message&quot;: &quot;Too many requests. Please try again later.&quot;,
+                    &quot;retry_after&quot;: retry_after
+                })
+                response.status_code = 429
+                for h, v in headers.items():
+                    response.headers[h] = v
+                return response
+
+            response = f(*args, **kwargs)
+            for h, v in headers.items():
+                response.headers[h] = v
+            return response
+        return wrapped
+    return decorator
+
+# Apply rate limiting to endpoints
+@app.route('/api/v1/auth/login', methods=['POST'])
+@rate_limit(max_requests=5, window_seconds=60,
+            key_func=lambda: f&quot;ip:{request.remote_addr}&quot;)
+def login():
+    # Login logic
+    return jsonify({&quot;message&quot;: &quot;Login successful&quot;})
+
+@app.route('/api/v1/users/me', methods=['GET'])
+@rate_limit(max_requests=60, window_seconds=60)
+def get_profile():
+    # Profile logic
+    return jsonify({&quot;user&quot;: &quot;data&quot;})
+
+@app.route('/api/v1/search', methods=['GET'])
+@rate_limit(max_requests=10, window_seconds=60)
+def search():
+    # Search logic
+    return jsonify({&quot;results&quot;: []})</code></pre>
+<h3 id="s-step-3-token-bucket-rate-limiter">Step 3: Token Bucket Rate Limiter</h3>
+<pre tabindex="0"><code>import redis
+import time
+
+class TokenBucketRateLimiter:
+    &quot;&quot;&quot;Token bucket rate limiter allowing burst traffic within limits.&quot;&quot;&quot;
+
+    def __init__(self, redis_conn):
+        self.redis = redis_conn
+
+    def is_allowed(self, key, max_tokens, refill_rate, refill_interval=1):
+        &quot;&quot;&quot;
+        Token bucket algorithm:
+        - max_tokens: Maximum burst capacity
+        - refill_rate: Tokens added per refill_interval
+        - refill_interval: Seconds between refills
+        &quot;&quot;&quot;
+        now = time.time()
+        bucket_key = f&quot;tb:{key}&quot;
+
+        # Lua script for atomic token bucket operation
+        lua_script = &quot;&quot;&quot;
+        local key = KEYS[1]
+        local max_tokens = tonumber(ARGV[1])
+        local refill_rate = tonumber(ARGV[2])
+        local refill_interval = tonumber(ARGV[3])
+        local now = tonumber(ARGV[4])
+
+        local bucket = redis.call('hmget', key, 'tokens', 'last_refill')
+        local tokens = tonumber(bucket[1])
+        local last_refill = tonumber(bucket[2])
+
+        if tokens == nil then
+            tokens = max_tokens
+            last_refill = now
+        end
+
+        -- Refill tokens
+        local elapsed = now - last_refill
+        local refills = math.floor(elapsed / refill_interval)
+        if refills &gt; 0 then
+            tokens = math.min(max_tokens, tokens + (refills * refill_rate))
+            last_refill = last_refill + (refills * refill_interval)
+        end
+
+        local allowed = 0
+        if tokens &gt;= 1 then
+            tokens = tokens - 1
+            allowed = 1
+        end
+
+        redis.call('hmset', key, 'tokens', tokens, 'last_refill', last_refill)
+        redis.call('expire', key, math.ceil(max_tokens / refill_rate * refill_interval) + 10)
+
+        return {allowed, tokens, max_tokens}
+        &quot;&quot;&quot;
+
+        result = self.redis.eval(lua_script, 1, bucket_key,
+                                  max_tokens, refill_rate, refill_interval, now)
+        allowed = bool(result[0])
+        remaining = int(result[1])
+        limit = int(result[2])
+
+        return allowed, remaining, limit</code></pre>
+<h3 id="s-step-4-tiered-rate-limiting-with-user-plans">Step 4: Tiered Rate Limiting with User Plans</h3>
+<pre tabindex="0"><code>from enum import Enum
+
+class UserTier(Enum):
+    FREE = &quot;free&quot;
+    PREMIUM = &quot;premium&quot;
+    ENTERPRISE = &quot;enterprise&quot;
+
+TIER_LIMITS = {
+    UserTier.FREE: {
+        &quot;default&quot;: (60, 60),          # 60 req/min
+        &quot;search&quot;: (10, 60),           # 10 req/min
+        &quot;export&quot;: (5, 3600),          # 5 req/hour
+        &quot;daily_total&quot;: (1000, 86400), # 1000 req/day
+    },
+    UserTier.PREMIUM: {
+        &quot;default&quot;: (300, 60),
+        &quot;search&quot;: (50, 60),
+        &quot;export&quot;: (20, 3600),
+        &quot;daily_total&quot;: (10000, 86400),
+    },
+    UserTier.ENTERPRISE: {
+        &quot;default&quot;: (1000, 60),
+        &quot;search&quot;: (200, 60),
+        &quot;export&quot;: (100, 3600),
+        &quot;daily_total&quot;: (100000, 86400),
+    },
+}
+
+def get_rate_limit_for_request(user_tier, endpoint_category=&quot;default&quot;):
+    &quot;&quot;&quot;Get rate limit configuration based on user tier and endpoint.&quot;&quot;&quot;
+    tier_config = TIER_LIMITS.get(user_tier, TIER_LIMITS[UserTier.FREE])
+    limit_config = tier_config.get(endpoint_category, tier_config[&quot;default&quot;])
+    return limit_config  # (max_requests, window_seconds)
+
+class TieredRateLimitMiddleware:
+    &quot;&quot;&quot;Middleware that applies rate limits based on user subscription tier.&quot;&quot;&quot;
+
+    def __init__(self, app, redis_conn):
+        self.app = app
+        self.limiter = SlidingWindowRateLimiter(redis_conn)
+
+    def __call__(self, environ, start_response):
+        # Extract user info from request
+        user_id = environ.get(&quot;HTTP_X_USER_ID&quot;)
+        user_tier = UserTier(environ.get(&quot;HTTP_X_USER_TIER&quot;, &quot;free&quot;))
+        endpoint = environ.get(&quot;PATH_INFO&quot;, &quot;/&quot;)
+
+        # Determine endpoint category
+        category = &quot;default&quot;
+        if &quot;/search&quot; in endpoint:
+            category = &quot;search&quot;
+        elif &quot;/export&quot; in endpoint:
+            category = &quot;export&quot;
+
+        max_requests, window = get_rate_limit_for_request(user_tier, category)
+        key = f&quot;tiered:{user_id or environ.get('REMOTE_ADDR')}:{category}&quot;
+
+        allowed, current, limit, retry_after = self.limiter.is_allowed(
+            key, max_requests, window)
+
+        if not allowed:
+            status = &quot;429 Too Many Requests&quot;
+            headers = [
+                (&quot;Content-Type&quot;, &quot;application/json&quot;),
+                (&quot;Retry-After&quot;, str(retry_after)),
+                (&quot;X-RateLimit-Limit&quot;, str(limit)),
+                (&quot;X-RateLimit-Remaining&quot;, &quot;0&quot;),
+            ]
+            start_response(status, headers)
+            body = f'{{&quot;error&quot;:&quot;rate_limit_exceeded&quot;,&quot;retry_after&quot;:{retry_after},&quot;tier&quot;:&quot;{user_tier.value}&quot;}}'
+            return [body.encode()]
+
+        return self.app(environ, start_response)</code></pre>
+<h3 id="s-step-5-distributed-rate-limiting-for-microservices">Step 5: Distributed Rate Limiting for Microservices</h3>
+<pre tabindex="0"><code># Centralized rate limiting service using Redis Cluster
+import redis
+from redis.cluster import RedisCluster
+
+class DistributedRateLimiter:
+    &quot;&quot;&quot;Rate limiter for microservice architectures using Redis Cluster.&quot;&quot;&quot;
+
+    def __init__(self):
+        self.redis = RedisCluster(
+            startup_nodes=[
+                {&quot;host&quot;: &quot;redis-node-1&quot;, &quot;port&quot;: 6379},
+                {&quot;host&quot;: &quot;redis-node-2&quot;, &quot;port&quot;: 6379},
+                {&quot;host&quot;: &quot;redis-node-3&quot;, &quot;port&quot;: 6379},
+            ],
+            decode_responses=True
+        )
+
+    def check_and_increment(self, service_name, user_id, endpoint,
+                             max_requests, window_seconds):
+        &quot;&quot;&quot;Atomic check-and-increment using Redis Lua script.&quot;&quot;&quot;
+        key = f&quot;rl:{{{service_name}}}:{user_id}:{endpoint}&quot;
+
+        # Lua script ensures atomicity across the check and increment
+        lua_script = &quot;&quot;&quot;
+        local key = KEYS[1]
+        local max_requests = tonumber(ARGV[1])
+        local window = tonumber(ARGV[2])
+        local now = tonumber(ARGV[3])
+        local window_start = now - window
+
+        -- Remove old entries
+        redis.call('zremrangebyscore', key, '-inf', window_start)
+
+        -- Count current entries
+        local count = redis.call('zcard', key)
+
+        if count &gt;= max_requests then
+            -- Get oldest entry for retry-after calculation
+            local oldest = redis.call('zrange', key, 0, 0, 'WITHSCORES')
+            local retry_after = 0
+            if #oldest &gt; 0 then
+                retry_after = math.ceil(tonumber(oldest[2]) + window - now)
+            end
+            return {0, count, retry_after}
+        end
+
+        -- Add new entry
+        redis.call('zadd', key, now, now .. ':' .. math.random(100000))
+        redis.call('expire', key, window + 1)
+
+        return {1, count + 1, 0}
+        &quot;&quot;&quot;
+
+        result = self.redis.eval(lua_script, 1, key,
+                                  max_requests, window_seconds, time.time())
+        return {
+            &quot;allowed&quot;: bool(result[0]),
+            &quot;current&quot;: int(result[1]),
+            &quot;retry_after&quot;: int(result[2]),
+        }</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>Sliding Window</strong></td>
+<td>Rate limiting algorithm that tracks requests in a rolling time window, providing smoother rate enforcement than fixed windows</td>
+</tr>
+<tr>
+<td><strong>Token Bucket</strong></td>
+<td>Algorithm where tokens are added at a fixed rate and consumed per request, allowing controlled bursts up to the bucket capacity</td>
+</tr>
+<tr>
+<td><strong>Fixed Window</strong></td>
+<td>Simplest rate limiting where requests are counted per fixed time window (e.g., per minute), susceptible to burst at window boundaries</td>
+</tr>
+<tr>
+<td><strong>429 Too Many Requests</strong></td>
+<td>HTTP status code indicating the client has exceeded the rate limit, accompanied by Retry-After header</td>
+</tr>
+<tr>
+<td><strong>Retry-After Header</strong></td>
+<td>HTTP response header telling the client how many seconds to wait before retrying, essential for well-behaved API clients</td>
+</tr>
+<tr>
+<td><strong>Distributed Rate Limiting</strong></td>
+<td>Rate limiting across multiple server instances using shared state (Redis, Memcached) to maintain accurate global counters</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>Redis</strong>: In-memory data store used for distributed rate limit counters with atomic operations via Lua scripts</li>
+<li><strong>Kong Rate Limiting Plugin</strong>: API gateway plugin supporting fixed-window and sliding-window rate limiting with Redis backend</li>
+<li><strong>express-rate-limit</strong>: Express.js middleware for simple rate limiting with Redis, Memcached, or in-memory stores</li>
+<li><strong>Flask-Limiter</strong>: Flask extension for rate limiting with support for multiple backends and configurable limits per endpoint</li>
+<li><strong>Envoy Rate Limit Service</strong>: Centralized rate limiting service for Envoy-based service mesh architectures</li>
+</ul>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<h3 id="s-scenario-implementing-rate-limiting-for-a-public-api">Scenario: Implementing Rate Limiting for a Public API</h3>
+<p><strong>Context</strong>: A company launches a public API with free, premium, and enterprise tiers. The API must protect against abuse while providing fair access to paying customers. The API runs on 6 instances behind an AWS ALB.</p>
+<p><strong>Approach</strong>:</p>
+<ol>
+<li>Deploy Redis Cluster (3 nodes) for distributed rate limit state</li>
+<li>Implement sliding window rate limiter using Redis sorted sets with Lua scripts for atomicity</li>
+<li>Configure per-tier limits: Free (60 req/min), Premium (300 req/min), Enterprise (1000 req/min)</li>
+<li>Add stricter limits on authentication endpoints (5 req/min per IP) regardless of tier</li>
+<li>Implement resource-intensive endpoint limits (search: 10 req/min free, export: 5 req/hour)</li>
+<li>Set rate limit response headers on every response (X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Reset)</li>
+<li>Return 429 with Retry-After header and JSON error body when limits are exceeded</li>
+<li>Set up Prometheus metrics for rate limit hits and CloudWatch alarms for unusual patterns</li>
+</ol>
+<p><strong>Pitfalls</strong>:</p>
+<ul>
+<li>Using in-memory rate limiting without shared state across instances, allowing limit bypass by hitting different servers</li>
+<li>Not implementing rate limiting on authentication endpoints separately from general API limits</li>
+<li>Using fixed windows that allow burst at window boundaries (2x the limit in a short period)</li>
+<li>Not including rate limit headers on successful responses, giving clients no visibility into their quota</li>
+<li>Trusting X-Forwarded-For for IP identification without validating it against the load balancer</li>
+</ul>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>## Rate Limiting Implementation Report
+
+**API**: Public API v2
+**Algorithm**: Sliding Window (Redis Sorted Sets)
+**Backend**: Redis Cluster (3 nodes)
+**Deployment**: 6 API instances behind AWS ALB
+
+### Rate Limit Configuration
+
+| Tier | Default | Search | Export | Auth (per IP) |
+|------|---------|--------|--------|---------------|
+| Free | 60/min | 10/min | 5/hour | 5/min |
+| Premium | 300/min | 50/min | 20/hour | 5/min |
+| Enterprise | 1000/min | 200/min | 100/hour | 10/min |
+
+### Validation Results (k6 load test)
+
+- Free tier: Rate limited at 61st request (correct)
+- Premium tier: Rate limited at 301st request (correct)
+- Cross-instance: Rate limiting consistent across all 6 instances
+- Redis failover: Rate limiting degrades gracefully (allows traffic) when Redis is unreachable
+- Retry-After header: Accurate within 1 second of actual reset time
+- Response overhead: &lt; 2ms added latency per request for rate limit check</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/api-security">API security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>implementing-api-rate-limiting-and-throttling</code></li>
+<li>MITRE ATT&amp;CK: T1190, T1059.007, T1552.001, T1003, T1110</li>
+<li>NIST CSF: PR.PS-01, ID.RA-01, PR.DS-10, DE.CM-01</li>
+<li>Tools: <a href="/wiki/security-tools#t-redis">Redis</a>, <a href="/wiki/security-tools#t-kong-rate-limiting-plugin">Kong Rate Limiting Plugin</a>, <a href="/wiki/security-tools#t-express-rate-limit">express-rate-limit</a>, <a href="/wiki/security-tools#t-flask-limiter">Flask-Limiter</a>, <a href="/wiki/security-tools#t-envoy-rate-limit-service">Envoy Rate Limit Service</a></li>
+<li><a href="/skills/implementing-api-rate-limiting-and-throttling/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/implementing-api-abuse-detection-with-rate-limiting">Implementing API Abuse Detection with Rate Limiting</a></li><li><a href="/wiki/guides/performing-api-rate-limiting-bypass">Performing API Rate Limiting Bypass</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/detecting-api-enumeration-attacks">Detecting API Enumeration Attacks</a></li><li><a href="/wiki/guides/implementing-api-gateway-security-controls">Implementing API Gateway Security Controls</a></li><li><a href="/wiki/guides/implementing-cloud-waf-rules">Implementing Cloud WAF Rules</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

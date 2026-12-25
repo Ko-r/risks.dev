@@ -1,0 +1,276 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Performing Firmware Extraction with Binwalk | risks.dev</title>
+<meta name="description" content="Performs firmware image extraction and analysis using binwalk to identify embedded filesystems, compressed archives, bootloaders, kernel images, and...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/performing-firmware-extraction-with-binwalk">
+<meta property="og:title" content="Performing Firmware Extraction with Binwalk | risks.dev">
+<meta property="og:description" content="Performs firmware image extraction and analysis using binwalk to identify embedded filesystems, compressed archives, bootloaders, kernel images, and...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/performing-firmware-extraction-with-binwalk">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/hardware-firmware-security">Hardware firmware security</a></nav>
+<h1>Performing Firmware Extraction with Binwalk</h1>
+<p class="lead">Performs firmware image extraction and analysis using binwalk to identify embedded filesystems, compressed archives, bootloaders, kernel images, and cryptographic material. Covers entropy analysis for detecting encrypted or compressed regions, recursive extraction of nested archives, SquashFS/CramFS/JFFS2 filesystem mounting, and string analysis for credential and configuration discovery. Activates for requests involving firmware reverse engineering, IoT device analysis, embedded system security assessment, or router/camera firmware extraction.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>Analyzing IoT device firmware downloaded from vendor sites or extracted from flash chips</li>
+<li>Reverse engineering router, camera, or embedded device firmware for vulnerability research</li>
+<li>Identifying embedded filesystems (SquashFS, CramFS, JFFS2, UBIFS) within firmware blobs</li>
+<li>Detecting encrypted or compressed regions using entropy analysis</li>
+<li>Extracting hardcoded credentials, API keys, certificates, or configuration files from firmware</li>
+<li>Performing security assessments of embedded devices in authorized penetration tests</li>
+</ul>
+<p><strong>Do not use</strong> for analyzing standard desktop application binaries or malware samples that are not firmware images; use dedicated malware analysis tools instead.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>binwalk v3.x installed (<code>pip install binwalk3</code> or from system package manager)</li>
+<li>Python 3.8+ with standard libraries (struct, math, hashlib, subprocess)</li>
+<li>SquashFS tools (<code>unsquashfs</code>) for mounting extracted SquashFS filesystems</li>
+<li>Jefferson for JFFS2 filesystem extraction (<code>pip install jefferson</code>)</li>
+<li>Sasquatch for non-standard SquashFS variants used by vendors like TP-Link and D-Link</li>
+<li><code>strings</code> utility (GNU binutils) for string extraction</li>
+<li>Optional: firmware-mod-kit for repacking modified firmware images</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-initial-firmware-reconnaissance">Step 1: Initial Firmware Reconnaissance</h3>
+<p>Perform a signature scan to identify embedded file types and their offsets:</p>
+<pre tabindex="0"><code># Basic signature scan - identify all recognized file types
+binwalk firmware.bin
+
+# Scan with verbose output showing confidence levels
+binwalk -v firmware.bin
+
+# Scan for specific file types only
+binwalk -y &quot;squashfs&quot; firmware.bin
+binwalk -y &quot;gzip\|lzma\|xz&quot; firmware.bin
+
+# Opcode scan to identify CPU architecture
+binwalk -A firmware.bin
+
+# Scan for raw strings to find version info, URLs, credentials
+binwalk -R &quot;password&quot; firmware.bin
+binwalk -R &quot;http://&quot; firmware.bin</code></pre>
+<h3 id="s-step-2-entropy-analysis">Step 2: Entropy Analysis</h3>
+<p>Analyze entropy to identify encrypted, compressed, and plaintext regions:</p>
+<pre tabindex="0"><code># Generate entropy plot
+binwalk -E firmware.bin
+
+# Entropy with specific block size for higher resolution
+binwalk -E -K 256 firmware.bin
+
+# Combined entropy and signature scan
+binwalk -BE firmware.bin</code></pre>
+<p>Interpreting entropy values:</p>
+<ul>
+<li><strong>0.0 - 1.0</strong>: Empty or padding regions (null bytes, 0xFF fill)</li>
+<li><strong>1.0 - 5.0</strong>: Plaintext data, code, ASCII strings, configuration</li>
+<li><strong>5.0 - 7.0</strong>: Compressed data (gzip, LZMA, zlib)</li>
+<li><strong>7.0 - 7.99</strong>: Strongly compressed or encrypted data</li>
+<li><strong>~8.0</strong>: Maximum entropy, likely encrypted or random data</li>
+</ul>
+<h3 id="s-step-3-extract-embedded-files">Step 3: Extract Embedded Files</h3>
+<p>Extract all identified components from the firmware image:</p>
+<pre tabindex="0"><code># Automatic extraction of known file types
+binwalk -e firmware.bin
+
+# Recursive extraction (matryoshka mode) for nested archives
+binwalk -Me firmware.bin
+
+# Recursive extraction with depth limit
+binwalk -Me -d 5 firmware.bin
+
+# Extract specific file type with custom handler
+binwalk -D &quot;squashfs filesystem:squashfs:unsquashfs %e&quot; firmware.bin
+
+# Manual extraction of data at a known offset
+dd if=firmware.bin of=extracted.squashfs bs=1 skip=327680 count=4194304</code></pre>
+<h3 id="s-step-4-mount-and-inspect-extracted-filesystems">Step 4: Mount and Inspect Extracted Filesystems</h3>
+<p>Mount extracted filesystems for deep inspection:</p>
+<pre tabindex="0"><code># Mount SquashFS filesystem
+mkdir /tmp/squashfs_root
+unsquashfs -d /tmp/squashfs_root extracted.squashfs
+
+# Mount CramFS filesystem
+mkdir /tmp/cramfs_root
+mount -t cramfs -o loop extracted.cramfs /tmp/cramfs_root
+
+# Extract JFFS2 filesystem
+jefferson extracted.jffs2 -d /tmp/jffs2_root
+
+# Inspect the extracted filesystem
+ls -la /tmp/squashfs_root/
+find /tmp/squashfs_root -name &quot;*.conf&quot; -o -name &quot;*.cfg&quot; -o -name &quot;*.key&quot;
+find /tmp/squashfs_root -name &quot;passwd&quot; -o -name &quot;shadow&quot;</code></pre>
+<h3 id="s-step-5-string-analysis-and-credential-discovery">Step 5: String Analysis and Credential Discovery</h3>
+<p>Search extracted filesystem and raw firmware for sensitive data:</p>
+<pre tabindex="0"><code># Extract all printable strings
+strings -a firmware.bin &gt; all_strings.txt
+strings -n 12 firmware.bin | sort -u &gt; long_strings.txt
+
+# Search for credentials and secrets
+grep -rni &quot;password\|passwd\|secret\|api_key\|token&quot; /tmp/squashfs_root/etc/
+grep -rni &quot;BEGIN.*PRIVATE KEY&quot; /tmp/squashfs_root/
+
+# Find hardcoded URLs and endpoints
+grep -rnoE &quot;https?://[a-zA-Z0-9./?=_-]+&quot; /tmp/squashfs_root/
+
+# Search for certificate files
+find /tmp/squashfs_root -name &quot;*.pem&quot; -o -name &quot;*.crt&quot; -o -name &quot;*.key&quot; -o -name &quot;*.p12&quot;
+
+# Identify busybox and service versions
+strings /tmp/squashfs_root/bin/busybox | grep &quot;BusyBox v&quot;
+cat /tmp/squashfs_root/etc/banner 2&gt;/dev/null</code></pre>
+<h3 id="s-step-6-generate-firmware-analysis-report">Step 6: Generate Firmware Analysis Report</h3>
+<p>Compile comprehensive extraction and analysis findings:</p>
+<pre tabindex="0"><code>Report should include:
+- Firmware metadata (vendor, model, version, build date)
+- Identified components with offsets and sizes (bootloader, kernel, filesystem, config)
+- Entropy analysis summary with regions of interest
+- Extracted filesystem structure and key contents
+- Discovered credentials, keys, certificates
+- Identified services, daemons, and their versions
+- Known CVEs applicable to identified component versions
+- Recommendations for hardening or vulnerability remediation</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>Firmware</strong></td>
+<td>Software embedded in hardware devices providing low-level control; typically contains a bootloader, kernel, root filesystem, and configuration data</td>
+</tr>
+<tr>
+<td><strong>Entropy Analysis</strong></td>
+<td>Statistical measurement of randomness in binary data; high entropy indicates encryption or compression, low entropy indicates plaintext or structured data</td>
+</tr>
+<tr>
+<td><strong>SquashFS</strong></td>
+<td>Read-only compressed filesystem commonly used in embedded Linux devices; supports LZMA, gzip, LZO, and zstd compression</td>
+</tr>
+<tr>
+<td><strong>Magic Bytes</strong></td>
+<td>Known byte sequences at fixed offsets that identify file types; binwalk uses a database of magic signatures to detect embedded files</td>
+</tr>
+<tr>
+<td><strong>Matryoshka Extraction</strong></td>
+<td>Recursive extraction mode where binwalk re-scans extracted files for additional embedded content, handling deeply nested archives</td>
+</tr>
+<tr>
+<td><strong>CramFS</strong></td>
+<td>Compressed ROM filesystem designed for embedded systems with limited flash storage; supports only zlib compression</td>
+</tr>
+<tr>
+<td><strong>JFFS2</strong></td>
+<td>Journalling Flash File System version 2, designed for NOR and NAND flash memory in embedded devices</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>binwalk</strong>: Primary firmware analysis tool for signature scanning, entropy analysis, and automated extraction of embedded files</li>
+<li><strong>unsquashfs</strong>: SquashFS extraction utility for mounting read-only compressed filesystems found in router and IoT firmware</li>
+<li><strong>jefferson</strong>: Python tool for extracting JFFS2 flash filesystem images commonly found in embedded devices</li>
+<li><strong>sasquatch</strong>: Patched SquashFS utility supporting non-standard vendor-modified SquashFS variants</li>
+<li><strong>firmware-mod-kit</strong>: Toolkit for extracting, modifying, and repacking firmware images for security testing</li>
+</ul>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<h3 id="s-scenario-extracting-and-auditing-router-firmware-for-hardcoded-credentials">Scenario: Extracting and Auditing Router Firmware for Hardcoded Credentials</h3>
+<p><strong>Context</strong>: A security researcher is performing an authorized assessment of a consumer router. The firmware update file was downloaded from the vendor&#39;s support page. The goal is to identify hardcoded credentials, insecure default configurations, and known vulnerable components.</p>
+<p><strong>Approach</strong>:</p>
+<ol>
+<li>Run <code>binwalk -e firmware.bin</code> to perform initial extraction</li>
+<li>Use <code>binwalk -E firmware.bin</code> to check entropy and identify encrypted regions</li>
+<li>Locate the SquashFS root filesystem in the extracted output</li>
+<li>Mount with <code>unsquashfs</code> and inspect <code>/etc/passwd</code>, <code>/etc/shadow</code>, and web server configs</li>
+<li>Search for hardcoded credentials with <code>grep -rni &quot;password&quot; /tmp/root/etc/</code></li>
+<li>Identify service versions and cross-reference with CVE databases</li>
+<li>Check for debug interfaces (telnet, UART, JTAG references) in startup scripts</li>
+<li>Examine web application code for authentication bypass or command injection</li>
+</ol>
+<p><strong>Pitfalls</strong>:</p>
+<ul>
+<li>Some vendors use non-standard SquashFS with custom compression; use sasquatch instead of unsquashfs</li>
+<li>Encrypted firmware requires decryption keys often found in bootloader or previous unencrypted versions</li>
+<li>Firmware headers may need to be stripped before binwalk can identify the embedded filesystem</li>
+<li>Obfuscated strings may evade simple grep searches; use entropy analysis to locate data blobs</li>
+</ul>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>FIRMWARE EXTRACTION REPORT
+====================================
+Firmware:         TP-Link TL-WR841N v14
+File:             wr841nv14_en_3_16_9_up.bin
+Size:             3,932,160 bytes (3.75 MB)
+SHA-256:          a1b2c3d4e5f6...
+
+SIGNATURE SCAN RESULTS
+Offset       Type                          Size
+------       ----                          ----
+0x00000000   U-Boot bootloader header      64 bytes
+0x00020000   LZMA compressed data          1,048,576 bytes
+0x00120000   SquashFS filesystem v4.0      2,752,512 bytes
+0x003B0000   Configuration partition       131,072 bytes
+
+ENTROPY ANALYSIS
+Region 0x000000-0x020000: 4.21 (bootloader - plaintext code)
+Region 0x020000-0x120000: 7.89 (kernel - LZMA compressed)
+Region 0x120000-0x3B0000: 7.45 (filesystem - SquashFS compressed)
+Region 0x3B0000-0x3C0000: 1.12 (config - mostly empty)
+
+EXTRACTED FILESYSTEM
+Root filesystem: SquashFS v4.0, LZMA compression
+Total files: 847
+Total dirs: 112
+BusyBox version: 1.19.4
+
+SECURITY FINDINGS
+[CRITICAL] Hardcoded root password in /etc/shadow (hash: $1$...)
+[HIGH]     Telnet daemon enabled by default in /etc/init.d/rcS
+[HIGH]     Private RSA key at /etc/ssl/private/server.key
+[MEDIUM]   BusyBox 1.19.4 (CVE-2021-42373, CVE-2021-42374)
+[MEDIUM]   Dropbear SSH 2014.63 (CVE-2016-3116)
+[LOW]      UPnP service enabled by default</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/hardware-firmware-security">Hardware firmware security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>performing-firmware-extraction-with-binwalk</code></li>
+<li>MITRE ATT&amp;CK: T1078, T1190, T1059, T1003, T1110</li>
+<li>NIST CSF: ID.RA-01, PR.PS-01, DE.AE-02</li>
+<li>Tools: <a href="/wiki/security-tools#t-binwalk">binwalk</a>, <a href="/wiki/security-tools#t-unsquashfs">unsquashfs</a>, <a href="/wiki/security-tools#t-jefferson">jefferson</a>, <a href="/wiki/security-tools#t-sasquatch">sasquatch</a>, <a href="/wiki/security-tools#t-firmware-mod-kit">firmware-mod-kit</a></li>
+<li><a href="/skills/performing-firmware-extraction-with-binwalk/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/building-attack-pattern-library-from-cti-reports">Building Attack Pattern Library from CTI Reports</a></li><li><a href="/wiki/guides/detecting-ransomware-encryption-behavior">Detecting Ransomware Encryption Behavior</a></li><li><a href="/wiki/guides/analyzing-uefi-bootkit-persistence">Analyzing UEFI Bootkit Persistence</a></li><li><a href="/wiki/guides/detecting-bluetooth-low-energy-attacks">Detecting Bluetooth Low Energy Attacks</a></li><li><a href="/wiki/guides/performing-firmware-malware-analysis">Performing Firmware Malware Analysis</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

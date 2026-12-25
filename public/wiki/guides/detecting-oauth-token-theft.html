@@ -1,0 +1,288 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Detecting OAuth Token Theft | risks.dev</title>
+<meta name="description" content="Detect and respond to OAuth token theft and replay in Microsoft Entra ID (Azure AD), covering access token theft, refresh token replay, Primary Refresh...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/detecting-oauth-token-theft">
+<meta property="og:title" content="Detecting OAuth Token Theft | risks.dev">
+<meta property="og:description" content="Detect and respond to OAuth token theft and replay in Microsoft Entra ID (Azure AD), covering access token theft, refresh token replay, Primary Refresh...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/detecting-oauth-token-theft">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/cloud-security">Cloud security</a></nav>
+<h1>Detecting OAuth Token Theft</h1>
+<p class="lead">Detect and respond to OAuth token theft and replay in Microsoft Entra ID (Azure AD), covering access token theft, refresh token replay, Primary Refresh Token (PRT) abuse, pass-the-cookie attacks, and Token Protection conditional access policies. Use for impossible-travel or anomalous token-usage alerts, suspected session hijacking, sign-in log analysis, or configuring token-binding defenses in Azure/M365.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-verification">Verification</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 20, 2026: corrected the command that lists mail forwarding rules.</p>
+</blockquote>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>Investigating alerts for impossible travel or anomalous token usage in Microsoft Entra ID</li>
+<li>Responding to a suspected session hijacking or pass-the-cookie attack</li>
+<li>Configuring proactive defenses against OAuth token theft in an Azure/M365 environment</li>
+<li>Detecting OAuth device code phishing campaigns that bypass MFA</li>
+<li>Analyzing sign-in logs for token replay indicators</li>
+<li>Implementing Token Protection conditional access policies to bind tokens to devices</li>
+</ul>
+<p><strong>Do not use</strong> for on-premises Kerberos ticket attacks (pass-the-ticket, golden ticket); use Active Directory-specific investigation techniques for those scenarios.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Microsoft Entra ID P2 license (required for Identity Protection risk detections and conditional access)</li>
+<li>Global Administrator or Security Administrator role in the Entra admin center</li>
+<li>Microsoft Defender for Cloud Apps (MDCA) license for session anomaly detection</li>
+<li>Access to Entra ID Sign-in Logs and Audit Logs (requires Diagnostic Settings configured to Log Analytics or Sentinel)</li>
+<li>Familiarity with OAuth 2.0 authorization flows (authorization code, device code, client credentials)</li>
+<li>Microsoft Sentinel or equivalent SIEM ingesting Entra ID sign-in and audit logs</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-understand-the-token-theft-attack-surface">Step 1: Understand the Token Theft Attack Surface</h3>
+<p>Identify which token types are at risk and how they are stolen:</p>
+<pre tabindex="0"><code>Token Type            | Lifetime     | Theft Vector                    | Impact
+----------------------|-------------|----------------------------------|------------------
+Access Token          | 60-90 min   | Memory dump, proxy interception  | API access for token lifetime
+Refresh Token         | Up to 90 days| Browser cookie theft, malware   | Persistent access, new access tokens
+Primary Refresh Token | Session-based| Mimikatz, AADInternals, malware | Full SSO to all M365/Azure apps
+Session Cookie        | Varies      | XSS, browser exploit, AitM proxy | Full session hijacking
+Device Code Token     | 15 min auth | Phishing (device code flow abuse)| Attacker gets refresh token via social engineering</code></pre>
+<p>Common attack techniques:</p>
+<ul>
+<li><strong>AitM Phishing (Adversary-in-the-Middle)</strong>: Attacker proxies the legitimate login page via tools like Evilginx2, capturing session cookies and tokens after the user completes MFA</li>
+<li><strong>Device Code Phishing</strong>: Attacker generates a device code, sends it to the victim via email/Teams, victim authenticates, attacker receives the token</li>
+<li><strong>PRT Extraction</strong>: Attacker with local admin on a device extracts the Primary Refresh Token using Mimikatz (<code>sekurlsa::cloudap</code>) or AADInternals</li>
+<li><strong>Browser Cookie Theft</strong>: Malware or infostealer exfiltrates browser cookies containing session tokens</li>
+</ul>
+<h3 id="s-step-2-configure-entra-id-sign-in-risk-detection">Step 2: Configure Entra ID Sign-in Risk Detection</h3>
+<p>Enable Identity Protection to flag anomalous token usage:</p>
+<pre tabindex="0"><code>Entra Admin Center &gt; Protection &gt; Identity Protection &gt; Risk Detections
+
+Key risk detections for token theft:
+- Anomalous Token        : Token has unusual characteristics (claim anomalies)
+- Token Issuer Anomaly   : Token issued by an unusual token issuer
+- Unfamiliar Sign-in     : Sign-in from a location not seen before for the user
+- Impossible Travel      : Sign-ins from geographically distant locations in impossible time
+- Malicious IP Address   : Sign-in from a known malicious IP
+- Suspicious Browser     : Sign-in from a suspicious or attacker-controlled browser</code></pre>
+<p>Configure risk-based conditional access:</p>
+<pre tabindex="0"><code>Entra Admin Center &gt; Protection &gt; Conditional Access &gt; New Policy
+
+Policy Name: &quot;Block High-Risk Sign-ins - Token Theft Protection&quot;
+Assignments:
+  Users: All users (exclude break-glass accounts)
+  Cloud Apps: All cloud apps
+Conditions:
+  Sign-in Risk: High
+Grant:
+  Block access
+
+Policy Name: &quot;Require MFA for Medium-Risk Sign-ins&quot;
+Assignments:
+  Users: All users
+  Cloud Apps: All cloud apps
+Conditions:
+  Sign-in Risk: Medium
+Grant:
+  Require multifactor authentication
+  Require password change</code></pre>
+<h3 id="s-step-3-enable-token-protection-preview">Step 3: Enable Token Protection (Preview)</h3>
+<p>Configure Token Protection to bind sign-in session tokens to the device:</p>
+<pre tabindex="0"><code>Entra Admin Center &gt; Protection &gt; Conditional Access &gt; New Policy
+
+Policy Name: &quot;Enforce Token Protection for Desktop Sessions&quot;
+Assignments:
+  Users: All users (start with a pilot group)
+  Cloud Apps: Office 365 Exchange Online, Office 365 SharePoint Online
+  Conditions:
+    Device Platforms: Windows
+Session:
+  Require token protection for sign-in sessions (Preview): Enabled
+Grant:
+  Require device to be marked as compliant
+  OR Require Hybrid Azure AD joined device</code></pre>
+<p>Token Protection ensures that access tokens are cryptographically bound to the device&#39;s Trusted Platform Module (TPM). If an attacker steals a token and replays it from a different device, the token is rejected because the proof-of-possession key does not match.</p>
+<h3 id="s-step-4-detect-token-replay-in-sign-in-logs">Step 4: Detect Token Replay in Sign-in Logs</h3>
+<p>Query Entra sign-in logs for indicators of token theft:</p>
+<pre tabindex="0"><code>// KQL query for Microsoft Sentinel or Log Analytics
+// Detect sign-ins where the token was issued in one location and used in another
+SigninLogs
+| where TimeGenerated &gt; ago(7d)
+| where RiskDetail contains &quot;token&quot; or RiskEventTypes_V2 has &quot;anomalousToken&quot;
+| project TimeGenerated, UserPrincipalName, IPAddress, Location,
+          RiskDetail, RiskLevelDuringSignIn, AppDisplayName,
+          DeviceDetail, ClientAppUsed, TokenIssuerType
+| sort by TimeGenerated desc
+
+// Detect impossible travel with token reuse
+SigninLogs
+| where TimeGenerated &gt; ago(7d)
+| where ResultType == 0  // Successful sign-ins only
+| summarize Locations=make_set(Location), IPs=make_set(IPAddress),
+            Count=count() by UserPrincipalName, bin(TimeGenerated, 1h)
+| where array_length(Locations) &gt; 1
+| sort by TimeGenerated desc
+
+// Detect device code flow abuse (often used in phishing)
+SigninLogs
+| where TimeGenerated &gt; ago(7d)
+| where AuthenticationProtocol == &quot;deviceCode&quot;
+| project TimeGenerated, UserPrincipalName, IPAddress, Location,
+          AppDisplayName, DeviceDetail, ResultType
+| sort by TimeGenerated desc
+
+// Detect token replay: same token used from multiple IPs
+AADNonInteractiveUserSignInLogs
+| where TimeGenerated &gt; ago(7d)
+| where ResultType == 0
+| summarize IPs=make_set(IPAddress), IPCount=dcount(IPAddress)
+            by UserPrincipalName, CorrelationId
+| where IPCount &gt; 1
+| sort by IPCount desc</code></pre>
+<h3 id="s-step-5-investigate-and-respond-to-token-theft">Step 5: Investigate and Respond to Token Theft</h3>
+<p>When a token theft event is detected, follow this response procedure:</p>
+<pre tabindex="0"><code># Step 5a: Revoke all refresh tokens for the compromised user
+# Microsoft Graph PowerShell
+Connect-MgGraph -Scopes &quot;User.ReadWrite.All&quot;
+Revoke-MgUserSignInSession -UserId &quot;user@contoso.com&quot;
+
+# Step 5b: Force password reset
+Update-MgUser -UserId &quot;user@contoso.com&quot; -PasswordProfile @{
+    ForceChangePasswordNextSignIn = $true
+}
+
+# Step 5c: Review and revoke OAuth app consent grants
+# Check for malicious app consent (common post-compromise persistence)
+Get-MgUserOauth2PermissionGrant -UserId &quot;user@contoso.com&quot; |
+    Select-Object ClientId, ConsentType, Scope
+
+# Remove suspicious OAuth grants
+Remove-MgOauth2PermissionGrant -OAuth2PermissionGrantId &quot;&lt;grant-id&gt;&quot;
+
+# Step 5d: Review enterprise app registrations for rogue apps
+Get-MgServicePrincipal -Filter &quot;displayName eq 'Suspicious App'&quot; |
+    Select-Object AppId, DisplayName, SignInAudience
+
+# Step 5e: Check for mail forwarding rules (common post-compromise action)
+Get-MgUserMailFolderMessageRule -UserId &quot;user@contoso.com&quot; -MailFolderId &quot;Inbox&quot; |
+    Where-Object { $_.Actions.ForwardTo -ne $null -or $_.Actions.RedirectTo -ne $null }</code></pre>
+<h3 id="s-step-6-implement-continuous-access-evaluation-cae">Step 6: Implement Continuous Access Evaluation (CAE)</h3>
+<p>Enable CAE to revoke tokens in near-real-time when conditions change:</p>
+<pre tabindex="0"><code>Entra Admin Center &gt; Protection &gt; Conditional Access &gt; Continuous Access Evaluation
+
+Settings:
+  Strictly enforce location policies: Enabled
+
+CAE ensures that when you revoke a user's session or change their
+risk level, the enforcement happens within minutes rather than waiting
+for the access token to naturally expire (60-90 minutes).
+
+Critical events that trigger immediate token revocation with CAE:
+- User account disabled or deleted
+- Password changed or reset
+- MFA enabled for the user
+- Admin explicitly revokes refresh tokens
+- Azure AD Identity Protection detects elevated user risk
+- Network location change violates conditional access policy</code></pre>
+<h3 id="s-step-7-configure-defender-for-cloud-apps-session-policies">Step 7: Configure Defender for Cloud Apps Session Policies</h3>
+<p>Set up real-time session monitoring to detect and block suspicious token usage:</p>
+<pre tabindex="0"><code>Microsoft Defender for Cloud Apps &gt; Policies &gt; Session Policies
+
+Policy: &quot;Block download from unmanaged device with stolen token&quot;
+  Session Control Type: Monitor and block activities
+  Activity Source: App = Office 365, SharePoint Online
+  Activity Filter: Device tag does not equal &quot;Compliant&quot;
+  Activity Type: Download
+  Action: Block
+
+Policy: &quot;Alert on mass file download (exfiltration via stolen token)&quot;
+  Session Control Type: Monitor only
+  Activity Source: App = Office 365
+  Activity Filter: Repeated activity &gt; 10 downloads in 5 minutes
+  Action: Alert administrators</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>Primary Refresh Token (PRT)</strong></td>
+<td>A long-lived token issued to a registered device that provides SSO to all Azure AD-integrated applications, cryptographically bound to the device&#39;s TPM</td>
+</tr>
+<tr>
+<td><strong>Token Protection</strong></td>
+<td>Entra ID conditional access feature that binds sign-in session tokens to the device, preventing replay from other devices</td>
+</tr>
+<tr>
+<td><strong>Continuous Access Evaluation (CAE)</strong></td>
+<td>Protocol that enables near-real-time enforcement of security policies by allowing resource providers to subscribe to Entra ID critical events</td>
+</tr>
+<tr>
+<td><strong>AitM (Adversary-in-the-Middle)</strong></td>
+<td>Phishing technique where an attacker proxies the legitimate authentication flow to capture session cookies after the victim completes MFA</td>
+</tr>
+<tr>
+<td><strong>Device Code Flow</strong></td>
+<td>OAuth 2.0 authorization grant for input-constrained devices; abused by attackers who send device codes to victims via phishing</td>
+</tr>
+<tr>
+<td><strong>Proof of Possession (PoP)</strong></td>
+<td>Cryptographic mechanism where a token includes a claim tied to a device key, ensuring the token can only be used by the device that obtained it</td>
+</tr>
+<tr>
+<td><strong>Refresh Token</strong></td>
+<td>Long-lived OAuth token (up to 90 days) used to obtain new access tokens without re-authentication; primary target for persistent access</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-verification">Verification</h2>
+<ul>
+<li><input disabled="" type="checkbox"> Identity Protection risk detections are enabled and generating alerts for anomalous token activity</li>
+<li><input disabled="" type="checkbox"> Conditional access policies block high-risk sign-ins and require MFA for medium-risk</li>
+<li><input disabled="" type="checkbox"> Token Protection policy is applied to pilot group and confirmed working (test from unregistered device fails)</li>
+<li><input disabled="" type="checkbox"> KQL queries in Sentinel return results when tested against synthetic token anomaly events</li>
+<li><input disabled="" type="checkbox"> Continuous Access Evaluation is enabled and verified (revoke session, confirm access blocked within minutes)</li>
+<li><input disabled="" type="checkbox"> Defender for Cloud Apps session policies are active and monitoring download activity</li>
+<li><input disabled="" type="checkbox"> Device code flow is restricted via conditional access (block or require compliant device)</li>
+<li><input disabled="" type="checkbox"> Incident response runbook includes token revocation, password reset, and OAuth consent review steps</li>
+<li><input disabled="" type="checkbox"> Mail forwarding rules and OAuth app grants are audited for compromised accounts</li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/cloud-security">Cloud security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>detecting-oauth-token-theft</code></li>
+<li>MITRE ATT&amp;CK: T1078.004, T1530, T1537, T1580</li>
+<li>NIST CSF: PR.IR-01, ID.AM-08, GV.SC-06, DE.CM-01</li>
+<li><a href="/skills/detecting-oauth-token-theft/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/attacking-oauth-with-device-code-phishing">Attacking OAuth with Device-Code Phishing</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/hunting-saas-sso-token-abuse">Hunting SaaS SSO Token Abuse</a></li><li><a href="/wiki/guides/implementing-conditional-access-policies-azure-ad">Implementing Conditional Access Policies in Azure AD</a></li><li><a href="/wiki/guides/detecting-suspicious-oauth-application-consent">Detecting Suspicious OAuth Application Consent</a></li><li><a href="/wiki/guides/auditing-azure-active-directory-configuration">Auditing Azure Active Directory Configuration</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

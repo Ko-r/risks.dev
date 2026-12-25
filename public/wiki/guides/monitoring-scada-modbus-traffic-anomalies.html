@@ -1,0 +1,376 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Monitoring SCADA Modbus Traffic Anomalies | risks.dev</title>
+<meta name="description" content="Monitors Modbus TCP traffic on SCADA and ICS networks to detect anomalous function code usage, unauthorized register writes, and suspicious...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/monitoring-scada-modbus-traffic-anomalies">
+<meta property="og:title" content="Monitoring SCADA Modbus Traffic Anomalies | risks.dev">
+<meta property="og:description" content="Monitors Modbus TCP traffic on SCADA and ICS networks to detect anomalous function code usage, unauthorized register writes, and suspicious...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/monitoring-scada-modbus-traffic-anomalies">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/ot-ics-security">OT and ICS security</a></nav>
+<h1>Monitoring SCADA Modbus Traffic Anomalies</h1>
+<p class="lead">Monitors Modbus TCP traffic on SCADA and ICS networks to detect anomalous function code usage, unauthorized register writes, and suspicious communication patterns. The analyst uses deep packet inspection with pymodbus, Scapy, and Zeek to baseline normal PLC/RTU communication behavior, then applies statistical and rule-based anomaly detection to identify reconnaissance, parameter manipulation, and denial-of-service attacks targeting Modbus devices on port 502. Activates for requests involving Modbus traffic analysis, SCADA network monitoring, ICS anomaly detection, PLC security monitoring, or OT network threat detection.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>Monitoring OT/ICS networks for unauthorized Modbus commands targeting PLCs, RTUs, or HMIs</li>
+<li>Detecting reconnaissance activity such as Modbus device enumeration (function code 43, Read Device Identification)</li>
+<li>Identifying unauthorized write operations (function codes 05, 06, 15, 16) to coils and holding registers that could alter physical process parameters</li>
+<li>Baselining normal Modbus communication patterns and alerting on deviations in function code distribution, register access ranges, or timing intervals</li>
+<li>Investigating suspected sabotage or insider threats manipulating SCADA process values through Modbus register writes</li>
+</ul>
+<p><strong>Do not use</strong> on networks without authorization from the asset owner, for active injection or fuzzing against production SCADA systems, or as a replacement for safety-instrumented systems (SIS) that provide physical process protection.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Network tap or SPAN port on the OT network segment carrying Modbus TCP traffic (port 502)</li>
+<li>Python 3.9+ with pymodbus (&gt;=3.6), scapy (&gt;=2.5), and pandas for traffic analysis</li>
+<li>Zeek (formerly Bro) installed with the Modbus protocol analyzer enabled for passive traffic logging</li>
+<li>Wireshark or tshark for initial packet capture and validation of Modbus frame structure</li>
+<li>A baseline period of normal operations (minimum 48-72 hours) to establish communication profiles per device pair</li>
+<li>Network diagram identifying Modbus master-slave relationships, device IP addresses, and expected function code usage</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-capture-and-parse-modbus-tcp-traffic">Step 1: Capture and Parse Modbus TCP Traffic</h3>
+<p>Establish passive monitoring on the OT network segment and begin capturing Modbus TCP frames:</p>
+<ul>
+<li><strong>Configure network tap</strong>: Position the monitoring interface on the SPAN port mirroring the VLAN carrying Modbus TCP traffic between HMI/SCADA servers and PLCs. Verify bidirectional traffic capture with <code>tcpdump -i eth0 port 502 -c 100 -w modbus_capture.pcap</code>.</li>
+<li><strong>Parse Modbus TCP frame structure</strong>: Each Modbus TCP frame contains a 7-byte MBAP (Modbus Application Protocol) header followed by the PDU. The MBAP header includes:<ul>
+<li>Transaction Identifier (2 bytes): Matches requests to responses</li>
+<li>Protocol Identifier (2 bytes): Always 0x0000 for Modbus</li>
+<li>Length (2 bytes): Number of following bytes including Unit ID</li>
+<li>Unit Identifier (1 byte): Slave device address (0-247)</li>
+</ul>
+</li>
+<li><strong>Extract function codes with Scapy</strong>: Use Scapy&#39;s Modbus contrib module to dissect captured packets and extract function codes, register addresses, and values:<pre tabindex="0"><code>from scapy.all import rdpcap, TCP
+from scapy.contrib.modbus import ModbusADURequest, ModbusADUResponse
+
+packets = rdpcap(&quot;modbus_capture.pcap&quot;)
+for pkt in packets:
+    if pkt.haslayer(ModbusADURequest):
+        adu = pkt[ModbusADURequest]
+        print(f&quot;Src: {pkt['IP'].src} -&gt; Dst: {pkt['IP'].dst} &quot;
+              f&quot;Unit: {adu.unitId} FuncCode: {adu.funcCode}&quot;)</code></pre>
+</li>
+<li><strong>Enable Zeek Modbus logging</strong>: Configure Zeek with <code>@load policy/protocols/modbus/known-masters-slaves</code> to generate <code>modbus.log</code> entries containing timestamp, source/destination IPs, function code, and exception responses. This provides continuous passive logging without custom scripting.</li>
+<li><strong>Validate frame integrity</strong>: Check for malformed Modbus frames where the MBAP length field does not match the actual PDU length, Protocol Identifier is not 0x0000, or Unit Identifier falls outside the expected range for the monitored network.</li>
+</ul>
+<h3 id="s-step-2-baseline-normal-communication-patterns">Step 2: Baseline Normal Communication Patterns</h3>
+<p>Build a behavioral profile of legitimate Modbus traffic to distinguish normal operations from anomalies:</p>
+<ul>
+<li><strong>Catalog function code distribution</strong>: Record the frequency of each function code per source-destination pair over the baseline period. In typical SCADA environments, read operations (FC 01-04) vastly outnumber write operations (FC 05, 06, 15, 16), often at ratios exceeding 100:1. A sudden increase in write function codes is a strong indicator of process manipulation.<pre tabindex="0"><code>Normal baseline example (72-hour period):
+HMI (10.1.1.10) -&gt; PLC (10.1.1.50):
+  FC 03 (Read Holding Registers):  432,180 packets  (97.2%)
+  FC 04 (Read Input Registers):     10,540 packets  (2.4%)
+  FC 06 (Write Single Register):     1,780 packets  (0.4%)
+  FC 16 (Write Multiple Registers):      0 packets  (0.0%)
+  FC 43 (Read Device ID):               0 packets  (0.0%)</code></pre>
+</li>
+<li><strong>Map register address ranges</strong>: Document which holding register and coil address ranges each master polls. PLCs typically expose specific register blocks for monitoring (e.g., registers 0-99 for process values, 100-199 for setpoints). Access to registers outside the documented range indicates reconnaissance or misconfiguration.</li>
+<li><strong>Establish timing profiles</strong>: Calculate the polling interval (mean, standard deviation) for each master-slave pair. SCADA polling is highly periodic, typically 100ms to 5s intervals. Deviations greater than 3 standard deviations from the mean suggest network issues or injected traffic from a rogue master.</li>
+<li><strong>Identify authorized masters</strong>: Record all IP addresses that initiate Modbus requests (master role). In a properly segmented OT network, only the HMI server and engineering workstation should act as Modbus masters. Any new source IP sending Modbus requests is immediately suspicious.</li>
+<li><strong>Register value ranges</strong>: For critical process registers (temperatures, pressures, flow rates, setpoints), record the observed minimum, maximum, mean, and standard deviation during normal operations. Values outside the physical process bounds indicate either sensor failure or malicious manipulation.</li>
+</ul>
+<h3 id="s-step-3-detect-function-code-anomalies">Step 3: Detect Function Code Anomalies</h3>
+<p>Apply rule-based and statistical detection to identify suspicious function code usage:</p>
+<ul>
+<li><strong>Unauthorized write detection</strong>: Alert when a Modbus write function code (05, 06, 15, 16) originates from a source IP not in the authorized writers list, or when write operations exceed the baseline frequency threshold:<pre tabindex="0"><code>WRITE_FUNCTION_CODES = {5, 6, 15, 16}
+AUTHORIZED_WRITERS = {&quot;10.1.1.10&quot;, &quot;10.1.1.11&quot;}  # HMI and engineering WS
+
+def check_unauthorized_write(src_ip, function_code):
+    if function_code in WRITE_FUNCTION_CODES and src_ip not in AUTHORIZED_WRITERS:
+        return {
+            &quot;alert&quot;: &quot;UNAUTHORIZED_MODBUS_WRITE&quot;,
+            &quot;severity&quot;: &quot;CRITICAL&quot;,
+            &quot;src_ip&quot;: src_ip,
+            &quot;function_code&quot;: function_code,
+            &quot;description&quot;: f&quot;Write FC {function_code} from unauthorized source {src_ip}&quot;
+        }
+    return None</code></pre>
+</li>
+<li><strong>Reconnaissance detection</strong>: Function code 43 (Read Device Identification) and function code 08 (Diagnostics) are rarely used during normal operations. Any occurrence from a non-engineering workstation indicates device enumeration. Also detect sequential scanning where a single source queries multiple Unit IDs within a short window.</li>
+<li><strong>Exception response monitoring</strong>: Modbus exception codes (01: Illegal Function, 02: Illegal Data Address, 03: Illegal Data Value) in responses indicate the master sent an invalid request. A burst of exception responses suggests fuzzing or protocol-level attacks:<pre tabindex="0"><code>Exception response correlation:
+- Isolated exception (1-2 per hour): Normal operational error
+- Burst (&gt;10 per minute): Active scanning or fuzzing attempt
+- Continuous (&gt;100 per hour): Denial-of-service or tool malfunction</code></pre>
+</li>
+<li><strong>Forbidden function code detection</strong>: Some environments prohibit certain function codes entirely. Function codes 07 (Read Exception Status), 08 (Diagnostics), 17 (Report Slave ID), and 43 (Read Device Identification) are diagnostic functions that should not appear in production SCADA traffic. Alert on any occurrence.</li>
+<li><strong>Function code frequency anomaly</strong>: Calculate the chi-squared statistic comparing the observed function code distribution against the baseline distribution. A significant deviation (p &lt; 0.01) triggers an alert even if no individual function code crosses its threshold.</li>
+</ul>
+<h3 id="s-step-4-monitor-register-values-for-process-manipulation">Step 4: Monitor Register Values for Process Manipulation</h3>
+<p>Detect attempts to manipulate physical process parameters through register value analysis:</p>
+<ul>
+<li><strong>Setpoint change monitoring</strong>: Track all write operations to holding registers that control process setpoints (temperatures, pressures, valve positions, motor speeds). Alert when:<ul>
+<li>The new value exceeds the defined safe operating range</li>
+<li>The rate of change exceeds physical process capabilities (e.g., temperature setpoint jumping 50 degrees in one write)</li>
+<li>Multiple setpoints change simultaneously, which does not match normal operator behavior</li>
+</ul>
+<pre tabindex="0"><code>REGISTER_LIMITS = {
+    40001: {&quot;name&quot;: &quot;Reactor Temperature Setpoint&quot;, &quot;min&quot;: 50, &quot;max&quot;: 200, &quot;unit&quot;: &quot;C&quot;,
+            &quot;max_rate&quot;: 5},   # Max 5 degrees per write cycle
+    40010: {&quot;name&quot;: &quot;Pump Speed&quot;, &quot;min&quot;: 0, &quot;max&quot;: 3600, &quot;unit&quot;: &quot;RPM&quot;,
+            &quot;max_rate&quot;: 200},  # Max 200 RPM change per cycle
+    40020: {&quot;name&quot;: &quot;Valve Position&quot;, &quot;min&quot;: 0, &quot;max&quot;: 100, &quot;unit&quot;: &quot;%&quot;,
+            &quot;max_rate&quot;: 10},   # Max 10% per cycle
+}
+
+def check_register_value(register_addr, new_value, previous_value):
+    if register_addr not in REGISTER_LIMITS:
+        return None
+    limits = REGISTER_LIMITS[register_addr]
+    alerts = []
+    if new_value &lt; limits[&quot;min&quot;] or new_value &gt; limits[&quot;max&quot;]:
+        alerts.append({
+            &quot;alert&quot;: &quot;REGISTER_VALUE_OUT_OF_RANGE&quot;,
+            &quot;severity&quot;: &quot;CRITICAL&quot;,
+            &quot;register&quot;: register_addr,
+            &quot;name&quot;: limits[&quot;name&quot;],
+            &quot;value&quot;: new_value,
+            &quot;range&quot;: f&quot;{limits['min']}-{limits['max']} {limits['unit']}&quot;
+        })
+    if previous_value is not None:
+        rate = abs(new_value - previous_value)
+        if rate &gt; limits[&quot;max_rate&quot;]:
+            alerts.append({
+                &quot;alert&quot;: &quot;REGISTER_VALUE_EXCESSIVE_RATE&quot;,
+                &quot;severity&quot;: &quot;HIGH&quot;,
+                &quot;register&quot;: register_addr,
+                &quot;name&quot;: limits[&quot;name&quot;],
+                &quot;change&quot;: rate,
+                &quot;max_allowed&quot;: limits[&quot;max_rate&quot;]
+            })
+    return alerts if alerts else None</code></pre>
+</li>
+<li><strong>Coil state monitoring</strong>: Track coil writes (FC 05, FC 15) that control discrete outputs (pumps on/off, valves open/close, breakers trip/close). Detect rapid toggling (more than N state changes per minute) which could indicate equipment damage attempts.</li>
+<li><strong>Register read pattern anomaly</strong>: If a master begins reading register ranges it has never accessed before, this may indicate an attacker using a compromised HMI to map the PLC memory layout before launching a targeted write attack.</li>
+<li><strong>Correlation with process data</strong>: Where available, compare Modbus register values against independent process sensors (e.g., historian data). Discrepancies between the Modbus-reported value and the independent sensor indicate either sensor spoofing or register manipulation.</li>
+</ul>
+<h3 id="s-step-5-detect-network-level-anomalies">Step 5: Detect Network-Level Anomalies</h3>
+<p>Identify anomalies in communication patterns that may indicate man-in-the-middle, replay, or denial-of-service attacks:</p>
+<ul>
+<li><strong>Rogue master detection</strong>: Alert when a new source IP initiates Modbus TCP connections to port 502 on any slave device. Maintain a whitelist of authorized master IPs and generate a critical alert for any connection from an unknown source:<pre tabindex="0"><code>AUTHORIZED_MASTERS = {&quot;10.1.1.10&quot;, &quot;10.1.1.11&quot;}
+
+def detect_rogue_master(src_ip, dst_ip, dst_port):
+    if dst_port == 502 and src_ip not in AUTHORIZED_MASTERS:
+        return {
+            &quot;alert&quot;: &quot;ROGUE_MODBUS_MASTER&quot;,
+            &quot;severity&quot;: &quot;CRITICAL&quot;,
+            &quot;src_ip&quot;: src_ip,
+            &quot;target_slave&quot;: dst_ip,
+            &quot;description&quot;: &quot;Unauthorized device initiating Modbus connection&quot;
+        }
+    return None</code></pre>
+</li>
+<li><strong>Transaction ID anomaly</strong>: Modbus TCP uses transaction IDs to match requests with responses. Under normal operation, transaction IDs increment sequentially per master. Detect:<ul>
+<li>Duplicate transaction IDs from different sources (replay attack indicator)</li>
+<li>Transaction ID gaps or resets (session hijacking indicator)</li>
+<li>Responses with transaction IDs that do not match any recent request (injected response)</li>
+</ul>
+</li>
+<li><strong>Timing anomaly detection</strong>: Calculate inter-packet arrival times for each master-slave pair. Flag deviations greater than 3 standard deviations using a sliding window:<pre tabindex="0"><code>import numpy as np
+from collections import defaultdict
+
+class TimingAnomalyDetector:
+    def __init__(self, window_size=1000, threshold_sigma=3.0):
+        self.windows = defaultdict(list)
+        self.window_size = window_size
+        self.threshold_sigma = threshold_sigma
+
+    def check(self, src_ip, dst_ip, timestamp):
+        key = (src_ip, dst_ip)
+        window = self.windows[key]
+        if len(window) &gt; 0:
+            interval = timestamp - window[-1]
+            if len(window) &gt;= 100:
+                mean = np.mean(np.diff(window[-100:]))
+                std = np.std(np.diff(window[-100:]))
+                if std &gt; 0 and abs(interval - mean) &gt; self.threshold_sigma * std:
+                    return {
+                        &quot;alert&quot;: &quot;TIMING_ANOMALY&quot;,
+                        &quot;severity&quot;: &quot;MEDIUM&quot;,
+                        &quot;pair&quot;: f&quot;{src_ip}-&gt;{dst_ip}&quot;,
+                        &quot;interval&quot;: interval,
+                        &quot;expected_mean&quot;: mean,
+                        &quot;deviation_sigma&quot;: abs(interval - mean) / std
+                    }
+        window.append(timestamp)
+        if len(window) &gt; self.window_size:
+            window.pop(0)
+        return None</code></pre>
+</li>
+<li><strong>Connection flood detection</strong>: Monitor the rate of new TCP connections to port 502 per slave device. Modbus slaves typically handle 1-5 persistent connections. More than 10 connection attempts per minute to a single slave indicates a connection flood DoS or scanning activity.</li>
+<li><strong>Payload size anomaly</strong>: Modbus PDU max size is 253 bytes. Alert on oversized frames that exceed protocol limits, as these may indicate buffer overflow exploitation attempts against vulnerable PLC firmware.</li>
+</ul>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>Modbus TCP</strong></td>
+<td>An application-layer protocol encapsulating Modbus frames in TCP/IP, communicating on port 502. It uses a 7-byte MBAP header (transaction ID, protocol ID, length, unit ID) followed by the Modbus PDU containing the function code and data.</td>
+</tr>
+<tr>
+<td><strong>Function Code</strong></td>
+<td>A single-byte identifier in the Modbus PDU specifying the operation: read coils (01), read discrete inputs (02), read holding registers (03), read input registers (04), write single coil (05), write single register (06), write multiple coils (15), write multiple registers (16), diagnostics (08), and device identification (43).</td>
+</tr>
+<tr>
+<td><strong>MBAP Header</strong></td>
+<td>Modbus Application Protocol header used in Modbus TCP. Contains Transaction ID for request-response matching, Protocol ID (always 0x0000 for Modbus), Length of remaining bytes, and Unit Identifier for addressing slaves behind gateways.</td>
+</tr>
+<tr>
+<td><strong>Holding Register</strong></td>
+<td>A 16-bit read/write register in a Modbus slave addressed at range 40001-49999 (protocol address 0-9998). Used for setpoints, configuration, and control values that can be written by the master. Primary target for process manipulation attacks.</td>
+</tr>
+<tr>
+<td><strong>Coil</strong></td>
+<td>A single-bit read/write data element in a Modbus slave addressed at range 00001-09999. Controls discrete outputs (valves, pumps, breakers). Write operations (FC 05/15) to coils can directly affect physical equipment state.</td>
+</tr>
+<tr>
+<td><strong>Deep Packet Inspection</strong></td>
+<td>Analysis beyond TCP/IP headers into the Modbus application-layer payload to extract function codes, register addresses, and values. Required because standard firewalls only inspect IP/port, missing protocol-level attacks that use legitimate Modbus framing.</td>
+</tr>
+<tr>
+<td><strong>Rogue Master</strong></td>
+<td>An unauthorized device sending Modbus requests to slave devices. In OT environments, only designated HMI servers and engineering workstations should act as Modbus masters. A rogue master can read process data or write dangerous values to PLCs.</td>
+</tr>
+<tr>
+<td><strong>Register Value Baseline</strong></td>
+<td>The statistical profile (min, max, mean, standard deviation) of values observed in specific registers during normal operations. Deviations beyond physical process bounds indicate sensor failure or malicious manipulation.</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>pymodbus</strong>: Python library for Modbus protocol implementation supporting TCP, RTU, and ASCII modes. Used for building custom Modbus clients/servers, packet parsing, and simulating master-slave communication in test environments.</li>
+<li><strong>Scapy (contrib.modbus)</strong>: Packet manipulation framework with Modbus TCP dissector for crafting, parsing, and sniffing Modbus frames. Enables field-level access to MBAP headers, function codes, and register data in captured packets.</li>
+<li><strong>Zeek (formerly Bro)</strong>: Network security monitor with native Modbus protocol analyzer that generates structured logs (modbus.log) for every Modbus transaction including function codes, register addresses, and exception responses.</li>
+<li><strong>Wireshark/tshark</strong>: Network protocol analyzer with built-in Modbus TCP dissector for visual inspection of packet captures, filtering by function code (<code>modbus.func_code == 6</code>), and exporting specific fields for analysis.</li>
+<li><strong>GRFICSv2</strong>: An open-source virtual ICS environment for security research featuring a simulated chemical process with Modbus-connected PLCs, HMI, and historian. Used for testing detection rules against realistic SCADA traffic.</li>
+<li><strong>Suricata</strong>: Network IDS/IPS with Modbus protocol support via application-layer rules that can match on function codes, register addresses, and values for real-time alerting.</li>
+</ul>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<h3 id="s-scenario-detecting-unauthorized-parameter-manipulation-in-a-water-treatment-plant">Scenario: Detecting Unauthorized Parameter Manipulation in a Water Treatment Plant</h3>
+<p><strong>Context</strong>: A water treatment facility uses Modbus TCP to communicate between the SCADA server (10.1.1.10) and six PLCs controlling chemical dosing pumps, filtration valves, and flow meters. The security team deploys passive Modbus traffic monitoring after an industry advisory about attacks targeting water utilities.</p>
+<p><strong>Approach</strong>:</p>
+<ol>
+<li>Deploy a network tap on the OT VLAN switch mirroring all port 502 traffic to the monitoring interface. Run Zeek with Modbus logging and the custom Python analyzer in parallel.</li>
+<li>Establish a 72-hour baseline during normal operations, cataloging function code distribution, register access patterns, and polling intervals for all six master-slave pairs.</li>
+<li>Baseline reveals the SCADA server only uses FC 03 (Read Holding Registers) and FC 06 (Write Single Register) to PLC-3 (chemical dosing), with writes occurring 2-4 times per day matching operator shift changes.</li>
+<li>On day 5, the analyzer detects FC 16 (Write Multiple Registers) from 10.1.1.10 to PLC-3, a function code never seen in the baseline. The write targets registers 40050-40055, which control chlorine dosing rates.</li>
+<li>Seconds later, a second alert fires: the chlorine dosing setpoint in register 40050 changed from 2.5 mg/L to 25.0 mg/L, exceeding the safe maximum of 4.0 mg/L defined in the register value limits.</li>
+<li>Cross-referencing with IT network logs reveals the SCADA server was accessed via Remote Desktop from an unauthorized VPN connection 20 minutes before the anomalous Modbus traffic.</li>
+<li>The operations team is notified, the chemical dosing PLC is placed in manual override, and the incident response team isolates the compromised SCADA server.</li>
+</ol>
+<p><strong>Pitfalls</strong>:</p>
+<ul>
+<li>Relying solely on IT-side network monitoring (firewall logs, IDS) that does not inspect Modbus application-layer content and would see only a normal TCP connection on port 502</li>
+<li>Not defining per-register safe operating ranges, which would miss the dangerous dosing rate change despite detecting the unusual function code</li>
+<li>Setting the baseline period too short (e.g., 4 hours) and missing legitimate but infrequent write operations that occur only during shift changes or maintenance windows</li>
+<li>Failing to correlate OT network anomalies with IT network events, missing the RDP session that was the actual attack vector</li>
+</ul>
+<h3 id="s-scenario-identifying-modbus-device-enumeration-from-a-compromised-engineering-workstation">Scenario: Identifying Modbus Device Enumeration from a Compromised Engineering Workstation</h3>
+<p><strong>Context</strong>: A manufacturing plant&#39;s SOC observes unusual network activity from an engineering workstation (10.1.2.20) that is authorized for PLC programming. The OT security team uses Modbus traffic monitoring to determine if the workstation is being used for reconnaissance.</p>
+<p><strong>Approach</strong>:</p>
+<ol>
+<li>Filter Modbus traffic logs for all activity from 10.1.2.20 over the past 24 hours and compare against the baseline communication profile for that workstation.</li>
+<li>Baseline shows 10.1.2.20 communicates with PLC-1 (10.1.1.50) only during scheduled maintenance windows using FC 03 and FC 06, approximately 200 packets per session.</li>
+<li>Anomaly detection identifies 10.1.2.20 sent FC 43 (Read Device Identification) to 15 different IP addresses on the OT VLAN within a 10-minute window, none of which it has previously communicated with.</li>
+<li>Further analysis shows FC 03 read requests to register ranges 0-9999 in blocks of 125 registers per request, systematically mapping the entire register space of each PLC contacted.</li>
+<li>The engineering workstation is isolated, forensic imaging initiated, and all Modbus communication from that IP is blocked at the OT firewall. The device identification responses captured reveal the PLC firmware versions that the attacker obtained.</li>
+</ol>
+<p><strong>Pitfalls</strong>:</p>
+<ul>
+<li>Not flagging the engineering workstation because it is in the authorized masters list, missing that its communication pattern deviated drastically from its baseline profile</li>
+<li>Not detecting sequential register scanning because each individual read request is a valid FC 03 operation; only the aggregate pattern reveals the reconnaissance</li>
+<li>Blocking the workstation before capturing forensic evidence of the attack scope and exfiltrated data</li>
+</ul>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>## Modbus Traffic Anomaly Report
+
+**Monitoring Period**: 2026-03-15 00:00:00 UTC to 2026-03-15 23:59:59 UTC
+**Network Segment**: OT VLAN 10 (10.1.1.0/24)
+**Packets Analyzed**: 2,847,320
+**Anomalies Detected**: 4
+
+---
+
+### Alert 1: Unauthorized Write Operation
+
+**Timestamp**: 2026-03-15 14:23:17 UTC
+**Severity**: CRITICAL
+**Source**: 10.1.2.20 (Engineering Workstation)
+**Destination**: 10.1.1.52 (PLC-3 Chemical Dosing)
+**Function Code**: 16 (Write Multiple Registers)
+**Registers**: 40050-40055
+**Values Written**: [250, 100, 0, 1, 3600, 1]
+**Baseline**: FC 16 never observed for this source-destination pair
+
+**Context**: Register 40050 (Chlorine Dosing Rate) changed from 25 to 250
+(safe range: 10-40). Register 40054 (Dosing Timer) changed from 1800 to 3600.
+Combined effect would double chlorine concentration over extended period.
+
+**Recommended Action**: Immediately verify physical process state. Isolate
+source device. Check register values against expected setpoints with
+plant operator.
+
+---
+
+### Alert 2: Device Enumeration Detected
+
+**Timestamp**: 2026-03-15 14:20:05 to 14:20:47 UTC
+**Severity**: HIGH
+**Source**: 10.1.2.20
+**Targets**: 10.1.1.50, 10.1.1.51, 10.1.1.52, 10.1.1.53, 10.1.1.54 (+10 more)
+**Function Code**: 43 (Read Device Identification)
+**Baseline**: FC 43 never observed from this source
+
+**Context**: Sequential scanning of 15 devices in 42 seconds. Device
+identification responses reveal PLC vendor, model, and firmware versions
+for all scanned devices.
+
+**Recommended Action**: Investigate source workstation for compromise
+indicators. Block FC 43 from non-engineering subnets at OT firewall.</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/ot-ics-security">OT and ICS security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>monitoring-scada-modbus-traffic-anomalies</code></li>
+<li>MITRE ATT&amp;CK: T0816, T0836, T0830, T1595</li>
+<li>NIST CSF: PR.IR-01, DE.CM-01, ID.AM-05</li>
+<li>Tools: <a href="/wiki/security-tools#t-pymodbus">PyModbus</a>, <a href="/wiki/security-tools#t-scapy-contrib-modbus">Scapy (contrib.modbus)</a>, <a href="/wiki/security-tools#t-zeek-formerly-bro">Zeek (formerly Bro)</a>, <a href="/wiki/security-tools#t-wireshark-tshark">Wireshark/tshark</a>, <a href="/wiki/security-tools#t-grficsv2">GRFICSv2</a>, <a href="/wiki/security-tools#t-suricata">Suricata</a></li>
+<li><a href="/skills/monitoring-scada-modbus-traffic-anomalies/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/implementing-dragos-platform-for-ot-monitoring">Implementing Dragos Platform for OT Monitoring</a></li><li><a href="/wiki/guides/implementing-ics-firewall-with-tofino">Implementing ICS Firewall with Tofino</a></li><li><a href="/wiki/guides/detecting-anomalies-in-industrial-control-systems">Detecting Anomalies in Industrial Control Systems</a></li><li><a href="/wiki/guides/detecting-dnp3-protocol-anomalies">Detecting DNP3 Protocol Anomalies</a></li><li><a href="/wiki/guides/implementing-ot-network-traffic-analysis-with-nozomi">Implementing OT Network Traffic Analysis with Nozomi</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

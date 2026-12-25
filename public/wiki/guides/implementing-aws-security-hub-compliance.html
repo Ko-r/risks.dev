@@ -1,0 +1,324 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Implementing AWS Security Hub Compliance | risks.dev</title>
+<meta name="description" content="Deploy AWS Security Hub, backed by AWS Config, to aggregate findings from GuardDuty, Inspector, Macie, Firewall Manager, and Prowler across...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/implementing-aws-security-hub-compliance">
+<meta property="og:title" content="Implementing AWS Security Hub Compliance | risks.dev">
+<meta property="og:description" content="Deploy AWS Security Hub, backed by AWS Config, to aggregate findings from GuardDuty, Inspector, Macie, Firewall Manager, and Prowler across...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/implementing-aws-security-hub-compliance">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/cloud-security">Cloud security</a></nav>
+<h1>Implementing AWS Security Hub Compliance</h1>
+<p class="lead">Deploy AWS Security Hub, backed by AWS Config, to aggregate findings from GuardDuty, Inspector, Macie, Firewall Manager, and Prowler across multi-account AWS Organizations, enable standards like CIS AWS Foundations and PCI DSS, and automate remediation via EventBridge and Lambda. Use for centralizing AWS compliance monitoring or executive compliance dashboards; not for threat detection (GuardDuty) or data classification (Macie).</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 19, 2026: replaced cloud commands that don&#39;t exist with the current ones.</p>
+</blockquote>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When establishing centralized security posture management across multiple AWS accounts</li>
+<li>When compliance requirements demand continuous monitoring against CIS, PCI DSS, or NIST 800-53 standards</li>
+<li>When aggregating findings from GuardDuty, Inspector, Macie, Firewall Manager, and third-party tools</li>
+<li>When building automated remediation workflows triggered by security findings</li>
+<li>When executive stakeholders require a security compliance dashboard across the organization</li>
+</ul>
+<p><strong>Do not use</strong> for real-time threat detection (use GuardDuty), for vulnerability scanning (use Inspector), or for data classification (use Macie). Security Hub aggregates findings from these services but does not replace them.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>AWS Organizations with delegated administrator for Security Hub</li>
+<li>IAM permissions for <code>securityhub:*</code>, <code>config:*</code>, <code>events:*</code>, and <code>lambda:*</code></li>
+<li>AWS Config enabled in all target accounts and regions (required by Security Hub)</li>
+<li>CloudFormation StackSets or Terraform for multi-account deployment</li>
+<li>SNS topics configured for alert routing to security team</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-enable-security-hub-with-compliance-standards">Step 1: Enable Security Hub with Compliance Standards</h3>
+<p>Enable Security Hub in the management account and select compliance standards to evaluate.</p>
+<pre tabindex="0"><code># Enable Security Hub in the current account/region
+aws securityhub enable-security-hub \
+  --enable-default-standards \
+  --control-finding-generator SECURITY_CONTROL
+
+# Enable specific compliance standards
+aws securityhub batch-enable-standards --standards-subscription-requests \
+  '[
+    {&quot;StandardsArn&quot;: &quot;arn:aws:securityhub:us-east-1::standards/aws-foundational-security-best-practices/v/1.0.0&quot;},
+    {&quot;StandardsArn&quot;: &quot;arn:aws:securityhub:us-east-1::standards/cis-aws-foundations-benchmark/v/1.4.0&quot;},
+    {&quot;StandardsArn&quot;: &quot;arn:aws:securityhub:us-east-1::standards/pci-dss/v/3.2.1&quot;},
+    {&quot;StandardsArn&quot;: &quot;arn:aws:securityhub:us-east-1::standards/nist-800-53/v/5.0.0&quot;}
+  ]'
+
+# Verify enabled standards
+aws securityhub get-enabled-standards \
+  --query 'StandardsSubscriptions[*].[StandardsArn,StandardsStatus]' --output table</code></pre>
+<h3 id="s-step-2-configure-multi-account-aggregation">Step 2: Configure Multi-Account Aggregation</h3>
+<p>Set up a delegated administrator and aggregate findings from all organization accounts.</p>
+<pre tabindex="0"><code># Designate a delegated admin (run from management account)
+aws securityhub enable-organization-admin-account \
+  --admin-account-id 111122223333
+
+# From the delegated admin account, enable auto-enrollment
+aws securityhub update-organization-configuration \
+  --auto-enable \
+  --auto-enable-standards DEFAULT
+
+# Create a finding aggregator for cross-region aggregation
+aws securityhub create-finding-aggregator \
+  --region-linking-mode ALL_REGIONS
+
+# List member accounts
+aws securityhub list-members \
+  --query 'Members[*].[AccountId,MemberStatus]' --output table</code></pre>
+<h3 id="s-step-3-review-compliance-scores-and-failed-controls">Step 3: Review Compliance Scores and Failed Controls</h3>
+<p>Query Security Hub for compliance posture across enabled standards and identify failing controls.</p>
+<pre tabindex="0"><code># Get overall compliance score for CIS benchmark
+aws securityhub list-standards-control-associations \
+  --security-control-id &quot;IAM.1&quot; \
+  --query 'StandardsControlAssociationSummaries[*].[StandardsArn,AssociationStatus]' \
+  --output table
+
+# List all failed controls
+aws securityhub get-findings \
+  --filters '{
+    &quot;ComplianceStatus&quot;: [{&quot;Value&quot;: &quot;FAILED&quot;, &quot;Comparison&quot;: &quot;EQUALS&quot;}],
+    &quot;RecordState&quot;: [{&quot;Value&quot;: &quot;ACTIVE&quot;, &quot;Comparison&quot;: &quot;EQUALS&quot;}],
+    &quot;WorkflowStatus&quot;: [{&quot;Value&quot;: &quot;NEW&quot;, &quot;Comparison&quot;: &quot;EQUALS&quot;}]
+  }' \
+  --sort-criteria '{&quot;Field&quot;: &quot;SeverityNormalized&quot;, &quot;SortOrder&quot;: &quot;desc&quot;}' \
+  --max-items 50 \
+  --query 'Findings[*].[Title,Severity.Label,Compliance.Status,Resources[0].Id]' \
+  --output table
+
+# Get finding counts by severity
+aws securityhub get-insight-results \
+  --insight-arn &quot;arn:aws:securityhub:us-east-1:111122223333:insight/111122223333/default/2&quot;</code></pre>
+<h3 id="s-step-4-create-custom-security-insights">Step 4: Create Custom Security Insights</h3>
+<p>Build custom insights to track organization-specific security priorities.</p>
+<pre tabindex="0"><code># Create insight for publicly accessible resources
+aws securityhub create-insight \
+  --name &quot;Publicly Accessible Resources&quot; \
+  --filters '{
+    &quot;ResourceType&quot;: [
+      {&quot;Value&quot;: &quot;AwsS3Bucket&quot;, &quot;Comparison&quot;: &quot;EQUALS&quot;},
+      {&quot;Value&quot;: &quot;AwsEc2SecurityGroup&quot;, &quot;Comparison&quot;: &quot;EQUALS&quot;},
+      {&quot;Value&quot;: &quot;AwsRdsDbInstance&quot;, &quot;Comparison&quot;: &quot;EQUALS&quot;}
+    ],
+    &quot;ComplianceStatus&quot;: [{&quot;Value&quot;: &quot;FAILED&quot;, &quot;Comparison&quot;: &quot;EQUALS&quot;}],
+    &quot;SeverityLabel&quot;: [{&quot;Value&quot;: &quot;CRITICAL&quot;, &quot;Comparison&quot;: &quot;EQUALS&quot;}, {&quot;Value&quot;: &quot;HIGH&quot;, &quot;Comparison&quot;: &quot;EQUALS&quot;}]
+  }' \
+  --group-by-attribute &quot;ResourceType&quot;
+
+# Create insight for unencrypted resources
+aws securityhub create-insight \
+  --name &quot;Unencrypted Resources Across Accounts&quot; \
+  --filters '{
+    &quot;Title&quot;: [{&quot;Value&quot;: &quot;encryption&quot;, &quot;Comparison&quot;: &quot;CONTAINS&quot;}],
+    &quot;ComplianceStatus&quot;: [{&quot;Value&quot;: &quot;FAILED&quot;, &quot;Comparison&quot;: &quot;EQUALS&quot;}]
+  }' \
+  --group-by-attribute &quot;AwsAccountId&quot;</code></pre>
+<h3 id="s-step-5-configure-automated-remediation-with-eventbridge">Step 5: Configure Automated Remediation with EventBridge</h3>
+<p>Set up EventBridge rules to trigger Lambda-based auto-remediation for specific finding types.</p>
+<pre tabindex="0"><code># Create EventBridge rule for Security Hub findings
+aws events put-rule \
+  --name &quot;security-hub-critical-findings&quot; \
+  --event-pattern '{
+    &quot;source&quot;: [&quot;aws.securityhub&quot;],
+    &quot;detail-type&quot;: [&quot;Security Hub Findings - Imported&quot;],
+    &quot;detail&quot;: {
+      &quot;findings&quot;: {
+        &quot;Severity&quot;: {&quot;Label&quot;: [&quot;CRITICAL&quot;]},
+        &quot;Compliance&quot;: {&quot;Status&quot;: [&quot;FAILED&quot;]},
+        &quot;Workflow&quot;: {&quot;Status&quot;: [&quot;NEW&quot;]}
+      }
+    }
+  }'
+
+# Example Lambda auto-remediation for S3 public access (Python)
+cat &gt; /tmp/remediate_s3.py &lt;&lt; 'PYEOF'
+import boto3
+import json
+
+def lambda_handler(event, context):
+    s3 = boto3.client('s3')
+    securityhub = boto3.client('securityhub')
+
+    for finding in event['detail']['findings']:
+        if 'S3' in finding.get('Title', '') and 'public' in finding.get('Title', '').lower():
+            bucket_arn = finding['Resources'][0]['Id']
+            bucket_name = bucket_arn.split(':::')[-1]
+
+            s3.put_public_access_block(
+                Bucket=bucket_name,
+                PublicAccessBlockConfiguration={
+                    'BlockPublicAcls': True,
+                    'IgnorePublicAcls': True,
+                    'BlockPublicPolicy': True,
+                    'RestrictPublicBuckets': True
+                }
+            )
+
+            securityhub.batch_update_findings(
+                FindingIdentifiers=[{
+                    'Id': finding['Id'],
+                    'ProductArn': finding['ProductArn']
+                }],
+                Workflow={'Status': 'RESOLVED'},
+                Note={
+                    'Text': 'Auto-remediated: Block Public Access enabled',
+                    'UpdatedBy': 'security-hub-auto-remediation'
+                }
+            )
+    return {'statusCode': 200}
+PYEOF</code></pre>
+<h3 id="s-step-6-export-findings-and-generate-compliance-reports">Step 6: Export Findings and Generate Compliance Reports</h3>
+<p>Export Security Hub findings for reporting and integration with external SIEM or GRC platforms.</p>
+<pre tabindex="0"><code># Export all findings to S3 via a custom script
+aws securityhub get-findings \
+  --filters '{
+    &quot;RecordState&quot;: [{&quot;Value&quot;: &quot;ACTIVE&quot;, &quot;Comparison&quot;: &quot;EQUALS&quot;}]
+  }' \
+  --max-items 1000 \
+  --output json &gt; security-hub-findings-export.json
+
+# Send critical findings to SNS
+aws sns publish \
+  --topic-arn arn:aws:sns:us-east-1:111122223333:security-alerts \
+  --subject &quot;Security Hub Daily Summary&quot; \
+  --message file://daily-summary.json
+
+# Integrate with third-party SIEM via EventBridge
+aws events put-targets \
+  --rule security-hub-critical-findings \
+  --targets '[{
+    &quot;Id&quot;: &quot;splunk-hec&quot;,
+    &quot;Arn&quot;: &quot;arn:aws:events:us-east-1:111122223333:api-destination/splunk-hec&quot;,
+    &quot;HttpParameters&quot;: {
+      &quot;HeaderParameters&quot;: {&quot;Authorization&quot;: &quot;Splunk HEC_TOKEN&quot;}
+    }
+  }]'</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Security Hub</td>
+<td>AWS service that aggregates security findings from AWS services and third-party tools, evaluates compliance against standards, and provides a unified security dashboard</td>
+</tr>
+<tr>
+<td>Security Standard</td>
+<td>A predefined set of security controls (CIS, PCI DSS, NIST 800-53) that Security Hub evaluates against your AWS configuration</td>
+</tr>
+<tr>
+<td>Security Control</td>
+<td>An individual check within a standard that evaluates a specific AWS resource configuration, such as whether S3 buckets block public access</td>
+</tr>
+<tr>
+<td>Finding</td>
+<td>A security issue detected by Security Hub or an integrated service, formatted in AWS Security Finding Format (ASFF)</td>
+</tr>
+<tr>
+<td>Insight</td>
+<td>A custom or managed grouping of findings by a specific attribute, providing aggregated views for security analysis</td>
+</tr>
+<tr>
+<td>ASFF</td>
+<td>AWS Security Finding Format, the standardized JSON schema used by all Security Hub integrations for consistent finding representation</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>AWS Security Hub</strong>: Central aggregation and compliance evaluation platform for security findings across AWS accounts</li>
+<li><strong>AWS Config</strong>: Configuration recording service required by Security Hub for evaluating resource compliance</li>
+<li><strong>Amazon EventBridge</strong>: Event bus for routing Security Hub findings to Lambda, SNS, or external remediation systems</li>
+<li><strong>AWS Lambda</strong>: Serverless compute for automated remediation functions triggered by Security Hub findings</li>
+<li><strong>Prowler</strong>: Open-source tool that can send findings to Security Hub via ASFF integration</li>
+</ul>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<h3 id="s-scenario-rolling-out-security-hub-across-a-50-account-organization">Scenario: Rolling Out Security Hub Across a 50-Account Organization</h3>
+<p><strong>Context</strong>: A security team needs to enable Security Hub with CIS and FSBP standards across all accounts in an AWS Organization, with centralized finding aggregation and automated alerting.</p>
+<p><strong>Approach</strong>:</p>
+<ol>
+<li>Enable Security Hub in the management account and designate a security account as delegated admin</li>
+<li>Configure auto-enable for all existing and new member accounts via <code>update-organization-configuration</code></li>
+<li>Create a cross-region finding aggregator to consolidate findings from all regions into the admin account</li>
+<li>Enable CIS AWS Foundations 1.4 and AWS FSBP standards across all accounts</li>
+<li>Create EventBridge rules to route CRITICAL findings to PagerDuty and all findings to Splunk</li>
+<li>Build custom insights for the top organizational risks: public resources, missing encryption, unused credentials</li>
+<li>Schedule weekly compliance reports to stakeholders using Lambda and SES</li>
+</ol>
+<p><strong>Pitfalls</strong>: Security Hub requires AWS Config to be enabled in every account and region. Failing to enable Config will result in controls showing as &quot;No data&quot; rather than PASSED or FAILED. Member accounts with Config disabled will silently produce incomplete compliance scores.</p>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>AWS Security Hub Compliance Report
+=====================================
+Organization: acme-corp (50 accounts)
+Region: us-east-1 (aggregated from all regions)
+Report Date: 2026-02-23
+Standards Enabled: CIS 1.4, FSBP v1.0, PCI DSS 3.2.1
+
+COMPLIANCE SCORES:
+  CIS AWS Foundations 1.4:     78% (142/182 controls passing)
+  AWS FSBP v1.0.0:             85% (198/233 controls passing)
+  PCI DSS 3.2.1:               72% (89/124 controls passing)
+
+CRITICAL FINDINGS: 23
+HIGH FINDINGS: 87
+MEDIUM FINDINGS: 245
+LOW FINDINGS: 412
+
+TOP FAILING CONTROLS:
+  [IAM.6]  MFA not enabled for root account           12 accounts
+  [S3.2]   S3 Block Public Access not enabled          8 accounts
+  [EC2.19] Security groups allow unrestricted access   15 accounts
+  [RDS.3]  RDS encryption at rest not enabled          6 accounts
+
+AUTO-REMEDIATION ACTIONS (Last 30 Days):
+  S3 Block Public Access enabled:    14
+  Security Group rules restricted:    8
+  CloudTrail logging re-enabled:      3
+  Total auto-remediated findings:    25</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/cloud-security">Cloud security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>implementing-aws-security-hub-compliance</code></li>
+<li>MITRE ATT&amp;CK: T1078.004, T1530, T1537, T1580</li>
+<li>NIST CSF: PR.IR-01, ID.AM-08, GV.SC-06, DE.CM-01</li>
+<li>Tools: <a href="/wiki/security-tools#t-aws-security-hub">AWS Security Hub</a>, <a href="/wiki/security-tools#t-aws-config">AWS Config</a>, <a href="/wiki/security-tools#t-amazon-eventbridge">Amazon EventBridge</a>, <a href="/wiki/security-tools#t-aws-lambda">AWS Lambda</a>, <a href="/wiki/security-tools#t-prowler">Prowler</a></li>
+<li><a href="/skills/implementing-aws-security-hub-compliance/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/performing-aws-account-enumeration-with-scout-suite">Performing AWS Account Enumeration with ScoutSuite</a></li><li><a href="/wiki/guides/implementing-cloud-security-posture-management">Implementing Cloud Security Posture Management</a></li><li><a href="/wiki/guides/implementing-azure-defender-for-cloud">Implementing Azure Defender for Cloud</a></li><li><a href="/wiki/guides/implementing-cloud-vulnerability-posture-management">Implementing Cloud Vulnerability Posture Management</a></li><li><a href="/wiki/guides/implementing-aws-security-hub">Implementing AWS Security Hub</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

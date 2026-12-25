@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hunting for Suspicious Scheduled Tasks | risks.dev</title>
+<meta name="description" content="Hunts for adversary persistence and execution via Windows scheduled tasks (T1053.005) by analyzing Security Event ID 4698 task-creation events,...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/hunting-for-suspicious-scheduled-tasks">
+<meta property="og:title" content="Hunting for Suspicious Scheduled Tasks | risks.dev">
+<meta property="og:description" content="Hunts for adversary persistence and execution via Windows scheduled tasks (T1053.005) by analyzing Security Event ID 4698 task-creation events,...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/hunting-for-suspicious-scheduled-tasks">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/threat-hunting">Threat hunting</a></nav>
+<h1>Hunting for Suspicious Scheduled Tasks</h1>
+<p class="lead">Hunts for adversary persistence and execution via Windows scheduled tasks (T1053.005) by analyzing Security Event ID 4698 task-creation events, suspicious task properties, and unusual execution patterns from schtasks.exe/at.exe. Use after detecting schtasks or at.exe in process creation logs, during incident response to enumerate persistence on compromised hosts, or when Event ID 4698 fires for an unusual task.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-detection-queries">Detection Queries</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When proactively hunting for persistence mechanisms in Windows environments</li>
+<li>After detecting schtasks.exe or at.exe usage in process creation logs</li>
+<li>When investigating malware that survives reboots and user logoffs</li>
+<li>During incident response to enumerate all persistence on compromised systems</li>
+<li>When Windows Security Event ID 4698 (Scheduled Task Created) fires for unusual tasks</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Windows Security Event ID 4698/4699/4702 (Task Created/Deleted/Updated)</li>
+<li>Sysmon Event ID 1 for schtasks.exe process creation with command lines</li>
+<li>Windows Task Scheduler operational log (Microsoft-Windows-TaskScheduler/Operational)</li>
+<li>PowerShell logging for Register-ScheduledTask cmdlet usage</li>
+<li>Access to Task Scheduler XML definitions on endpoints</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<ol>
+<li><strong>Enumerate All Scheduled Tasks</strong>: Collect complete task inventory from target systems using <code>schtasks /query /fo CSV /v</code> or <code>Get-ScheduledTask</code> PowerShell cmdlet.</li>
+<li><strong>Monitor Task Creation Events</strong>: Track Event ID 4698 for new task creation, correlating with the creating process and user account context.</li>
+<li><strong>Analyze Task Actions</strong>: Examine what each task executes. Flag tasks running scripts (PowerShell, cmd, wscript), binaries from user-writable paths (TEMP, AppData, Downloads), or encoded/obfuscated commands.</li>
+<li><strong>Check Task Triggers</strong>: Review trigger conditions. Tasks triggered by system startup, user logon, or short intervals (1-5 minutes) warrant investigation.</li>
+<li><strong>Identify Hidden or Disguised Tasks</strong>: Hunt for tasks with names mimicking legitimate Windows tasks, tasks with Security Descriptor modifications hiding them from standard enumeration, or tasks stored in non-standard registry locations.</li>
+<li><strong>Correlate with Process Execution</strong>: Match scheduled task execution events with process creation logs to confirm what actually runs.</li>
+<li><strong>Baseline and Diff</strong>: Compare current task inventory against known-good baselines to identify new, modified, or unexpected tasks.</li>
+</ol>
+<h2 id="s-detection-queries">Detection Queries</h2>
+<h3 id="s-splunk-scheduled-task-creation">Splunk -- Scheduled Task Creation</h3>
+<pre tabindex="0"><code>index=wineventlog EventCode=4698
+| spath output=TaskName path=EventData.TaskName
+| spath output=TaskContent path=EventData.TaskContent
+| where NOT match(TaskName, &quot;(?i)(\\\\Microsoft\\\\|\\\\Windows\\\\)&quot;)
+| table _time Computer SubjectUserName TaskName TaskContent</code></pre>
+<h3 id="s-splunk-schtasks-exe-suspicious-usage">Splunk -- Schtasks.exe Suspicious Usage</h3>
+<pre tabindex="0"><code>index=sysmon EventCode=1 Image=&quot;*\\schtasks.exe&quot;
+| where match(CommandLine, &quot;(?i)/create&quot;)
+| where match(CommandLine, &quot;(?i)(powershell|cmd|wscript|cscript|mshta|rundll32|regsvr32|http|https|\\\\temp\\\\|\\\\appdata\\\\)&quot;)
+| table _time Computer User CommandLine ParentImage</code></pre>
+<h3 id="s-kql-microsoft-sentinel">KQL -- Microsoft Sentinel</h3>
+<pre tabindex="0"><code>SecurityEvent
+| where EventID == 4698
+| extend TaskName = tostring(EventData.TaskName)
+| extend TaskContent = tostring(EventData.TaskContent)
+| where TaskContent has_any (&quot;powershell&quot;, &quot;cmd.exe&quot;, &quot;wscript&quot;, &quot;http://&quot;, &quot;https://&quot;, &quot;\\Temp\\&quot;, &quot;\\AppData\\&quot;)
+| project TimeGenerated, Computer, Account, TaskName, TaskContent</code></pre>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<ol>
+<li><strong>Cobalt Strike Persistence</strong>: Creates scheduled tasks via schtasks.exe to execute PowerShell download cradles at user logon intervals.</li>
+<li><strong>Ransomware Staging</strong>: Task created to run encryption payload at a future time, often during off-hours for maximum impact.</li>
+<li><strong>Hidden Task via SD Modification</strong>: Attacker modifies Security Descriptor of scheduled task to hide it from normal enumeration while maintaining execution.</li>
+<li><strong>COM Handler Abuse</strong>: Task uses COM handler rather than direct executable path, making action inspection more complex.</li>
+<li><strong>Lateral Movement via Tasks</strong>: Remote scheduled task creation using <code>schtasks /create /s REMOTE_HOST</code> for execution on other systems.</li>
+</ol>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>Hunt ID: TH-SCHTASK-[DATE]-[SEQ]
+Host: [Hostname]
+Task Name: [Full task path]
+Action: [Command/Script executed]
+Trigger: [Startup/Logon/Timer/Event]
+Created By: [User account]
+Created From: [Local/Remote]
+Creation Time: [Timestamp]
+Run As: [Execution account]
+Risk Level: [Critical/High/Medium/Low]</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/threat-hunting">Threat hunting</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>hunting-for-suspicious-scheduled-tasks</code></li>
+<li>MITRE ATT&amp;CK: T1046, T1057, T1082, T1083, T1547</li>
+<li>NIST CSF: DE.CM-01, DE.AE-02, DE.AE-07, ID.RA-05</li>
+<li><a href="/skills/hunting-for-suspicious-scheduled-tasks/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/detecting-malicious-scheduled-tasks-with-sysmon">Detecting Malicious Scheduled Tasks with Sysmon</a></li><li><a href="/wiki/guides/hunting-for-scheduled-task-persistence">Hunting For Scheduled Task Persistence</a></li><li><a href="/wiki/guides/hunting-for-persistence-via-wmi-subscriptions">Hunting for Persistence via WMI Subscriptions</a></li><li><a href="/wiki/guides/performing-malware-persistence-investigation">Performing Malware Persistence Investigation</a></li><li><a href="/wiki/guides/hunting-for-lolbins-execution-in-endpoint-logs">Hunting for LOLBins Execution in Endpoint Logs</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

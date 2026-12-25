@@ -1,0 +1,384 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Implementing ICS Firewall with Tofino | risks.dev</title>
+<meta name="description" content="Deploys and configures Tofino industrial firewalls (Belden/Hirschmann) to protect SCADA systems and PLCs, using deep packet inspection of OT protocols...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/implementing-ics-firewall-with-tofino">
+<meta property="og:title" content="Implementing ICS Firewall with Tofino | risks.dev">
+<meta property="og:description" content="Deploys and configures Tofino industrial firewalls (Belden/Hirschmann) to protect SCADA systems and PLCs, using deep packet inspection of OT protocols...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/implementing-ics-firewall-with-tofino">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/ot-ics-security">OT and ICS security</a></nav>
+<h1>Implementing ICS Firewall with Tofino</h1>
+<p class="lead">Deploys and configures Tofino industrial firewalls (Belden/Hirschmann) to protect SCADA systems and PLCs, using deep packet inspection of OT protocols (Modbus, EtherNet/IP, OPC, S7comm) to enforce access control between ICS zones. Use when deploying zone-level firewall protection in front of PLCs/RTUs, enforcing IEC 62443 zone/conduit boundaries, or adding compensating controls for unpatchable legacy PLCs.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When deploying zone-level firewall protection directly in front of critical PLCs or RTUs</li>
+<li>When requiring deep packet inspection of industrial protocols (Modbus, EtherNet/IP, OPC, S7comm)</li>
+<li>When implementing IEC 62443 zone and conduit boundaries with protocol-aware enforcement</li>
+<li>When protecting legacy PLCs that cannot be patched and need compensating controls</li>
+<li>When segmenting control network zones without disrupting existing industrial communications</li>
+</ul>
+<p><strong>Do not use</strong> for enterprise IT firewall deployment, for perimeter firewall between IT and OT (use Palo Alto/Fortinet at the DMZ), or for environments using only IP-based protocols without OT-specific DPI needs.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Tofino Xenon appliance or Tofino virtual appliance with appropriate license</li>
+<li>Tofino Central Management Platform (CMP) for centralized policy management</li>
+<li>Network topology map showing PLC/RTU placement and communication requirements</li>
+<li>Baseline of OT protocol communications (Modbus function codes, EtherNet/IP CIP services)</li>
+<li>Change management approval for inline deployment between network zones</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-design-tofino-deployment-architecture">Step 1: Design Tofino Deployment Architecture</h3>
+<pre tabindex="0"><code># Tofino ICS Firewall Deployment Architecture
+# Zone-level protection using deep packet inspection
+
+deployment_zones:
+  zone_1_reactor_control:
+    tofino_appliance: &quot;TOFINO-XN-001&quot;
+    deployment_mode: &quot;inline_bridge&quot;
+    protected_assets:
+      - name: &quot;PLC-REACTOR-01&quot;
+        ip: &quot;10.10.1.10&quot;
+        vendor: &quot;Siemens S7-1500&quot;
+        protocols: [&quot;S7comm/102&quot;, &quot;Profinet&quot;]
+      - name: &quot;PLC-REACTOR-02&quot;
+        ip: &quot;10.10.1.11&quot;
+        vendor: &quot;Siemens S7-1500&quot;
+        protocols: [&quot;S7comm/102&quot;, &quot;Profinet&quot;]
+    authorized_communications:
+      - source: &quot;10.10.2.50&quot;  # Engineering workstation
+        dest: &quot;10.10.1.0/24&quot;
+        protocols: [&quot;S7comm&quot;]
+        access_type: &quot;engineering&quot;
+      - source: &quot;10.10.2.10&quot;  # HMI server
+        dest: &quot;10.10.1.0/24&quot;
+        protocols: [&quot;S7comm&quot;]
+        access_type: &quot;operational&quot;
+
+  zone_2_packaging:
+    tofino_appliance: &quot;TOFINO-XN-002&quot;
+    deployment_mode: &quot;inline_bridge&quot;
+    protected_assets:
+      - name: &quot;PLC-PACK-01&quot;
+        ip: &quot;10.10.3.10&quot;
+        vendor: &quot;Rockwell ControlLogix&quot;
+        protocols: [&quot;EtherNet-IP/44818&quot;, &quot;CIP&quot;]
+    authorized_communications:
+      - source: &quot;10.10.2.20&quot;  # HMI
+        dest: &quot;10.10.3.0/24&quot;
+        protocols: [&quot;EtherNet-IP&quot;]
+        access_type: &quot;operational&quot;
+
+  zone_3_utilities:
+    tofino_appliance: &quot;TOFINO-XN-003&quot;
+    deployment_mode: &quot;inline_bridge&quot;
+    protected_assets:
+      - name: &quot;RTU-BOILER-01&quot;
+        ip: &quot;10.10.4.10&quot;
+        vendor: &quot;Schneider M340&quot;
+        protocols: [&quot;Modbus-TCP/502&quot;]
+    authorized_communications:
+      - source: &quot;10.10.2.30&quot;  # SCADA server
+        dest: &quot;10.10.4.0/24&quot;
+        protocols: [&quot;Modbus-TCP&quot;]
+        allowed_function_codes: [1, 2, 3, 4]  # Read only from SCADA</code></pre>
+<h3 id="s-step-2-configure-deep-packet-inspection-rules">Step 2: Configure Deep Packet Inspection Rules</h3>
+<pre tabindex="0"><code>#!/usr/bin/env python3
+&quot;&quot;&quot;Tofino ICS Firewall Rule Generator.
+
+Generates Tofino firewall rules with deep packet inspection for
+industrial protocols based on communication baseline analysis.
+&quot;&quot;&quot;
+
+import json
+import sys
+from datetime import datetime
+from typing import Dict, List
+
+
+class TofinoRuleGenerator:
+    &quot;&quot;&quot;Generates Tofino ICS firewall DPI rules.&quot;&quot;&quot;
+
+    def __init__(self):
+        self.rules = []
+        self.rule_id = 1000
+
+    def add_modbus_rule(self, src: str, dst: str, allowed_funcs: List[int],
+                        allowed_registers: List[dict] = None, description: str = &quot;&quot;):
+        &quot;&quot;&quot;Generate Modbus DPI rule.&quot;&quot;&quot;
+        func_names = {
+            1: &quot;read_coils&quot;, 2: &quot;read_discrete_inputs&quot;,
+            3: &quot;read_holding_registers&quot;, 4: &quot;read_input_registers&quot;,
+            5: &quot;write_single_coil&quot;, 6: &quot;write_single_register&quot;,
+            15: &quot;write_multiple_coils&quot;, 16: &quot;write_multiple_registers&quot;,
+        }
+
+        rule = {
+            &quot;rule_id&quot;: self.rule_id,
+            &quot;protocol&quot;: &quot;Modbus-TCP&quot;,
+            &quot;action&quot;: &quot;ALLOW&quot;,
+            &quot;source&quot;: src,
+            &quot;destination&quot;: dst,
+            &quot;port&quot;: 502,
+            &quot;dpi_policy&quot;: {
+                &quot;allowed_function_codes&quot;: [
+                    {&quot;code&quot;: fc, &quot;name&quot;: func_names.get(fc, f&quot;FC{fc}&quot;)}
+                    for fc in allowed_funcs
+                ],
+                &quot;blocked_function_codes&quot;: [
+                    fc for fc in range(1, 128) if fc not in allowed_funcs
+                ],
+            },
+            &quot;description&quot;: description,
+            &quot;log&quot;: True,
+        }
+
+        if allowed_registers:
+            rule[&quot;dpi_policy&quot;][&quot;allowed_register_ranges&quot;] = allowed_registers
+
+        self.rules.append(rule)
+        self.rule_id += 1
+        return rule
+
+    def add_s7comm_rule(self, src: str, dst: str, allowed_operations: List[str],
+                        description: str = &quot;&quot;):
+        &quot;&quot;&quot;Generate S7comm DPI rule.&quot;&quot;&quot;
+        operation_map = {
+            &quot;read&quot;: {&quot;function&quot;: 0x04, &quot;name&quot;: &quot;Read Variable&quot;},
+            &quot;write&quot;: {&quot;function&quot;: 0x05, &quot;name&quot;: &quot;Write Variable&quot;},
+            &quot;setup&quot;: {&quot;function&quot;: 0xF0, &quot;name&quot;: &quot;Setup Communication&quot;},
+            &quot;download&quot;: {&quot;function&quot;: 0x1A, &quot;name&quot;: &quot;Request Download&quot;},
+            &quot;upload&quot;: {&quot;function&quot;: 0x1D, &quot;name&quot;: &quot;Start Upload&quot;},
+            &quot;cpu_stop&quot;: {&quot;function&quot;: 0x29, &quot;name&quot;: &quot;PLC Stop&quot;},
+            &quot;cpu_start&quot;: {&quot;function&quot;: 0x28, &quot;name&quot;: &quot;PI Service (Start)&quot;},
+        }
+
+        rule = {
+            &quot;rule_id&quot;: self.rule_id,
+            &quot;protocol&quot;: &quot;S7comm&quot;,
+            &quot;action&quot;: &quot;ALLOW&quot;,
+            &quot;source&quot;: src,
+            &quot;destination&quot;: dst,
+            &quot;port&quot;: 102,
+            &quot;dpi_policy&quot;: {
+                &quot;allowed_operations&quot;: [
+                    operation_map[op] for op in allowed_operations if op in operation_map
+                ],
+                &quot;block_cpu_stop&quot;: &quot;cpu_stop&quot; not in allowed_operations,
+                &quot;block_program_download&quot;: &quot;download&quot; not in allowed_operations,
+            },
+            &quot;description&quot;: description,
+            &quot;log&quot;: True,
+        }
+
+        self.rules.append(rule)
+        self.rule_id += 1
+        return rule
+
+    def add_ethernet_ip_rule(self, src: str, dst: str, allowed_services: List[str],
+                              description: str = &quot;&quot;):
+        &quot;&quot;&quot;Generate EtherNet/IP CIP DPI rule.&quot;&quot;&quot;
+        rule = {
+            &quot;rule_id&quot;: self.rule_id,
+            &quot;protocol&quot;: &quot;EtherNet-IP&quot;,
+            &quot;action&quot;: &quot;ALLOW&quot;,
+            &quot;source&quot;: src,
+            &quot;destination&quot;: dst,
+            &quot;port&quot;: 44818,
+            &quot;dpi_policy&quot;: {
+                &quot;allowed_cip_services&quot;: allowed_services,
+                &quot;block_firmware_flash&quot;: True,
+                &quot;block_program_download&quot;: &quot;program_download&quot; not in allowed_services,
+            },
+            &quot;description&quot;: description,
+            &quot;log&quot;: True,
+        }
+
+        self.rules.append(rule)
+        self.rule_id += 1
+        return rule
+
+    def add_default_deny(self):
+        &quot;&quot;&quot;Add default deny rule at the end.&quot;&quot;&quot;
+        self.rules.append({
+            &quot;rule_id&quot;: 9999,
+            &quot;protocol&quot;: &quot;ANY&quot;,
+            &quot;action&quot;: &quot;DENY&quot;,
+            &quot;source&quot;: &quot;ANY&quot;,
+            &quot;destination&quot;: &quot;ANY&quot;,
+            &quot;port&quot;: &quot;ANY&quot;,
+            &quot;description&quot;: &quot;Default deny - block all unmatched traffic&quot;,
+            &quot;log&quot;: True,
+        })
+
+    def generate_config(self) -&gt; str:
+        &quot;&quot;&quot;Generate complete Tofino firewall configuration.&quot;&quot;&quot;
+        config = {
+            &quot;tofino_configuration&quot;: {
+                &quot;generated&quot;: datetime.now().isoformat(),
+                &quot;appliance_model&quot;: &quot;Tofino Xenon&quot;,
+                &quot;firmware_version&quot;: &quot;4.2&quot;,
+                &quot;mode&quot;: &quot;inline_bridge&quot;,
+                &quot;failsafe&quot;: &quot;fail_open&quot;,
+                &quot;rules&quot;: self.rules,
+            }
+        }
+        return json.dumps(config, indent=2)
+
+    def print_summary(self):
+        &quot;&quot;&quot;Print rule summary.&quot;&quot;&quot;
+        print(f&quot;\n{'='*65}&quot;)
+        print(&quot;TOFINO ICS FIREWALL RULE SUMMARY&quot;)
+        print(f&quot;{'='*65}&quot;)
+        print(f&quot;Generated: {datetime.now().isoformat()}&quot;)
+        print(f&quot;Total Rules: {len(self.rules)}&quot;)
+
+        for rule in self.rules:
+            action_icon = &quot;+&quot; if rule[&quot;action&quot;] == &quot;ALLOW&quot; else &quot;X&quot;
+            print(f&quot;\n  [{action_icon}] Rule {rule['rule_id']}: {rule.get('description', '')}&quot;)
+            print(f&quot;      {rule['source']} -&gt; {rule['destination']}:{rule['port']}&quot;)
+            print(f&quot;      Protocol: {rule['protocol']}&quot;)
+            if &quot;dpi_policy&quot; in rule:
+                dpi = rule[&quot;dpi_policy&quot;]
+                if &quot;allowed_function_codes&quot; in dpi:
+                    funcs = [f[&quot;name&quot;] for f in dpi[&quot;allowed_function_codes&quot;]]
+                    print(f&quot;      DPI - Allowed Modbus FCs: {', '.join(funcs)}&quot;)
+                if &quot;allowed_operations&quot; in dpi:
+                    ops = [o[&quot;name&quot;] for o in dpi[&quot;allowed_operations&quot;]]
+                    print(f&quot;      DPI - Allowed S7 Ops: {', '.join(ops)}&quot;)
+
+
+if __name__ == &quot;__main__&quot;:
+    gen = TofinoRuleGenerator()
+
+    # SCADA server to Modbus RTUs: read-only
+    gen.add_modbus_rule(
+        src=&quot;10.10.2.30&quot;,
+        dst=&quot;10.10.4.0/24&quot;,
+        allowed_funcs=[1, 2, 3, 4],
+        description=&quot;SCADA to utilities RTUs - read only&quot;,
+    )
+
+    # Engineering workstation to Siemens PLCs: full access
+    gen.add_s7comm_rule(
+        src=&quot;10.10.2.50&quot;,
+        dst=&quot;10.10.1.0/24&quot;,
+        allowed_operations=[&quot;read&quot;, &quot;write&quot;, &quot;setup&quot;, &quot;download&quot;, &quot;upload&quot;],
+        description=&quot;Engineering WS to reactor PLCs - full engineering access&quot;,
+    )
+
+    # HMI to Siemens PLCs: read + write only (no program download)
+    gen.add_s7comm_rule(
+        src=&quot;10.10.2.10&quot;,
+        dst=&quot;10.10.1.0/24&quot;,
+        allowed_operations=[&quot;read&quot;, &quot;write&quot;, &quot;setup&quot;],
+        description=&quot;HMI to reactor PLCs - operational access only&quot;,
+    )
+
+    # HMI to Rockwell PLCs: operational access
+    gen.add_ethernet_ip_rule(
+        src=&quot;10.10.2.20&quot;,
+        dst=&quot;10.10.3.0/24&quot;,
+        allowed_services=[&quot;read_tag&quot;, &quot;write_tag&quot;, &quot;get_attribute&quot;],
+        description=&quot;HMI to packaging PLCs - operational access&quot;,
+    )
+
+    gen.add_default_deny()
+    gen.print_summary()</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Tofino Xenon</td>
+<td>Belden/Hirschmann industrial firewall appliance with deep packet inspection for OT protocols</td>
+</tr>
+<tr>
+<td>Deep Packet Inspection (DPI)</td>
+<td>Examining message payload content beyond headers to enforce fine-grained rules on industrial protocol operations</td>
+</tr>
+<tr>
+<td>Inline Bridge Mode</td>
+<td>Transparent deployment mode where the firewall sits between network segments without requiring IP changes</td>
+</tr>
+<tr>
+<td>Fail-Open</td>
+<td>Safety mode where firewall passes all traffic if the appliance fails, maintaining process availability</td>
+</tr>
+<tr>
+<td>Loadable Security Module (LSM)</td>
+<td>Tofino plugin module providing protocol-specific DPI for Modbus, EtherNet/IP, OPC, or other protocols</td>
+</tr>
+<tr>
+<td>Central Management Platform (CMP)</td>
+<td>Tofino centralized management server for deploying and managing policies across multiple Tofino appliances</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>TOFINO DEPLOYMENT REPORT
+===========================
+Date: YYYY-MM-DD
+Appliances Deployed: [count]
+
+PER-APPLIANCE SUMMARY:
+  [Appliance ID]:
+    Mode: Inline Bridge
+    Failsafe: Fail-Open
+    Protected Assets: [count]
+    Rules: [count]
+    DPI Protocols: [list]
+
+RULE SUMMARY:
+  Allow Rules: [count]
+  Deny Rules: [count]
+  DPI-Enforced Rules: [count]
+
+MONITORING:
+  Blocked Packets (24h): [count]
+  DPI Violations (24h): [count]</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/ot-ics-security">OT and ICS security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>implementing-ics-firewall-with-tofino</code></li>
+<li>MITRE ATT&amp;CK: T1078, T1190, T1059, T0816, T0836</li>
+<li>NIST CSF: PR.IR-01, DE.CM-01, ID.AM-05, GV.OC-02</li>
+<li><a href="/skills/implementing-ics-firewall-with-tofino/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/monitoring-scada-modbus-traffic-anomalies">Monitoring SCADA Modbus Traffic Anomalies</a></li><li><a href="/wiki/guides/configuring-pfsense-firewall-rules">Configuring pfSense Firewall Rules</a></li><li><a href="/wiki/guides/implementing-next-generation-firewall-with-palo-alto">Implementing Next-Generation Firewall with Palo Alto</a></li><li><a href="/wiki/guides/detecting-anomalies-in-industrial-control-systems">Detecting Anomalies in Industrial Control Systems</a></li><li><a href="/wiki/guides/detecting-attacks-on-scada-systems">Detecting Attacks on SCADA Systems</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

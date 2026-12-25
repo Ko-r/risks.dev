@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Detecting Azure Service Principal Abuse | risks.dev</title>
+<meta name="description" content="Detect Azure service principal abuse in Microsoft Entra ID using KQL detection queries (Sentinel/Splunk) against Azure AD Audit and Sign-in Logs,...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/detecting-azure-service-principal-abuse">
+<meta property="og:title" content="Detecting Azure Service Principal Abuse | risks.dev">
+<meta property="og:description" content="Detect Azure service principal abuse in Microsoft Entra ID using KQL detection queries (Sentinel/Splunk) against Azure AD Audit and Sign-in Logs,...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/detecting-azure-service-principal-abuse">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/cloud-security">Cloud security</a></nav>
+<h1>Detecting Azure Service Principal Abuse</h1>
+<p class="lead">Detect Azure service principal abuse in Microsoft Entra ID using KQL detection queries (Sentinel/Splunk) against Azure AD Audit and Sign-in Logs, covering added credentials, privileged role assignment, admin consent bypass, and service principal enumeration. Use when investigating suspected privilege escalation or persistence via service principals, or building threat-hunting queries for Entra ID identity abuse.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-key-abuse-patterns">Key Abuse Patterns</a></li><li><a href="#s-investigation-procedures">Investigation Procedures</a></li><li><a href="#s-preventive-controls">Preventive Controls</a></li><li><a href="#s-mitre-att-ck-mapping">MITRE ATT&amp;CK Mapping</a></li><li><a href="#s-references">References</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 20, 2026: replaced a Microsoft Graph command and a Sentinel column name that don&#39;t exist.</p>
+</blockquote>
+<h2 id="s-overview">Overview</h2>
+<p>Azure service principals are identity objects used by applications, services, and automation tools to access Azure resources. Attackers exploit service principals for privilege escalation, lateral movement, and persistent access. Key abuse patterns include: adding credentials to existing principals, assigning privileged roles, bypassing admin consent, and enumerating service principals for attack paths. Application ownership grants the ability to manage credentials and configure permissions, creating hidden privilege escalation paths.</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When investigating security incidents that require detecting azure service principal abuse</li>
+<li>When building detection rules or threat hunting queries for this domain</li>
+<li>When SOC analysts need structured procedures for this analysis type</li>
+<li>When validating security monitoring coverage for related attack techniques</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Azure subscription with Microsoft Entra ID P2 license</li>
+<li>Access to Azure AD Audit Logs and Sign-in Logs</li>
+<li>Microsoft Sentinel or Splunk for SIEM-based detection</li>
+<li>Microsoft Graph API permissions for investigation</li>
+<li>Global Reader or Security Reader role minimum</li>
+</ul>
+<h2 id="s-key-abuse-patterns">Key Abuse Patterns</h2>
+<h3 id="s-1-new-credentials-added-to-service-principal">1. New Credentials Added to Service Principal</h3>
+<p>Attackers add new client secrets or certificates to gain persistent access:</p>
+<p><strong>Detection Query (KQL - Sentinel):</strong></p>
+<pre tabindex="0"><code>AuditLogs
+| where OperationName has &quot;Add service principal credentials&quot;
+    or OperationName has &quot;Update application - Certificates and secrets management&quot;
+| extend InitiatedBy = tostring(InitiatedBy.user.userPrincipalName)
+| extend TargetSP = tostring(TargetResources[0].displayName)
+| extend TargetSPId = tostring(TargetResources[0].id)
+| project TimeGenerated, InitiatedBy, OperationName, TargetSP, TargetSPId
+| sort by TimeGenerated desc</code></pre>
+<p><strong>Detection Query (SPL - Splunk):</strong></p>
+<pre tabindex="0"><code>index=azure sourcetype=&quot;azure:aad:audit&quot;
+operationName=&quot;Add service principal credentials&quot;
+    OR operationName=&quot;Update application*Certificates and secrets*&quot;
+| stats count by initiatedBy.user.userPrincipalName, targetResources{}.displayName, _time
+| sort -_time</code></pre>
+<h3 id="s-2-privileged-role-assignment-to-service-principal">2. Privileged Role Assignment to Service Principal</h3>
+<pre tabindex="0"><code>AuditLogs
+| where OperationName == &quot;Add member to role&quot;
+| extend RoleName = tostring(TargetResources[0].modifiedProperties[1].newValue)
+| where RoleName has_any (&quot;Global Administrator&quot;, &quot;Application Administrator&quot;,
+    &quot;Privileged Role Administrator&quot;, &quot;Cloud Application Administrator&quot;)
+| extend TargetSP = tostring(TargetResources[0].displayName)
+| extend InitiatedBy = tostring(InitiatedBy.user.userPrincipalName)
+| project TimeGenerated, InitiatedBy, TargetSP, RoleName, OperationName</code></pre>
+<h3 id="s-3-service-principal-enumeration-detection">3. Service Principal Enumeration Detection</h3>
+<pre tabindex="0"><code>MicrosoftGraphActivityLogs
+| where RequestMethod == &quot;GET&quot;
+| where RequestUri has &quot;/servicePrincipals&quot;
+| summarize RequestCount = count() by UserAgent, IPAddress, bin(TimeGenerated, 1h)
+| where RequestCount &gt; 10
+| sort by RequestCount desc</code></pre>
+<h3 id="s-4-admin-consent-bypass">4. Admin Consent Bypass</h3>
+<pre tabindex="0"><code>AuditLogs
+| where OperationName == &quot;Consent to application&quot;
+| extend ConsentType = tostring(TargetResources[0].modifiedProperties[4].newValue)
+| where ConsentType has &quot;AllPrincipals&quot;
+| extend AppName = tostring(TargetResources[0].displayName)
+| extend InitiatedBy = tostring(InitiatedBy.user.userPrincipalName)
+| project TimeGenerated, InitiatedBy, AppName, ConsentType</code></pre>
+<h3 id="s-5-oauth-app-permissions-escalation">5. OAuth App Permissions Escalation</h3>
+<pre tabindex="0"><code>AuditLogs
+| where OperationName == &quot;Add app role assignment to service principal&quot;
+| extend AppRoleValue = tostring(TargetResources[0].modifiedProperties[1].newValue)
+| where AppRoleValue has_any (&quot;RoleManagement.ReadWrite.Directory&quot;,
+    &quot;Application.ReadWrite.All&quot;, &quot;AppRoleAssignment.ReadWrite.All&quot;,
+    &quot;Directory.ReadWrite.All&quot;, &quot;Mail.ReadWrite&quot;)
+| extend TargetApp = tostring(TargetResources[0].displayName)
+| project TimeGenerated, TargetApp, AppRoleValue, CorrelationId</code></pre>
+<h2 id="s-investigation-procedures">Investigation Procedures</h2>
+<h3 id="s-step-1-identify-compromised-service-principal">Step 1: Identify compromised service principal</h3>
+<pre tabindex="0"><code># List service principals with recently added credentials
+Connect-MgGraph -Scopes &quot;Application.Read.All&quot;
+
+$suspiciousSPs = Get-MgServicePrincipal -All | ForEach-Object {
+    $sp = $_
+    $creds = $sp.PasswordCredentials
+    $recentCreds = $creds | Where-Object { $_.StartDateTime -gt (Get-Date).AddDays(-7) }
+    if ($recentCreds) {
+        [PSCustomObject]@{
+            DisplayName = $sp.DisplayName
+            AppId = $sp.AppId
+            ObjectId = $sp.Id
+            NewCredsCount = $recentCreds.Count
+            LatestCredAdded = ($recentCreds | Sort-Object StartDateTime -Descending | Select-Object -First 1).StartDateTime
+        }
+    }
+}
+$suspiciousSPs | Sort-Object LatestCredAdded -Descending</code></pre>
+<h3 id="s-step-2-review-service-principal-role-assignments">Step 2: Review service principal role assignments</h3>
+<pre tabindex="0"><code># Check role assignments for a specific service principal
+$spId = &quot;&lt;service-principal-object-id&gt;&quot;
+Get-MgServicePrincipalAppRoleAssignment -ServicePrincipalId $spId | ForEach-Object {
+    $resource = Get-MgServicePrincipal -ServicePrincipalId $_.ResourceId
+    [PSCustomObject]@{
+        AppRoleId = $_.AppRoleId
+        ResourceDisplayName = $resource.DisplayName
+        CreatedDateTime = $_.CreatedDateTime
+    }
+}</code></pre>
+<h3 id="s-step-3-check-application-ownership">Step 3: Check application ownership</h3>
+<pre tabindex="0"><code># List owners of all applications (ownership = credential control)
+Get-MgApplication -All | ForEach-Object {
+    $app = $_
+    $owners = Get-MgApplicationOwner -ApplicationId $app.Id
+    foreach ($owner in $owners) {
+        [PSCustomObject]@{
+            AppName = $app.DisplayName
+            AppId = $app.AppId
+            OwnerUPN = $owner.AdditionalProperties.userPrincipalName
+            OwnerType = $owner.AdditionalProperties.'@odata.type'
+        }
+    }
+} | Where-Object { $_.OwnerUPN -ne $null }</code></pre>
+<h3 id="s-step-4-review-sign-in-activity">Step 4: Review sign-in activity</h3>
+<pre tabindex="0"><code>AADServicePrincipalSignInLogs
+| where ServicePrincipalId == &quot;&lt;target-sp-id&gt;&quot;
+| project TimeGenerated, ServicePrincipalName, IPAddress, Location,
+    ResourceDisplayName, ResultType
+| sort by TimeGenerated desc</code></pre>
+<h2 id="s-preventive-controls">Preventive Controls</h2>
+<h3 id="s-restrict-application-registration">Restrict application registration</h3>
+<pre tabindex="0"><code># Disable user ability to register applications
+Update-MgPolicyAuthorizationPolicy -DefaultUserRolePermissions @{
+    AllowedToCreateApps = $false
+}</code></pre>
+<h3 id="s-configure-app-consent-policies">Configure app consent policies</h3>
+<pre tabindex="0"><code># Require admin approval for all app consent requests
+New-MgPolicyPermissionGrantPolicy -Id &quot;admin-only-consent&quot; `
+    -DisplayName &quot;Admin Only Consent&quot; `
+    -Description &quot;Only admins can consent to applications&quot;</code></pre>
+<h3 id="s-monitor-with-microsoft-sentinel-analytics-rules">Monitor with Microsoft Sentinel Analytics Rules</h3>
+<p>Create analytics rules for:</p>
+<ul>
+<li>New service principal credential additions</li>
+<li>Privileged role assignments to service principals</li>
+<li>Bulk service principal enumeration</li>
+<li>Admin consent grants to unknown applications</li>
+<li>Service principal sign-ins from unusual locations</li>
+</ul>
+<h2 id="s-mitre-att-ck-mapping">MITRE ATT&amp;CK Mapping</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Technique</th>
+<th>ID</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Account Manipulation: Additional Cloud Credentials</td>
+<td>T1098.001</td>
+<td>Adding credentials to service principal</td>
+</tr>
+<tr>
+<td>Valid Accounts: Cloud Accounts</td>
+<td>T1078.004</td>
+<td>Using compromised service principal</td>
+</tr>
+<tr>
+<td>Account Discovery: Cloud Account</td>
+<td>T1087.004</td>
+<td>Enumerating service principals</td>
+</tr>
+<tr>
+<td>Steal Application Access Token</td>
+<td>T1528</td>
+<td>OAuth token theft via service principal</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-references">References</h2>
+<ul>
+<li>Splunk Detection: Azure AD Service Principal Abuse</li>
+<li>Semperis: Service Principal Ownership Abuse in Entra ID</li>
+<li>MITRE ATT&amp;CK Cloud Matrix</li>
+<li>Microsoft: Securing service principals in Entra ID</li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/cloud-security">Cloud security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>detecting-azure-service-principal-abuse</code></li>
+<li>MITRE ATT&amp;CK: T1078.004, T1098.001, T1528, T1550.001, T1098.003</li>
+<li>NIST CSF: PR.IR-01, ID.AM-08, GV.SC-06, DE.CM-01</li>
+<li><a href="/skills/detecting-azure-service-principal-abuse/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/detecting-golden-ticket-attacks-in-kerberos-logs">Detecting Golden Ticket Attacks in Kerberos Logs</a></li><li><a href="/wiki/guides/detecting-azure-lateral-movement">Detecting Azure Lateral Movement</a></li><li><a href="/wiki/guides/detecting-entra-offensive-tools-in-graph-logs">Detecting Entra Offensive Tools in Graph Logs</a></li><li><a href="/wiki/guides/building-detection-rules-with-sigma">Building Detection Rules with Sigma</a></li><li><a href="/wiki/guides/implementing-siem-use-cases-for-detection">Implementing SIEM Use Cases for Detection</a> <span class="badge">Authorized testing</span></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

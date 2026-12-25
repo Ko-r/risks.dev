@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Detecting Process Hollowing Technique | risks.dev</title>
+<meta name="description" content="Detect process hollowing (MITRE T1055.012) by analyzing memory-mapped sections, hollowed process indicators, and parent-child anomalies using EDR...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/detecting-process-hollowing-technique">
+<meta property="og:title" content="Detecting Process Hollowing Technique | risks.dev">
+<meta property="og:description" content="Detect process hollowing (MITRE T1055.012) by analyzing memory-mapped sections, hollowed process indicators, and parent-child anomalies using EDR...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/detecting-process-hollowing-technique">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/threat-hunting">Threat hunting</a></nav>
+<h1>Detecting Process Hollowing Technique</h1>
+<p class="lead">Detect process hollowing (MITRE T1055.012) by analyzing memory-mapped sections, hollowed process indicators, and parent-child anomalies using EDR telemetry, Volatility's malfind plugin, pe-sieve, Hollows Hunter, and Sysmon Event ID 25. Use when investigating a legitimate-looking process (svchost.exe, explorer.exe, rundll32.exe) suspected of hosting injected code via NtUnmapViewOfSection.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When investigating suspected fileless malware or in-memory threats</li>
+<li>After EDR alerts on process injection or suspicious memory operations</li>
+<li>When hunting for defense evasion techniques in a compromised environment</li>
+<li>When threat intel reports indicate process hollowing in active campaigns</li>
+<li>During purple team exercises validating T1055.012 detection coverage</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>EDR with memory protection monitoring (CrowdStrike, MDE, SentinelOne)</li>
+<li>Sysmon with Event IDs 1 (Process Create), 8 (CreateRemoteThread), 25 (ProcessTampering)</li>
+<li>Windows ETW providers for process hollowing (Microsoft-Windows-Kernel-Process)</li>
+<li>Memory forensics capabilities (Volatility, WinDbg)</li>
+<li>Process integrity monitoring tools</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<ol>
+<li><strong>Understand Hollowing Mechanics</strong>: Process hollowing involves creating a legitimate process in suspended state, unmapping its memory, writing malicious code, then resuming execution.</li>
+<li><strong>Monitor Suspended Process Creation</strong>: Hunt for processes created with CREATE_SUSPENDED flag followed by memory writes and thread resumption.</li>
+<li><strong>Detect Memory Section Anomalies</strong>: Identify processes where the in-memory image differs from the on-disk binary (image mismatch).</li>
+<li><strong>Analyze Parent-Child Process Trees</strong>: Flag processes whose behavior does not match their binary name (e.g., svchost.exe making unusual network connections).</li>
+<li><strong>Check Process Integrity</strong>: Compare process memory sections against the legitimate binary on disk.</li>
+<li><strong>Correlate with Network Activity</strong>: Hollowed processes often establish C2 connections - correlate suspicious process behavior with network logs.</li>
+<li><strong>Document and Contain</strong>: Report findings, isolate affected endpoints, and update detection rules.</li>
+</ol>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Concept</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>T1055.012</td>
+<td>Process Injection: Process Hollowing</td>
+</tr>
+<tr>
+<td>T1055</td>
+<td>Process Injection (parent technique)</td>
+</tr>
+<tr>
+<td>T1055.001</td>
+<td>DLL Injection</td>
+</tr>
+<tr>
+<td>T1055.003</td>
+<td>Thread Execution Hijacking</td>
+</tr>
+<tr>
+<td>T1055.004</td>
+<td>Asynchronous Procedure Call</td>
+</tr>
+<tr>
+<td>CREATE_SUSPENDED</td>
+<td>Windows flag to create a process in suspended state</td>
+</tr>
+<tr>
+<td>NtUnmapViewOfSection</td>
+<td>API to unmap process memory sections</td>
+</tr>
+<tr>
+<td>WriteProcessMemory</td>
+<td>API to write into another process&#39;s memory</td>
+</tr>
+<tr>
+<td>ResumeThread</td>
+<td>API to resume a suspended thread</td>
+</tr>
+<tr>
+<td>Image Mismatch</td>
+<td>Process memory content differs from on-disk binary</td>
+</tr>
+<tr>
+<td>Process Doppelganging</td>
+<td>Related technique using NTFS transactions (T1055.013)</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Tool</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>CrowdStrike Falcon</td>
+<td>Memory protection and hollowing detection</td>
+</tr>
+<tr>
+<td>Microsoft Defender for Endpoint</td>
+<td>ProcessTampering alerts</td>
+</tr>
+<tr>
+<td>Sysmon v13+</td>
+<td>Event ID 25 ProcessTampering detection</td>
+</tr>
+<tr>
+<td>Volatility</td>
+<td>Memory forensics - malfind plugin</td>
+</tr>
+<tr>
+<td>pe-sieve</td>
+<td>Process memory scanner for hollowed processes</td>
+</tr>
+<tr>
+<td>Hollows Hunter</td>
+<td>Automated hollowed process detection</td>
+</tr>
+<tr>
+<td>Process Hacker</td>
+<td>Live process memory inspection</td>
+</tr>
+<tr>
+<td>API Monitor</td>
+<td>Monitor NtUnmapViewOfSection calls</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<ol>
+<li><strong>Svchost.exe Hollowing</strong>: Malware creates svchost.exe suspended, hollows it, injects backdoor code - process appears legitimate but behaves maliciously.</li>
+<li><strong>Explorer.exe Hollowing</strong>: Attacker hollows explorer.exe to inherit its network permissions and trusted process context.</li>
+<li><strong>Rundll32 Hollowing</strong>: Malicious loader creates rundll32.exe, replaces its memory with implant code for C2 beaconing.</li>
+<li><strong>Multi-Stage Hollowing</strong>: Loader uses process hollowing as first stage, then performs additional injection into services.</li>
+</ol>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>Hunt ID: TH-HOLLOW-[DATE]-[SEQ]
+Technique: T1055.012
+Hollowed Process: [Process name and PID]
+Original Binary: [Expected on-disk path]
+Parent Process: [Parent name and PID]
+Memory Mismatch: [Yes/No]
+Suspicious APIs: [NtUnmapViewOfSection, WriteProcessMemory, etc.]
+Network Activity: [C2 connections if any]
+Host: [Hostname]
+User: [Account context]
+Risk Level: [Critical/High/Medium/Low]</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/threat-hunting">Threat hunting</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>detecting-process-hollowing-technique</code></li>
+<li>MITRE ATT&amp;CK: T1046, T1057, T1082, T1083, T1055</li>
+<li>NIST CSF: DE.CM-01, DE.AE-02, DE.AE-07, ID.RA-05</li>
+<li>Tools: <a href="/wiki/security-tools#t-crowdstrike-falcon">CrowdStrike Falcon</a>, <a href="/wiki/security-tools#t-microsoft-defender-for-endpoint">Microsoft Defender for Endpoint</a>, <a href="/wiki/security-tools#t-sysmon-v13">Sysmon v13+</a>, <a href="/wiki/security-tools#t-volatility">Volatility</a>, <a href="/wiki/security-tools#t-pe-sieve">pe-sieve</a>, <a href="/wiki/security-tools#t-hollows-hunter">Hollows Hunter</a>, <a href="/wiki/security-tools#t-process-hacker">Process Hacker</a>, <a href="/wiki/security-tools#t-api-monitor">API Monitor</a></li>
+<li><a href="/skills/detecting-process-hollowing-technique/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/hunting-for-process-injection-techniques">Hunting for Process Injection Techniques</a></li><li><a href="/wiki/guides/detecting-t1055-process-injection-with-sysmon">Detecting T1055 Process Injection with Sysmon</a></li><li><a href="/wiki/guides/extracting-memory-artifacts-with-rekall">Extracting Memory Artifacts with Rekall</a></li><li><a href="/wiki/guides/detecting-dll-sideloading-attacks">Detecting DLL Sideloading Attacks</a></li><li><a href="/wiki/guides/detecting-mimikatz-execution-patterns">Detecting Mimikatz Execution Patterns</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

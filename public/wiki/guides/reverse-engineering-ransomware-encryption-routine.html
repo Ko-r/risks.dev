@@ -1,0 +1,292 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reverse Engineering Ransomware Encryption Routine | risks.dev</title>
+<meta name="description" content="Reverse engineer ransomware encryption routines to identify cryptographic algorithms, key generation flaws, and potential decryption opportunities...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/reverse-engineering-ransomware-encryption-routine">
+<meta property="og:title" content="Reverse Engineering Ransomware Encryption Routine | risks.dev">
+<meta property="og:description" content="Reverse engineer ransomware encryption routines to identify cryptographic algorithms, key generation flaws, and potential decryption opportunities...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/reverse-engineering-ransomware-encryption-routine">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/malware-analysis">Malware analysis</a></nav>
+<h1>Reverse Engineering Ransomware Encryption Routine</h1>
+<p class="lead">Reverse engineer ransomware encryption routines to identify cryptographic algorithms, key generation flaws, and potential decryption opportunities using static and dynamic analysis.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-validation-criteria">Validation Criteria</a></li><li><a href="#s-references">References</a></li></ul></details>
+<h2 id="s-overview">Overview</h2>
+<p>Modern ransomware uses hybrid encryption combining symmetric algorithms (AES-256-CBC/CTR, ChaCha20, Salsa20) for file encryption with asymmetric algorithms (RSA-2048/4096, Curve25519) for key protection. The encryption routine typically generates a random symmetric key per file, encrypts file contents, then encrypts the symmetric key with the attacker&#39;s embedded public key. Reverse engineering these routines identifies the specific algorithms, key derivation methods, initialization vectors, file targeting patterns, and potential implementation flaws that could enable decryption without paying the ransom. Notable examples include Rhysida (AES-256-CTR + RSA-4096), Qilin.B (AES-256-CTR with AES-NI or ChaCha20 fallback), and Medusa (AES-256 + RSA).</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When performing authorized security testing that involves reverse engineering ransomware encryption routine</li>
+<li>When analyzing malware samples or attack artifacts in a controlled environment</li>
+<li>When conducting red team exercises or penetration testing engagements</li>
+<li>When building detection capabilities based on offensive technique understanding</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>IDA Pro or Ghidra for static disassembly</li>
+<li>x64dbg/WinDbg for dynamic debugging</li>
+<li>Python 3.9+ with <code>pycryptodome</code>, <code>pefile</code></li>
+<li>Understanding of AES, RSA, ChaCha20, Curve25519 algorithms</li>
+<li>Knowledge of Windows CryptoAPI and CNG (BCrypt) functions</li>
+<li>Sandbox environment for safe execution</li>
+</ul>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<h3 id="s-hybrid-encryption-model">Hybrid Encryption Model</h3>
+<p>Ransomware generates a unique AES key and IV for each file. The file content is encrypted with this symmetric key. The symmetric key is then encrypted with the attacker&#39;s RSA public key (embedded in the binary or fetched from C2). The encrypted key is appended or prepended to the encrypted file. Only the attacker holding the RSA private key can decrypt the per-file symmetric keys.</p>
+<h3 id="s-cryptographic-api-identification">Cryptographic API Identification</h3>
+<p>Windows ransomware typically uses CryptoAPI (<code>CryptAcquireContext</code>, <code>CryptGenKey</code>, <code>CryptEncrypt</code>) or CNG (<code>BCryptGenerateSymmetricKey</code>, <code>BCryptEncrypt</code>). Some use OpenSSL or custom implementations. Identifying these API calls provides immediate insight into the algorithm, key size, and mode of operation.</p>
+<h3 id="s-implementation-flaws">Implementation Flaws</h3>
+<p>Decryption opportunities arise from: hardcoded encryption keys, weak PRNG for key generation (using <code>GetTickCount</code> or <code>time()</code> as seed), reuse of IVs across files, ECB mode usage, keys remaining in memory post-encryption, and race conditions where keys can be captured during encryption.</p>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-identify-cryptographic-functions">Step 1: Identify Cryptographic Functions</h3>
+<pre tabindex="0"><code>#!/usr/bin/env python3
+&quot;&quot;&quot;Identify cryptographic functions in ransomware PE files.&quot;&quot;&quot;
+import pefile
+import sys
+
+CRYPTO_APIS = {
+    # Windows CryptoAPI
+    &quot;CryptAcquireContextA&quot;: &quot;CryptoAPI context acquisition&quot;,
+    &quot;CryptAcquireContextW&quot;: &quot;CryptoAPI context acquisition&quot;,
+    &quot;CryptGenKey&quot;: &quot;Key generation&quot;,
+    &quot;CryptDeriveKey&quot;: &quot;Key derivation&quot;,
+    &quot;CryptEncrypt&quot;: &quot;Encryption operation&quot;,
+    &quot;CryptDecrypt&quot;: &quot;Decryption operation&quot;,
+    &quot;CryptImportKey&quot;: &quot;Key import (public key?)&quot;,
+    &quot;CryptExportKey&quot;: &quot;Key export&quot;,
+    &quot;CryptGenRandom&quot;: &quot;Random number generation&quot;,
+    &quot;CryptCreateHash&quot;: &quot;Hash creation&quot;,
+    &quot;CryptHashData&quot;: &quot;Hashing operation&quot;,
+    # Windows CNG (BCrypt)
+    &quot;BCryptOpenAlgorithmProvider&quot;: &quot;CNG algorithm initialization&quot;,
+    &quot;BCryptGenerateSymmetricKey&quot;: &quot;CNG symmetric key generation&quot;,
+    &quot;BCryptEncrypt&quot;: &quot;CNG encryption&quot;,
+    &quot;BCryptDecrypt&quot;: &quot;CNG decryption&quot;,
+    &quot;BCryptGenerateKeyPair&quot;: &quot;CNG key pair generation&quot;,
+    &quot;BCryptImportKeyPair&quot;: &quot;CNG key import&quot;,
+    # OpenSSL
+    &quot;EVP_EncryptInit_ex&quot;: &quot;OpenSSL encrypt init&quot;,
+    &quot;EVP_EncryptUpdate&quot;: &quot;OpenSSL encrypt update&quot;,
+    &quot;EVP_EncryptFinal_ex&quot;: &quot;OpenSSL encrypt final&quot;,
+    &quot;RSA_public_encrypt&quot;: &quot;OpenSSL RSA encryption&quot;,
+    &quot;AES_set_encrypt_key&quot;: &quot;OpenSSL AES key setup&quot;,
+    # File operations
+    &quot;CreateFileW&quot;: &quot;File open (target files)&quot;,
+    &quot;ReadFile&quot;: &quot;File read (before encryption)&quot;,
+    &quot;WriteFile&quot;: &quot;File write (after encryption)&quot;,
+    &quot;FindFirstFileW&quot;: &quot;File enumeration (targeting)&quot;,
+    &quot;FindNextFileW&quot;: &quot;File enumeration&quot;,
+    &quot;MoveFileW&quot;: &quot;File rename (extension change)&quot;,
+    &quot;DeleteFileW&quot;: &quot;File deletion (originals)&quot;,
+}
+
+AES_SBOX = bytes([
+    0x63, 0x7c, 0x77, 0x7b, 0xf2, 0x6b, 0x6f, 0xc5,
+    0x30, 0x01, 0x67, 0x2b, 0xfe, 0xd7, 0xab, 0x76,
+])
+
+CHACHA20_CONSTANT = b&quot;expand 32-byte k&quot;
+
+
+def analyze_imports(filepath):
+    &quot;&quot;&quot;Analyze PE imports for cryptographic APIs.&quot;&quot;&quot;
+    try:
+        pe = pefile.PE(filepath)
+    except pefile.PEFormatError:
+        print(&quot;[-] Not a valid PE file&quot;)
+        return
+
+    print(&quot;[+] Cryptographic API Analysis&quot;)
+    print(&quot;=&quot; * 60)
+
+    crypto_imports = []
+    if hasattr(pe, 'DIRECTORY_ENTRY_IMPORT'):
+        for entry in pe.DIRECTORY_ENTRY_IMPORT:
+            dll = entry.dll.decode('utf-8', errors='replace')
+            for imp in entry.imports:
+                if imp.name:
+                    name = imp.name.decode('utf-8', errors='replace')
+                    if name in CRYPTO_APIS:
+                        desc = CRYPTO_APIS[name]
+                        crypto_imports.append((dll, name, desc))
+                        print(f&quot;  [{dll}] {name}: {desc}&quot;)
+
+    if not crypto_imports:
+        print(&quot;  No known crypto APIs found in imports&quot;)
+        print(&quot;  Malware may use custom implementation or dynamic loading&quot;)
+
+    return crypto_imports
+
+
+def find_crypto_constants(filepath):
+    &quot;&quot;&quot;Search for embedded cryptographic constants.&quot;&quot;&quot;
+    with open(filepath, 'rb') as f:
+        data = f.read()
+
+    print(&quot;\n[+] Cryptographic Constants Search&quot;)
+    print(&quot;=&quot; * 60)
+
+    # AES S-Box
+    offset = data.find(AES_SBOX)
+    if offset != -1:
+        print(f&quot;  AES S-Box found at offset 0x{offset:x}&quot;)
+
+    # ChaCha20/Salsa20 constant
+    offset = data.find(CHACHA20_CONSTANT)
+    if offset != -1:
+        print(f&quot;  ChaCha20 constant at offset 0x{offset:x}&quot;)
+
+    # RSA public key markers
+    rsa_markers = [
+        b'-----BEGIN PUBLIC KEY-----',
+        b'-----BEGIN RSA PUBLIC KEY-----',
+        b'\x30\x82',  # ASN.1 SEQUENCE
+    ]
+    for marker in rsa_markers:
+        offset = data.find(marker)
+        if offset != -1:
+            print(f&quot;  RSA key marker at offset 0x{offset:x}&quot;)
+
+    # Common ransomware file extension patterns
+    import re
+    ext_pattern = re.compile(rb'\.\w{3,10}(?=\x00)', re.IGNORECASE)
+    extensions = set()
+    for match in ext_pattern.finditer(data):
+        ext = match.group().decode('ascii', errors='replace').lower()
+        target_exts = [
+            '.doc', '.docx', '.xls', '.xlsx', '.pdf', '.ppt',
+            '.jpg', '.png', '.sql', '.mdb', '.bak', '.zip',
+        ]
+        if ext in target_exts:
+            extensions.add(ext)
+
+    if extensions:
+        print(f&quot;\n  Target file extensions: {', '.join(sorted(extensions))}&quot;)
+
+
+if __name__ == &quot;__main__&quot;:
+    if len(sys.argv) &lt; 2:
+        print(f&quot;Usage: {sys.argv[0]} &lt;ransomware_sample&gt;&quot;)
+        sys.exit(1)
+
+    analyze_imports(sys.argv[1])
+    find_crypto_constants(sys.argv[1])</code></pre>
+<h3 id="s-step-2-analyze-encryption-flow">Step 2: Analyze Encryption Flow</h3>
+<pre tabindex="0"><code>def analyze_encryption_pattern(filepath):
+    &quot;&quot;&quot;Analyze file encryption patterns from ransomware artifacts.&quot;&quot;&quot;
+    import os
+    import struct
+
+    with open(filepath, 'rb') as f:
+        data = f.read()
+
+    file_size = len(data)
+    print(f&quot;\n[+] Encrypted File Analysis: {filepath}&quot;)
+    print(f&quot;  Size: {file_size:,} bytes&quot;)
+
+    # Check for appended key material (common pattern)
+    # Many ransomware families append encrypted key at end of file
+    tail_sizes = [256, 512, 1024, 2048]  # Common RSA ciphertext sizes
+    for size in tail_sizes:
+        if file_size &gt; size + 16:
+            tail = data[-size:]
+            # High entropy suggests encrypted data
+            entropy = calculate_entropy(tail)
+            if entropy &gt; 7.5:
+                print(f&quot;  Possible encrypted key ({size} bytes) &quot;
+                      f&quot;at end of file (entropy: {entropy:.2f})&quot;)
+
+    # Check for header modifications
+    # Many ransomware prepend metadata
+    header = data[:64]
+    print(f&quot;  First 16 bytes: {header[:16].hex()}&quot;)
+
+    # Check if original file header is preserved
+    known_headers = {
+        b'PK': 'ZIP/Office',
+        b'\x89PNG': 'PNG',
+        b'\xff\xd8\xff': 'JPEG',
+        b'%PDF': 'PDF',
+        b'\xd0\xcf\x11\xe0': 'OLE (DOC/XLS)',
+    }
+    for magic, ftype in known_headers.items():
+        if header.startswith(magic):
+            print(f&quot;  Original format preserved: {ftype}&quot;)
+            break
+    else:
+        print(&quot;  Original header destroyed/encrypted&quot;)
+
+
+def calculate_entropy(data):
+    &quot;&quot;&quot;Calculate Shannon entropy of data.&quot;&quot;&quot;
+    from collections import Counter
+    import math
+
+    if not data:
+        return 0
+
+    freq = Counter(data)
+    length = len(data)
+    entropy = -sum(
+        (count / length) * math.log2(count / length)
+        for count in freq.values()
+    )
+    return entropy</code></pre>
+<h2 id="s-validation-criteria">Validation Criteria</h2>
+<ul>
+<li>Cryptographic algorithms identified (AES, RSA, ChaCha20, etc.)</li>
+<li>Key size and mode of operation determined</li>
+<li>Key generation method analyzed for potential weaknesses</li>
+<li>Per-file key encryption scheme documented</li>
+<li>File targeting patterns and extension list extracted</li>
+<li>Embedded public keys extracted for infrastructure correlation</li>
+<li>Potential decryption opportunities assessed</li>
+</ul>
+<h2 id="s-references">References</h2>
+<ul>
+<li><a href="https://www.morphisec.com/blog/breaking-down-ransomware-encryption-key-strategies-algorithms-and-implementation-trends/" rel="nofollow noopener">Morphisec - Breaking Down Ransomware Encryption</a></li>
+<li><a href="https://www.emsisoft.com/en/blog/27649/ransomware-encryption-methods/" rel="nofollow noopener">Emsisoft - Ransomware Encryption Methods</a></li>
+<li><a href="https://www.halcyon.ai/raas-mq/power-rankings-ransomware-malicious-quartile-q4-2024" rel="nofollow noopener">Halcyon Ransomware Power Rankings Q4-2024</a></li>
+<li><a href="https://www.nomoreransom.org/" rel="nofollow noopener">No More Ransom Project</a></li>
+<li><a href="https://attack.mitre.org/techniques/T1486/" rel="nofollow noopener">MITRE ATT&amp;CK T1486 - Data Encrypted for Impact</a></li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/malware-analysis">Malware analysis</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>reverse-engineering-ransomware-encryption-routine</code></li>
+<li>MITRE ATT&amp;CK: T1027, T1055, T1140, T1497, T1486</li>
+<li>NIST CSF: DE.AE-02, RS.AN-03, ID.RA-01, DE.CM-01</li>
+<li><a href="/skills/reverse-engineering-ransomware-encryption-routine/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/analyzing-ransomware-encryption-mechanisms">Analyzing Ransomware Encryption Mechanisms</a></li><li><a href="/wiki/guides/implementing-aes-encryption-for-data-at-rest">Implementing AES Encryption for Data at Rest</a></li><li><a href="/wiki/guides/implementing-rsa-key-pair-management">Implementing RSA Key Pair Management</a></li><li><a href="/wiki/guides/analyzing-golang-malware-with-ghidra">Analyzing Golang Malware with Ghidra</a></li><li><a href="/wiki/guides/analyzing-malicious-pdf-with-peepdf">Analyzing Malicious PDF with peepdf</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

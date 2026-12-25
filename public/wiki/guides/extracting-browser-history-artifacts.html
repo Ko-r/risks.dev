@@ -1,0 +1,404 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Extracting Browser History Artifacts | risks.dev</title>
+<meta name="description" content="Extracts and analyzes browser history, cookies, cache, downloads, and bookmarks from Chrome, Firefox, and Edge using sqlite3, DB Browser for SQLite,...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/extracting-browser-history-artifacts">
+<meta property="og:title" content="Extracting Browser History Artifacts | risks.dev">
+<meta property="og:description" content="Extracts and analyzes browser history, cookies, cache, downloads, and bookmarks from Chrome, Firefox, and Edge using sqlite3, DB Browser for SQLite,...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/extracting-browser-history-artifacts">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/digital-forensics">Digital forensics</a></nav>
+<h1>Extracting Browser History Artifacts</h1>
+<p class="lead">Extracts and analyzes browser history, cookies, cache, downloads, and bookmarks from Chrome, Firefox, and Edge using sqlite3, DB Browser for SQLite, Hindsight, and NirSoft tools (BrowsingHistoryView, ChromeCacheView, MZCacheView). Use when performing digital forensics or incident response on a disk image or live system and you need timeline evidence of a user's web activity.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When investigating user web activity as part of a forensic examination</li>
+<li>During insider threat investigations to establish patterns of data exfiltration</li>
+<li>When tracing user visits to malicious or policy-violating websites</li>
+<li>For correlating browser activity with other forensic artifacts and timelines</li>
+<li>When investigating phishing attacks to identify which links were clicked</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Forensic image or access to user profile directories</li>
+<li>SQLite3 for querying browser databases</li>
+<li>Hindsight, BrowsingHistoryView, or DB Browser for SQLite</li>
+<li>Knowledge of browser artifact file locations per OS</li>
+<li>Python 3 with sqlite3 module for automated extraction</li>
+<li>Understanding of Chrome, Firefox, and Edge storage formats</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-locate-browser-artifact-files">Step 1: Locate Browser Artifact Files</h3>
+<pre tabindex="0"><code># Mount forensic image
+mount -o ro,loop,offset=$((2048*512)) /cases/case-2024-001/images/evidence.dd /mnt/evidence
+
+# Chrome artifact locations (Windows)
+CHROME_WIN=&quot;/mnt/evidence/Users/suspect/AppData/Local/Google/Chrome/User Data/Default&quot;
+# Key files: History, Cookies, Login Data, Web Data, Bookmarks, Preferences,
+#            Cache/, GPUCache/, Local Storage/, Session Storage/, IndexedDB/
+
+# Firefox artifact locations (Windows)
+FIREFOX_WIN=&quot;/mnt/evidence/Users/suspect/AppData/Roaming/Mozilla/Firefox/Profiles/*.default-release&quot;
+# Key files: places.sqlite, cookies.sqlite, formhistory.sqlite, logins.json,
+#            key4.db, sessionstore.jsonlz4, webappsstore.sqlite
+
+# Edge (Chromium) artifact locations (Windows)
+EDGE_WIN=&quot;/mnt/evidence/Users/suspect/AppData/Local/Microsoft/Edge/User Data/Default&quot;
+
+# Copy artifacts to working directory
+mkdir -p /cases/case-2024-001/browser/{chrome,firefox,edge}
+cp -r &quot;$CHROME_WIN&quot;/{History,Cookies,Downloads,&quot;Login Data&quot;,&quot;Web Data&quot;,Bookmarks} \
+   /cases/case-2024-001/browser/chrome/ 2&gt;/dev/null
+cp -r $FIREFOX_WIN/{places.sqlite,cookies.sqlite,formhistory.sqlite,logins.json} \
+   /cases/case-2024-001/browser/firefox/ 2&gt;/dev/null
+cp -r &quot;$EDGE_WIN&quot;/{History,Cookies,Downloads} \
+   /cases/case-2024-001/browser/edge/ 2&gt;/dev/null
+
+# Hash artifacts for integrity
+find /cases/case-2024-001/browser/ -type f -exec sha256sum {} \; \
+   &gt; /cases/case-2024-001/browser/artifact_hashes.txt</code></pre>
+<h3 id="s-step-2-extract-chrome-browsing-history-and-downloads">Step 2: Extract Chrome Browsing History and Downloads</h3>
+<pre tabindex="0"><code># Query Chrome History database
+sqlite3 /cases/case-2024-001/browser/chrome/History &lt;&lt; 'SQL'
+.headers on
+.mode csv
+.output /cases/case-2024-001/analysis/chrome_history.csv
+
+SELECT
+    urls.url,
+    urls.title,
+    datetime(urls.last_visit_time/1000000-11644473600, 'unixepoch') AS last_visit,
+    urls.visit_count,
+    urls.typed_count,
+    visits.transition &amp; 0xFF AS transition_type
+FROM urls
+LEFT JOIN visits ON urls.id = visits.url
+ORDER BY urls.last_visit_time DESC;
+SQL
+
+# Extract Chrome downloads
+sqlite3 /cases/case-2024-001/browser/chrome/History &lt;&lt; 'SQL'
+.headers on
+.mode csv
+.output /cases/case-2024-001/analysis/chrome_downloads.csv
+
+SELECT
+    current_path,
+    tab_url AS source_url,
+    total_bytes,
+    datetime(start_time/1000000-11644473600, 'unixepoch') AS start_time,
+    datetime(end_time/1000000-11644473600, 'unixepoch') AS end_time,
+    state,
+    danger_type,
+    mime_type
+FROM downloads
+ORDER BY start_time DESC;
+SQL
+
+# Extract Chrome search terms
+sqlite3 /cases/case-2024-001/browser/chrome/History &lt;&lt; 'SQL'
+.headers on
+.mode csv
+.output /cases/case-2024-001/analysis/chrome_searches.csv
+
+SELECT
+    term,
+    urls.url,
+    datetime(urls.last_visit_time/1000000-11644473600, 'unixepoch') AS search_time
+FROM keyword_search_terms
+JOIN urls ON keyword_search_terms.url_id = urls.id
+ORDER BY urls.last_visit_time DESC;
+SQL</code></pre>
+<h3 id="s-step-3-extract-firefox-browsing-history">Step 3: Extract Firefox Browsing History</h3>
+<pre tabindex="0"><code># Query Firefox places.sqlite for history
+sqlite3 /cases/case-2024-001/browser/firefox/places.sqlite &lt;&lt; 'SQL'
+.headers on
+.mode csv
+.output /cases/case-2024-001/analysis/firefox_history.csv
+
+SELECT
+    moz_places.url,
+    moz_places.title,
+    datetime(moz_historyvisits.visit_date/1000000, 'unixepoch') AS visit_date,
+    moz_places.visit_count,
+    moz_historyvisits.visit_type
+FROM moz_places
+JOIN moz_historyvisits ON moz_places.id = moz_historyvisits.place_id
+ORDER BY moz_historyvisits.visit_date DESC;
+SQL
+
+# Extract Firefox bookmarks
+sqlite3 /cases/case-2024-001/browser/firefox/places.sqlite &lt;&lt; 'SQL'
+.headers on
+.mode csv
+.output /cases/case-2024-001/analysis/firefox_bookmarks.csv
+
+SELECT
+    moz_bookmarks.title,
+    moz_places.url,
+    datetime(moz_bookmarks.dateAdded/1000000, 'unixepoch') AS date_added,
+    datetime(moz_bookmarks.lastModified/1000000, 'unixepoch') AS last_modified
+FROM moz_bookmarks
+JOIN moz_places ON moz_bookmarks.fk = moz_places.id
+WHERE moz_bookmarks.type = 1
+ORDER BY moz_bookmarks.dateAdded DESC;
+SQL
+
+# Extract Firefox form history (search terms, form fills)
+sqlite3 /cases/case-2024-001/browser/firefox/formhistory.sqlite &lt;&lt; 'SQL'
+.headers on
+.mode csv
+.output /cases/case-2024-001/analysis/firefox_forms.csv
+
+SELECT
+    fieldname,
+    value,
+    timesUsed,
+    datetime(firstUsed/1000000, 'unixepoch') AS first_used,
+    datetime(lastUsed/1000000, 'unixepoch') AS last_used
+FROM moz_formhistory
+ORDER BY lastUsed DESC;
+SQL</code></pre>
+<h3 id="s-step-4-extract-cookies-and-stored-credentials">Step 4: Extract Cookies and Stored Credentials</h3>
+<pre tabindex="0"><code># Extract Chrome cookies
+sqlite3 /cases/case-2024-001/browser/chrome/Cookies &lt;&lt; 'SQL'
+.headers on
+.mode csv
+.output /cases/case-2024-001/analysis/chrome_cookies.csv
+
+SELECT
+    host_key,
+    name,
+    path,
+    datetime(creation_utc/1000000-11644473600, 'unixepoch') AS created,
+    datetime(expires_utc/1000000-11644473600, 'unixepoch') AS expires,
+    datetime(last_access_utc/1000000-11644473600, 'unixepoch') AS last_access,
+    is_secure,
+    is_httponly,
+    is_persistent
+FROM cookies
+ORDER BY last_access_utc DESC;
+SQL
+
+# Extract Firefox cookies
+sqlite3 /cases/case-2024-001/browser/firefox/cookies.sqlite &lt;&lt; 'SQL'
+.headers on
+.mode csv
+.output /cases/case-2024-001/analysis/firefox_cookies.csv
+
+SELECT
+    host,
+    name,
+    path,
+    datetime(creationTime/1000000, 'unixepoch') AS created,
+    datetime(expiry, 'unixepoch') AS expires,
+    datetime(lastAccessed/1000000, 'unixepoch') AS last_access,
+    isSecure,
+    isHttpOnly
+FROM moz_cookies
+ORDER BY lastAccessed DESC;
+SQL
+
+# Note: Chrome Login Data is encrypted with DPAPI (Windows) or keychain (Mac)
+# Extract stored login URLs (passwords are encrypted)
+sqlite3 /cases/case-2024-001/browser/chrome/&quot;Login Data&quot; &lt;&lt; 'SQL'
+.headers on
+.mode csv
+.output /cases/case-2024-001/analysis/chrome_logins.csv
+
+SELECT
+    origin_url,
+    action_url,
+    username_value,
+    datetime(date_created/1000000-11644473600, 'unixepoch') AS date_created,
+    datetime(date_last_used/1000000-11644473600, 'unixepoch') AS date_last_used,
+    times_used
+FROM logins
+ORDER BY date_last_used DESC;
+SQL</code></pre>
+<h3 id="s-step-5-use-hindsight-for-comprehensive-chrome-analysis">Step 5: Use Hindsight for Comprehensive Chrome Analysis</h3>
+<pre tabindex="0"><code># Install Hindsight
+pip install pyhindsight
+
+# Run Hindsight against Chrome profile
+hindsight -i &quot;/cases/case-2024-001/browser/chrome/&quot; \
+   -o /cases/case-2024-001/analysis/hindsight_report \
+   -f xlsx
+
+# Hindsight automatically extracts:
+# - Browsing history with timestamps
+# - Downloads with source URLs
+# - Cookies with decryption (where possible)
+# - Cache records
+# - Local Storage entries
+# - Autofill data
+# - Saved passwords (encrypted)
+# - Preferences and extensions
+# - Session/tab recovery data
+
+# For JSONL output (easier to parse)
+hindsight -i &quot;/cases/case-2024-001/browser/chrome/&quot; \
+   -o /cases/case-2024-001/analysis/hindsight_report \
+   -f jsonl</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Concept</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Chrome timestamp</td>
+<td>Microseconds since January 1, 1601 (WebKit/Chrome epoch)</td>
+</tr>
+<tr>
+<td>Firefox timestamp</td>
+<td>Microseconds since January 1, 1970 (Unix epoch in microseconds)</td>
+</tr>
+<tr>
+<td>Transition types</td>
+<td>How a URL was accessed: typed (1), link (0), bookmark (1), redirect (5/6)</td>
+</tr>
+<tr>
+<td>DPAPI encryption</td>
+<td>Windows Data Protection API encrypting stored passwords and cookies</td>
+</tr>
+<tr>
+<td>places.sqlite</td>
+<td>Firefox combined history and bookmark database</td>
+</tr>
+<tr>
+<td>SQLite WAL</td>
+<td>Write-Ahead Log that may contain recently deleted browser records</td>
+</tr>
+<tr>
+<td>Session restore</td>
+<td>Browser data preserving open tabs across restarts</td>
+</tr>
+<tr>
+<td>IndexedDB</td>
+<td>Browser-based database that may contain web application data</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Tool</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Hindsight</td>
+<td>Comprehensive Chrome/Chromium forensic analysis tool</td>
+</tr>
+<tr>
+<td>sqlite3</td>
+<td>Command-line SQLite database query tool</td>
+</tr>
+<tr>
+<td>DB Browser for SQLite</td>
+<td>GUI tool for browsing SQLite databases</td>
+</tr>
+<tr>
+<td>BrowsingHistoryView</td>
+<td>NirSoft tool for viewing browser history across all browsers</td>
+</tr>
+<tr>
+<td>ChromeCacheView</td>
+<td>NirSoft tool for examining Chrome cache contents</td>
+</tr>
+<tr>
+<td>MZCacheView</td>
+<td>NirSoft tool for Firefox cache analysis</td>
+</tr>
+<tr>
+<td>KAPE</td>
+<td>Automated artifact collection including browser data</td>
+</tr>
+<tr>
+<td>Autopsy</td>
+<td>Full forensic platform with browser artifact ingest modules</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<p><strong>Scenario 1: Phishing Investigation</strong>
+Extract browser history around the reported phishing timeframe, identify the phishing URL that was visited, check downloads for malicious attachments, examine cookies for session tokens that may have been stolen, correlate with email header analysis.</p>
+<p><strong>Scenario 2: Data Exfiltration via Cloud Services</strong>
+Search history for cloud storage URLs (Dropbox, Google Drive, OneDrive, Mega), examine downloads and uploads, check form history for file names entered, review cookies for active cloud service sessions during the investigation period.</p>
+<p><strong>Scenario 3: Policy Violation Investigation</strong>
+Extract complete browsing history for the investigation period, categorize sites visited, identify access to prohibited content categories, document timestamps and visit duration, correlate with network proxy logs for verification.</p>
+<p><strong>Scenario 4: Malware Delivery Vector Analysis</strong>
+Trace the chain of redirects leading to a drive-by download, examine the downloads database for the malware payload, check cache for exploit kit landing pages, identify the initial referrer URL that started the infection chain.</p>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>Browser Forensics Summary:
+  User Profile: suspect (Windows 10)
+  Browsers Found: Chrome 120, Firefox 121, Edge 120
+
+  Chrome Analysis:
+    History Entries:    12,456
+    Downloads:          234
+    Saved Passwords:    67 sites (encrypted)
+    Cookies:            3,456
+    Bookmarks:          89
+
+  Firefox Analysis:
+    History Entries:    5,678
+    Form Entries:       234
+    Bookmarks:          45
+    Cookies:            1,234
+
+  Suspicious Findings:
+    - Visited known phishing URL at 2024-01-15 14:32 UTC
+    - Downloaded &quot;invoice_update.exe&quot; from suspicious domain
+    - Cloud storage (mega.nz) accessed 15 times in 2-hour window
+    - Search queries: &quot;how to encrypt files&quot;, &quot;secure file transfer&quot;
+
+  Reports:
+    Chrome History:   /analysis/chrome_history.csv
+    Firefox History:  /analysis/firefox_history.csv
+    Full Report:      /analysis/hindsight_report.xlsx</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/digital-forensics">Digital forensics</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>extracting-browser-history-artifacts</code></li>
+<li>MITRE ATT&amp;CK: T1005, T1074, T1119, T1070, T1059</li>
+<li>NIST CSF: RS.AN-03, DE.AE-02, RS.MA-01</li>
+<li>Tools: <a href="/wiki/security-tools#t-hindsight">Hindsight</a>, <a href="/wiki/security-tools#t-sqlite3">SQLite3</a>, <a href="/wiki/security-tools#t-db-browser-for-sqlite">DB Browser for SQLite</a>, <a href="/wiki/security-tools#t-browsinghistoryview">BrowsingHistoryView</a>, <a href="/wiki/security-tools#t-chromecacheview">ChromeCacheView</a>, <a href="/wiki/security-tools#t-mzcacheview">MZCacheView</a>, <a href="/wiki/security-tools#t-kape">KAPE</a>, <a href="/wiki/security-tools#t-autopsy">Autopsy</a></li>
+<li><a href="/skills/extracting-browser-history-artifacts/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/analyzing-browser-forensics-with-hindsight">Analyzing Browser Forensics with Hindsight</a></li><li><a href="/wiki/guides/acquiring-disk-image-with-dd-and-dcfldd">Acquiring Disk Image with dd and dcfldd</a></li><li><a href="/wiki/guides/analyzing-disk-image-with-autopsy">Analyzing Disk Image with Autopsy</a></li><li><a href="/wiki/guides/analyzing-docker-container-forensics">Analyzing Docker Container Forensics</a></li><li><a href="/wiki/guides/analyzing-email-headers-for-phishing-investigation">Analyzing Email Headers for Phishing Investigation</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

@@ -1,0 +1,385 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Auditing Terraform Infrastructure for Security | risks.dev</title>
+<meta name="description" content="Auditing Terraform infrastructure-as-code for security misconfigurations using Checkov, tfsec, Terrascan, and OPA/Rego policies to detect overly...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/auditing-terraform-infrastructure-for-security">
+<meta property="og:title" content="Auditing Terraform Infrastructure for Security | risks.dev">
+<meta property="og:description" content="Auditing Terraform infrastructure-as-code for security misconfigurations using Checkov, tfsec, Terrascan, and OPA/Rego policies to detect overly...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/auditing-terraform-infrastructure-for-security">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/cloud-security">Cloud security</a></nav>
+<h1>Auditing Terraform Infrastructure for Security</h1>
+<p class="lead">Auditing Terraform infrastructure-as-code for security misconfigurations using Checkov, tfsec, Terrascan, and OPA/Rego policies to detect overly permissive IAM policies, public resource exposure, missing encryption, and insecure defaults before cloud deployment.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 20, 2026: corrected tool options that don&#39;t exist in current versions; rewrote policy checks that never matched a Terraform plan, so they always passed.</p>
+</blockquote>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When integrating security scanning into CI/CD pipelines for Terraform deployments</li>
+<li>When reviewing Terraform plans and modules for security best practices before applying</li>
+<li>When building policy-as-code guardrails for cloud infrastructure provisioning</li>
+<li>When auditing existing Terraform state files to identify deployed misconfigurations</li>
+<li>When enforcing organizational security standards across multiple Terraform projects</li>
+</ul>
+<p><strong>Do not use</strong> for runtime security monitoring (use CSPM tools), for application security testing (use SAST/DAST tools), or for cloud configuration drift detection (use AWS Config or Azure Policy after deployment).</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Checkov installed (<code>pip install checkov</code>)</li>
+<li>tfsec installed (<code>brew install tfsec</code> or binary from GitHub)</li>
+<li>Terrascan installed (<code>brew install terrascan</code>)</li>
+<li>Terraform v1.0+ for plan generation</li>
+<li>OPA (Open Policy Agent) for custom policy enforcement</li>
+<li>Git repository with Terraform code to audit</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-scan-terraform-code-with-checkov">Step 1: Scan Terraform Code with Checkov</h3>
+<p>Run Checkov for comprehensive IaC security scanning with built-in and custom policies.</p>
+<pre tabindex="0"><code># Scan a Terraform directory
+checkov -d ./terraform/ --framework terraform
+
+# Scan with specific check categories
+checkov -d ./terraform/ --check CKV_AWS_18,CKV_AWS_19,CKV_AWS_20,CKV_AWS_21
+
+# Scan and output results in JSON
+checkov -d ./terraform/ --output json &gt; checkov-results.json
+
+# Scan a Terraform plan file for more accurate analysis
+terraform init &amp;&amp; terraform plan -out=tfplan
+terraform show -json tfplan &gt; tfplan.json
+checkov -f tfplan.json --framework terraform_plan
+
+# Skip specific checks with justification
+checkov -d ./terraform/ --skip-check CKV_AWS_145 \
+  --bc-api-key $BRIDGECREW_API_KEY
+
+# Scan Terraform modules
+checkov -d ./modules/ --framework terraform --compact
+
+# List all available checks
+checkov --list --framework terraform | grep CKV_AWS</code></pre>
+<h3 id="s-step-2-scan-with-tfsec-for-terraform-specific-issues">Step 2: Scan with tfsec for Terraform-Specific Issues</h3>
+<p>Use tfsec for Terraform-native security analysis with detailed remediation guidance.</p>
+<pre tabindex="0"><code># Scan a Terraform directory
+tfsec ./terraform/
+
+# Scan with minimum severity threshold
+tfsec ./terraform/ --minimum-severity HIGH
+
+# Output in JSON for CI/CD processing
+tfsec ./terraform/ --format json &gt; tfsec-results.json
+
+# Scan with custom checks
+tfsec ./terraform/ --custom-check-dir ./custom-checks/
+
+# Exclude specific rules
+tfsec ./terraform/ --exclude-downloaded-modules \
+  --exclude aws-s3-enable-bucket-logging
+
+# Scan and fail on specific severity
+tfsec ./terraform/ --minimum-severity CRITICAL --soft-fail
+
+# Generate SARIF output for GitHub Security tab
+tfsec ./terraform/ --format sarif &gt; tfsec.sarif</code></pre>
+<h3 id="s-step-3-run-terrascan-for-multi-framework-compliance">Step 3: Run Terrascan for Multi-Framework Compliance</h3>
+<p>Execute Terrascan for compliance checking against CIS, NIST, and SOC 2 frameworks.</p>
+<pre tabindex="0"><code># Scan Terraform against CIS AWS benchmark
+terrascan scan -t aws -i terraform -d ./terraform/ \
+  --policy-type aws --verbose
+
+# Scan against specific compliance frameworks
+terrascan scan -t aws -i terraform -d ./terraform/ \
+  --policy-type aws \
+  --categories &quot;Compliance Validation&quot;
+
+# Output in JSON
+terrascan scan -t aws -i terraform -d ./terraform/ \
+  --output json &gt; terrascan-results.json
+
+# Scan a Terraform plan
+terrascan scan -t aws -i terraform \
+  --iac-file tfplan.json \
+  --iac-type tfplan
+
+# Download the policies, then list the AWS ones
+terrascan init
+ls ~/.terrascan/pkg/policies/opa/rego/aws</code></pre>
+<h3 id="s-step-4-create-custom-opa-policies-for-organization-standards">Step 4: Create Custom OPA Policies for Organization Standards</h3>
+<p>Write Rego policies for organization-specific security requirements.</p>
+<pre tabindex="0"><code># policy/aws_s3_encryption.rego
+package terraform.aws.s3
+
+import rego.v1
+
+# Counts planned resources, because encryption is set in a separate resource
+planned(kind) := count([r | some r in input.resource_changes; r.type == kind; r.change.actions != [&quot;delete&quot;]])
+
+deny contains msg if {
+    buckets := planned(&quot;aws_s3_bucket&quot;)
+    encrypted := planned(&quot;aws_s3_bucket_server_side_encryption_configuration&quot;)
+    encrypted &lt; buckets
+    msg := sprintf(&quot;%d S3 buckets planned, but only %d have encryption settings&quot;, [buckets, encrypted])
+}
+
+# policy/aws_iam_no_wildcards.rego
+package terraform.aws.iam
+
+import rego.v1
+
+# Actions, resources and statements can each be one item or a list
+as_list(x) := x if is_array(x)
+
+as_list(x) := [x] if not is_array(x)
+
+allowed contains [resource.address, statement] if {
+    some resource in input.resource_changes
+    resource.type == &quot;aws_iam_policy&quot;
+    some statement in as_list(json.unmarshal(resource.change.after.policy).Statement)
+    statement.Effect == &quot;Allow&quot;
+}
+
+deny contains msg if {
+    some [name, statement] in allowed
+    &quot;*&quot; in as_list(statement.Action)
+    msg := sprintf(&quot;IAM policy '%s' must not use wildcard (*) actions&quot;, [name])
+}
+
+deny contains msg if {
+    some [name, statement] in allowed
+    &quot;*&quot; in as_list(statement.Resource)
+    some action in as_list(statement.Action)
+    contains(action, &quot;*&quot;)
+    msg := sprintf(&quot;IAM policy '%s' has overly permissive actions on wildcard resources&quot;, [name])
+}
+
+# policy/aws_no_public_ingress.rego
+package terraform.aws.security_group
+
+import rego.v1
+
+deny contains msg if {
+    some resource in input.resource_changes
+    resource.type == &quot;aws_security_group_rule&quot;
+    rule := resource.change.after
+    rule.type == &quot;ingress&quot;
+    &quot;0.0.0.0/0&quot; in rule.cidr_blocks
+    rule.from_port &lt;= 22
+    rule.to_port &gt;= 22
+    msg := sprintf(&quot;Security group rule '%s' allows SSH from 0.0.0.0/0&quot;, [resource.address])
+}</code></pre>
+<pre tabindex="0"><code># Evaluate Terraform plan against OPA policies
+terraform show -json tfplan | opa eval \
+  --data ./policy/ \
+  --input /dev/stdin \
+  &quot;data.terraform.aws&quot; \
+  --format pretty
+
+# Run Conftest for easier OPA policy testing (without --all-namespaces it skips these policies and passes)
+terraform show -json tfplan &gt; tfplan.json
+conftest test tfplan.json --policy ./policy/ --all-namespaces --output json</code></pre>
+<h3 id="s-step-5-integrate-security-scanning-into-ci-cd-pipeline">Step 5: Integrate Security Scanning into CI/CD Pipeline</h3>
+<p>Add IaC security scanning as a mandatory CI/CD gate.</p>
+<pre tabindex="0"><code># GitHub Actions: Terraform security pipeline
+name: Terraform Security Scan
+on:
+  pull_request:
+    paths: ['terraform/**']
+
+jobs:
+  security-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+
+      - name: Terraform Init &amp; Plan
+        run: |
+          cd terraform/
+          terraform init
+          terraform plan -out=tfplan
+          terraform show -json tfplan &gt; tfplan.json
+
+      - name: Checkov Scan
+        uses: bridgecrewio/checkov-action@master
+        with:
+          directory: terraform/
+          framework: terraform
+          output_format: sarif
+          output_file_path: checkov.sarif
+          soft_fail: false
+
+      - name: tfsec Scan
+        uses: aquasecurity/tfsec-action@v1.0.0
+        with:
+          working_directory: terraform/
+          soft_fail: false
+
+      - name: Upload SARIF
+        uses: github/codeql-action/upload-sarif@v2
+        with:
+          sarif_file: checkov.sarif
+
+      - name: OPA Policy Check
+        run: |
+          conftest test terraform/tfplan.json --all-namespaces \
+            --policy ./policy/ \
+            --output json</code></pre>
+<h3 id="s-step-6-scan-terraform-state-for-deployed-misconfigurations">Step 6: Scan Terraform State for Deployed Misconfigurations</h3>
+<p>Audit the current Terraform state to identify already-deployed security issues.</p>
+<pre tabindex="0"><code># Export current state as JSON
+terraform show -json &gt; terraform-state.json
+
+# Scan the state with Checkov
+checkov -f terraform-state.json --framework terraform_plan
+
+# Query state for specific security issues
+terraform state list | while read resource; do
+  terraform state show &quot;$resource&quot; 2&gt;/dev/null | grep -i &quot;public\|0.0.0.0\|encrypt.*false\|password&quot;
+done
+
+# Find resources without required tags
+terraform state list | grep aws_instance | while read resource; do
+  tags=$(terraform state show &quot;$resource&quot; | grep -A20 &quot;tags&quot;)
+  if ! echo &quot;$tags&quot; | grep -q &quot;Environment&quot;; then
+    echo &quot;MISSING TAG: $resource lacks 'Environment' tag&quot;
+  fi
+done</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Infrastructure as Code</td>
+<td>Practice of managing cloud infrastructure through declarative configuration files (Terraform, CloudFormation) rather than manual console operations</td>
+</tr>
+<tr>
+<td>Policy as Code</td>
+<td>Expressing security and compliance policies as executable code (Rego, Python) that can be automatically evaluated against infrastructure definitions</td>
+</tr>
+<tr>
+<td>Shift Left Security</td>
+<td>Moving security checks earlier in the development lifecycle by scanning IaC before deployment rather than auditing after provisioning</td>
+</tr>
+<tr>
+<td>Terraform Plan</td>
+<td>Preview of changes Terraform will make, which can be exported as JSON for security scanning before applying changes</td>
+</tr>
+<tr>
+<td>Checkov</td>
+<td>Open-source static analysis tool for IaC supporting Terraform, CloudFormation, Kubernetes, and Docker with 1000+ built-in policies</td>
+</tr>
+<tr>
+<td>OPA/Rego</td>
+<td>Open Policy Agent and its policy language Rego for defining custom security rules that evaluate against structured data inputs</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>Checkov</strong>: Comprehensive IaC scanner with 1000+ policies for Terraform, CloudFormation, Kubernetes, ARM, and Dockerfile</li>
+<li><strong>tfsec</strong>: Terraform-specific static analysis tool with detailed remediation guidance and SARIF output</li>
+<li><strong>Terrascan</strong>: Multi-IaC scanner supporting compliance frameworks (CIS, NIST, SOC 2) with policy-as-code</li>
+<li><strong>OPA/Conftest</strong>: Custom policy engine for defining organization-specific security rules using Rego language</li>
+<li><strong>Bridgecrew</strong>: Commercial platform built on Checkov providing drift detection and supply chain security</li>
+</ul>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<h3 id="s-scenario-adding-security-gates-to-an-existing-terraform-ci-cd-pipeline">Scenario: Adding Security Gates to an Existing Terraform CI/CD Pipeline</h3>
+<p><strong>Context</strong>: A DevOps team deploys infrastructure via Terraform in GitHub Actions but has no security scanning. Recent audit findings show multiple S3 buckets without encryption and security groups allowing SSH from the internet.</p>
+<p><strong>Approach</strong>:</p>
+<ol>
+<li>Add Checkov as the first security gate in the GitHub Actions workflow</li>
+<li>Run <code>checkov -d ./terraform/</code> to establish the current baseline of findings</li>
+<li>Triage existing findings: fix CRITICAL issues, create tickets for HIGH, suppress accepted risks</li>
+<li>Add tfsec as a secondary scanner for Terraform-specific checks</li>
+<li>Write custom OPA policies for organization standards (required tags, naming conventions)</li>
+<li>Configure the pipeline to block PRs with CRITICAL or HIGH findings</li>
+<li>Generate SARIF reports for GitHub Security tab integration</li>
+</ol>
+<p><strong>Pitfalls</strong>: Adding security scanning to an existing project will initially produce hundreds of findings. Implement gradually by starting with CRITICAL-only blocking, then expanding to HIGH. Use inline suppression comments (<code>#checkov:skip=CKV_AWS_18:Public bucket for static website</code>) for intentional exceptions with documented justification.</p>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>Terraform Security Audit Report
+==================================
+Repository: acme-corp/infrastructure
+Branch: main
+Scan Date: 2026-02-23
+Tools: Checkov 3.x, tfsec 1.x, OPA custom policies
+
+SCAN RESULTS:
+  Checkov checks passed:    187
+  Checkov checks failed:     34
+  tfsec checks passed:      156
+  tfsec checks failed:       28
+  OPA custom policies:       12 passed, 3 failed
+
+CRITICAL FINDINGS:
+[TF-001] S3 Bucket Without Encryption
+  File: modules/storage/main.tf:24
+  Resource: aws_s3_bucket.data_lake
+  Check: CKV_AWS_19
+  Fix: Add server_side_encryption_configuration block
+
+[TF-002] Security Group Allows SSH from 0.0.0.0/0
+  File: modules/network/security.tf:45
+  Resource: aws_security_group_rule.ssh_access
+  Check: CKV_AWS_24
+  Fix: Restrict cidr_blocks to bastion subnet
+
+[TF-003] IAM Policy with Wildcard Actions
+  File: modules/iam/policies.tf:12
+  Resource: aws_iam_policy.developer_policy
+  Check: CKV_AWS_1
+  Fix: Scope actions to specific services required
+
+SUMMARY BY SEVERITY:
+  Critical:  6 findings
+  High:     14 findings
+  Medium:   28 findings
+  Low:      18 findings
+  Info:     12 findings</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/cloud-security">Cloud security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>auditing-terraform-infrastructure-for-security</code></li>
+<li>MITRE ATT&amp;CK: T1078.004, T1530, T1190, T1552.001, T1580</li>
+<li>NIST CSF: PR.IR-01, ID.AM-08, GV.SC-06, DE.CM-01</li>
+<li>Tools: <a href="/wiki/security-tools#t-checkov">Checkov</a>, <a href="/wiki/security-tools#t-tfsec">tfsec</a>, <a href="/wiki/security-tools#t-terrascan">Terrascan</a>, <a href="/wiki/security-tools#t-opa-conftest">OPA/Conftest</a>, <a href="/wiki/security-tools#t-bridgecrew">Bridgecrew</a></li>
+<li><a href="/skills/auditing-terraform-infrastructure-for-security/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/implementing-infrastructure-as-code-security-scanning">Implementing Infrastructure as Code Security Scanning</a></li><li><a href="/wiki/guides/implementing-opa-gatekeeper-for-policy-enforcement">Implementing OPA Gatekeeper for Policy Enforcement</a></li><li><a href="/wiki/guides/implementing-policy-as-code-with-open-policy-agent">Implementing Policy as Code with Open Policy Agent</a></li><li><a href="/wiki/guides/analyzing-cloud-storage-access-patterns">Analyzing Cloud Storage Access Patterns</a></li><li><a href="/wiki/guides/auditing-aws-s3-bucket-permissions">Auditing AWS S3 Bucket Permissions</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

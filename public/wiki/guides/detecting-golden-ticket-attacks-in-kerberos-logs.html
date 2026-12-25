@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Detecting Golden Ticket Attacks in Kerberos Logs | risks.dev</title>
+<meta name="description" content="Detect Golden Ticket attacks in Active Directory using Splunk and KQL queries against domain controller event logs, looking for Kerberos TGT anomalies...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/detecting-golden-ticket-attacks-in-kerberos-logs">
+<meta property="og:title" content="Detecting Golden Ticket Attacks in Kerberos Logs | risks.dev">
+<meta property="og:description" content="Detect Golden Ticket attacks in Active Directory using Splunk and KQL queries against domain controller event logs, looking for Kerberos TGT anomalies...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/detecting-golden-ticket-attacks-in-kerberos-logs">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/threat-hunting">Threat hunting</a></nav>
+<h1>Detecting Golden Ticket Attacks in Kerberos Logs</h1>
+<p class="lead">Detect Golden Ticket attacks in Active Directory using Splunk and KQL queries against domain controller event logs, looking for Kerberos TGT anomalies such as mismatched encryption types, impossible ticket lifetimes, non-existent accounts, and forged PAC signatures. Use when hunting for Kerberos ticket forgery or krbtgt-based persistence (MITRE T1558.001) in AD environments.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-detection-queries">Detection Queries</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 20, 2026: corrected Sentinel column names.</p>
+</blockquote>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When KRBTGT account hash may have been compromised via DCSync or NTDS.dit extraction</li>
+<li>When hunting for forged Kerberos tickets used for persistent domain access</li>
+<li>After incident response reveals credential theft at the domain level</li>
+<li>When investigating impossible logon patterns (users logging in from multiple locations simultaneously)</li>
+<li>During post-breach assessment to determine if Golden Tickets are in use</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Windows Security Event IDs 4768, 4769, 4771 on domain controllers</li>
+<li>Kerberos policy configuration knowledge (max ticket lifetime, encryption types)</li>
+<li>Domain controller audit policy enabling Kerberos Service Ticket Operations</li>
+<li>SIEM with ability to correlate Kerberos events across multiple DCs</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<ol>
+<li><strong>Monitor TGT Requests (Event 4768)</strong>: Track Kerberos authentication service requests. Golden Tickets bypass the AS-REQ/AS-REP exchange entirely, so the absence of 4768 before 4769 is suspicious.</li>
+<li><strong>Detect Encryption Type Anomalies</strong>: Golden Tickets often use RC4 (0x17) encryption. If your domain enforces AES (0x12), any RC4 TGT is a red flag. Monitor TicketEncryptionType in Event 4769.</li>
+<li><strong>Check Ticket Lifetime Anomalies</strong>: Default Kerberos TGT lifetime is 10 hours with 7-day renewal. Golden Tickets can be forged with 10-year lifetimes. Detect tickets with durations exceeding policy.</li>
+<li><strong>Hunt for Non-Existent SIDs</strong>: Golden Tickets can include arbitrary SIDs (including non-existent accounts or groups). Correlate TGS requests against known AD SID inventory.</li>
+<li><strong>Detect TGS Without Prior TGT</strong>: When a service ticket (4769) appears without a preceding TGT request (4768) from the same IP/account, this may indicate a pre-existing Golden Ticket.</li>
+<li><strong>Monitor KRBTGT Password Age</strong>: Track when KRBTGT was last reset. If KRBTGT hash hasn&#39;t changed since a known compromise, Golden Tickets from that period remain valid.</li>
+<li><strong>Validate PAC Signatures</strong>: With KB5008380+ and PAC validation enforcement, domain controllers reject forged PACs. Monitor for Kerberos failures indicating PAC validation errors.</li>
+</ol>
+<h2 id="s-detection-queries">Detection Queries</h2>
+<h3 id="s-splunk-rc4-encryption-in-kerberos-tgs">Splunk -- RC4 Encryption in Kerberos TGS</h3>
+<pre tabindex="0"><code>index=wineventlog EventCode=4769
+| where TicketEncryptionType=&quot;0x17&quot;
+| where ServiceName!=&quot;krbtgt&quot;
+| stats count by TargetUserName ServiceName IpAddress TicketEncryptionType Computer
+| where count &gt; 5
+| sort -count</code></pre>
+<h3 id="s-splunk-tgs-without-prior-tgt">Splunk -- TGS Without Prior TGT</h3>
+<pre tabindex="0"><code>index=wineventlog (EventCode=4768 OR EventCode=4769)
+| stats earliest(_time) as first_tgt by TargetUserName IpAddress EventCode
+| eventstats earliest(eval(if(EventCode=4768, first_tgt, null()))) as tgt_time by TargetUserName IpAddress
+| where EventCode=4769 AND (isnull(tgt_time) OR first_tgt &lt; tgt_time)
+| table TargetUserName IpAddress first_tgt tgt_time</code></pre>
+<h3 id="s-kql-golden-ticket-indicators">KQL -- Golden Ticket Indicators</h3>
+<pre tabindex="0"><code>SecurityEvent
+| where EventID == 4769
+| parse EventData with * 'TargetUserName&quot;&gt;' TargetUserName &quot;&lt;&quot; *
+| parse EventData with * 'ServiceName&quot;&gt;' ServiceName &quot;&lt;&quot; *
+| parse EventData with * 'TicketEncryptionType&quot;&gt;' TicketEncryptionType &quot;&lt;&quot; *
+| parse EventData with * 'IpAddress&quot;&gt;' IpAddress &quot;&lt;&quot; *
+| where TicketEncryptionType == &quot;0x17&quot;
+| where ServiceName != &quot;krbtgt&quot;
+| summarize Count=count() by TargetUserName, IpAddress, ServiceName
+| where Count &gt; 5</code></pre>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<ol>
+<li><strong>Post-DCSync Golden Ticket</strong>: After extracting KRBTGT hash, attacker forges TGT with Domain Admin SID, valid for months until KRBTGT is rotated twice.</li>
+<li><strong>RC4 Downgrade</strong>: Golden Ticket forged with RC4 encryption in an AES-only environment, detectable by encryption type mismatch.</li>
+<li><strong>Cross-Domain Golden Ticket</strong>: Forged inter-realm TGT used to pivot between AD domains/forests.</li>
+<li><strong>Persistence After Remediation</strong>: Golden Tickets surviving password resets because KRBTGT was only rotated once (both current and previous hashes are valid).</li>
+</ol>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>Hunt ID: TH-GOLDEN-[DATE]-[SEQ]
+Suspected Account: [Account using forged ticket]
+Source IP: [Client IP]
+Target Service: [SPN accessed]
+Encryption Type: [RC4/AES128/AES256]
+Anomaly: [No prior TGT/RC4 in AES environment/Extended lifetime]
+KRBTGT Last Reset: [Date]
+Risk Level: [Critical]</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/threat-hunting">Threat hunting</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>detecting-golden-ticket-attacks-in-kerberos-logs</code></li>
+<li>MITRE ATT&amp;CK: T1046, T1057, T1082, T1083, T1003</li>
+<li>NIST CSF: DE.CM-01, DE.AE-02, DE.AE-07, ID.RA-05</li>
+<li><a href="/skills/detecting-golden-ticket-attacks-in-kerberos-logs/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/detecting-azure-service-principal-abuse">Detecting Azure Service Principal Abuse</a></li><li><a href="/wiki/guides/detecting-golden-ticket-forgery">Detecting Golden Ticket Forgery</a></li><li><a href="/wiki/guides/performing-active-directory-compromise-investigation">Performing Active Directory Compromise Investigation</a></li><li><a href="/wiki/guides/conducting-domain-persistence-with-dcsync">Conducting Domain Persistence with DCSync</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/detecting-dcsync-attack-in-active-directory">Detecting DCSync Attack in Active Directory</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

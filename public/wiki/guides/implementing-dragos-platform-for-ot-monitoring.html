@@ -1,0 +1,390 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Implementing Dragos Platform for OT Monitoring | risks.dev</title>
+<meta name="description" content="Deploys and configures Dragos Platform sensors and detection analytics for OT/ICS network monitoring, using industrial protocol parsers and...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/implementing-dragos-platform-for-ot-monitoring">
+<meta property="og:title" content="Implementing Dragos Platform for OT Monitoring | risks.dev">
+<meta property="og:description" content="Deploys and configures Dragos Platform sensors and detection analytics for OT/ICS network monitoring, using industrial protocol parsers and...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/implementing-dragos-platform-for-ot-monitoring">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/ot-ics-security">OT and ICS security</a></nav>
+<h1>Implementing Dragos Platform for OT Monitoring</h1>
+<p class="lead">Deploys and configures Dragos Platform sensors and detection analytics for OT/ICS network monitoring, using industrial protocol parsers and threat-intel packs to detect groups like VOLTZITE, CHERNOVITE, and KAMACITE. Use when standing up OT-specific network detection and response or an OT SOC, or integrating OT monitoring into an enterprise SIEM; not for IT-only or Claroty/Nozomi environments.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When deploying an OT-specific network detection and response (NDR) solution for industrial environments</li>
+<li>When needing threat intelligence-driven detection against known ICS threat groups (VOLTZITE, CHERNOVITE, KAMACITE)</li>
+<li>When building an OT SOC capability with purpose-built industrial security tooling</li>
+<li>When requiring asset discovery and vulnerability management alongside threat detection in a single platform</li>
+<li>When integrating OT security monitoring with an enterprise SIEM (Splunk, Sentinel, QRadar)</li>
+</ul>
+<p><strong>Do not use</strong> for IT-only network monitoring without ICS components, for endpoint detection and response (EDR) on OT workstations, or for environments standardized on Claroty or Nozomi (see respective skills).</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Dragos Platform license and deployment package</li>
+<li>Network TAP or SPAN port at OT network boundaries (one sensor per monitored segment)</li>
+<li>Dragos sensor hardware (physical appliance) or virtual appliance meeting minimum specifications</li>
+<li>Firewall rules allowing sensor-to-Dragos-SiteStore communication (encrypted, outbound only from OT)</li>
+<li>Dragos Knowledge Pack subscription for threat intelligence updates</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-deploy-dragos-sensors-and-configure-monitoring">Step 1: Deploy Dragos Sensors and Configure Monitoring</h3>
+<pre tabindex="0"><code>#!/usr/bin/env python3
+&quot;&quot;&quot;Dragos Platform Deployment Validator and Integration Tool.
+
+Validates Dragos sensor deployment, checks connectivity, and
+configures integration with enterprise SIEM for OT alert forwarding.
+&quot;&quot;&quot;
+
+import json
+import sys
+import csv
+from datetime import datetime
+from typing import Optional, List, Dict
+
+try:
+    import requests
+except ImportError:
+    print(&quot;Install requests: pip install requests&quot;)
+    sys.exit(1)
+
+
+class DragosPlatformManager:
+    &quot;&quot;&quot;Interface with Dragos Platform API for OT monitoring management.&quot;&quot;&quot;
+
+    def __init__(self, base_url: str, api_key: str, api_secret: str, verify_ssl: bool = True):
+        self.base_url = base_url.rstrip(&quot;/&quot;)
+        self.session = requests.Session()
+        self.session.headers.update({
+            &quot;API-Key&quot;: api_key,
+            &quot;API-Secret&quot;: api_secret,
+            &quot;Content-Type&quot;: &quot;application/json&quot;,
+        })
+        self.session.verify = verify_ssl
+
+    def get_sensors(self) -&gt; List[Dict]:
+        &quot;&quot;&quot;Retrieve all deployed Dragos sensors and their status.&quot;&quot;&quot;
+        resp = self.session.get(f&quot;{self.base_url}/api/v1/sensors&quot;)
+        resp.raise_for_status()
+        return resp.json().get(&quot;sensors&quot;, [])
+
+    def get_assets(self, asset_type: Optional[str] = None) -&gt; List[Dict]:
+        &quot;&quot;&quot;Retrieve OT assets discovered by Dragos.&quot;&quot;&quot;
+        params = {}
+        if asset_type:
+            params[&quot;type&quot;] = asset_type
+        resp = self.session.get(f&quot;{self.base_url}/api/v1/assets&quot;, params=params)
+        resp.raise_for_status()
+        return resp.json().get(&quot;assets&quot;, [])
+
+    def get_notifications(self, severity: str = &quot;high&quot;, limit: int = 50) -&gt; List[Dict]:
+        &quot;&quot;&quot;Retrieve threat detection notifications.&quot;&quot;&quot;
+        params = {&quot;min_severity&quot;: severity, &quot;limit&quot;: limit}
+        resp = self.session.get(f&quot;{self.base_url}/api/v1/notifications&quot;, params=params)
+        resp.raise_for_status()
+        return resp.json().get(&quot;notifications&quot;, [])
+
+    def get_vulnerabilities(self, severity: str = &quot;critical&quot;) -&gt; List[Dict]:
+        &quot;&quot;&quot;Retrieve OT vulnerabilities with Dragos-specific context.&quot;&quot;&quot;
+        params = {&quot;min_severity&quot;: severity}
+        resp = self.session.get(f&quot;{self.base_url}/api/v1/vulnerabilities&quot;, params=params)
+        resp.raise_for_status()
+        return resp.json().get(&quot;vulnerabilities&quot;, [])
+
+    def get_threat_groups(self) -&gt; List[Dict]:
+        &quot;&quot;&quot;Retrieve tracked ICS threat group activity relevant to the environment.&quot;&quot;&quot;
+        resp = self.session.get(f&quot;{self.base_url}/api/v1/threat-groups&quot;)
+        resp.raise_for_status()
+        return resp.json().get(&quot;threat_groups&quot;, [])
+
+    def validate_deployment(self):
+        &quot;&quot;&quot;Validate sensor deployment health and coverage.&quot;&quot;&quot;
+        sensors = self.get_sensors()
+        assets = self.get_assets()
+
+        print(f&quot;\n{'='*65}&quot;)
+        print(&quot;DRAGOS PLATFORM DEPLOYMENT VALIDATION&quot;)
+        print(f&quot;{'='*65}&quot;)
+        print(f&quot;Validation Time: {datetime.now().isoformat()}&quot;)
+
+        print(f&quot;\n--- SENSOR STATUS ---&quot;)
+        healthy_sensors = 0
+        for sensor in sensors:
+            status = sensor.get(&quot;status&quot;, &quot;unknown&quot;)
+            icon = &quot;[OK]&quot; if status == &quot;connected&quot; else &quot;[!!]&quot;
+            print(f&quot;  {icon} {sensor.get('name', 'Unknown')} | Status: {status}&quot;)
+            print(f&quot;      IP: {sensor.get('ip_address')} | Segment: {sensor.get('monitored_segment')}&quot;)
+            print(f&quot;      Last Seen: {sensor.get('last_seen')} | Packets/sec: {sensor.get('pps', 0)}&quot;)
+            print(f&quot;      Knowledge Pack: {sensor.get('knowledge_pack_version', 'N/A')}&quot;)
+            if status == &quot;connected&quot;:
+                healthy_sensors += 1
+
+        print(f&quot;\n  Sensor Health: {healthy_sensors}/{len(sensors)} operational&quot;)
+
+        print(f&quot;\n--- ASSET VISIBILITY ---&quot;)
+        print(f&quot;  Total Assets Discovered: {len(assets)}&quot;)
+        asset_types = {}
+        for asset in assets:
+            atype = asset.get(&quot;type&quot;, &quot;Unknown&quot;)
+            asset_types[atype] = asset_types.get(atype, 0) + 1
+        for atype, count in sorted(asset_types.items(), key=lambda x: -x[1]):
+            print(f&quot;    {atype}: {count}&quot;)
+
+        protocols = set()
+        for asset in assets:
+            protocols.update(asset.get(&quot;protocols&quot;, []))
+        print(f&quot;  Protocols Observed: {', '.join(sorted(protocols))}&quot;)
+
+        print(f&quot;\n--- THREAT INTELLIGENCE ---&quot;)
+        groups = self.get_threat_groups()
+        print(f&quot;  Relevant Threat Groups: {len(groups)}&quot;)
+        for group in groups:
+            print(f&quot;    - {group.get('name')}: {group.get('description', '')[:80]}&quot;)
+            print(f&quot;      Targets: {', '.join(group.get('target_sectors', []))}&quot;)
+            print(f&quot;      Activity Level: {group.get('activity_level', 'Unknown')}&quot;)
+
+    def generate_siem_integration_config(self, siem_type: str = &quot;splunk&quot;):
+        &quot;&quot;&quot;Generate SIEM integration configuration for Dragos alerts.&quot;&quot;&quot;
+        configs = {
+            &quot;splunk&quot;: {
+                &quot;syslog_format&quot;: &quot;CEF&quot;,
+                &quot;syslog_port&quot;: 514,
+                &quot;severity_mapping&quot;: {
+                    &quot;critical&quot;: 10,
+                    &quot;high&quot;: 7,
+                    &quot;medium&quot;: 5,
+                    &quot;low&quot;: 3,
+                    &quot;info&quot;: 1,
+                },
+                &quot;index&quot;: &quot;ot_security&quot;,
+                &quot;sourcetype&quot;: &quot;dragos:notification&quot;,
+                &quot;fields&quot;: [
+                    &quot;notification_id&quot;, &quot;severity&quot;, &quot;category&quot;, &quot;source_ip&quot;,
+                    &quot;destination_ip&quot;, &quot;asset_name&quot;, &quot;protocol&quot;, &quot;description&quot;,
+                    &quot;mitre_ics_technique&quot;, &quot;threat_group&quot;,
+                ],
+            },
+            &quot;sentinel&quot;: {
+                &quot;connector_type&quot;: &quot;Syslog-CEF&quot;,
+                &quot;workspace_id&quot;: &quot;&lt;workspace-id&gt;&quot;,
+                &quot;log_analytics_table&quot;: &quot;DragosOTAlerts_CL&quot;,
+                &quot;severity_mapping&quot;: {
+                    &quot;critical&quot;: &quot;High&quot;,
+                    &quot;high&quot;: &quot;High&quot;,
+                    &quot;medium&quot;: &quot;Medium&quot;,
+                    &quot;low&quot;: &quot;Low&quot;,
+                    &quot;info&quot;: &quot;Informational&quot;,
+                },
+            },
+        }
+
+        config = configs.get(siem_type, configs[&quot;splunk&quot;])
+        print(f&quot;\n--- {siem_type.upper()} INTEGRATION CONFIG ---&quot;)
+        print(json.dumps(config, indent=2))
+        return config
+
+
+if __name__ == &quot;__main__&quot;:
+    manager = DragosPlatformManager(
+        base_url=&quot;https://dragos-sitestore.plant.local&quot;,
+        api_key=&quot;your-api-key&quot;,
+        api_secret=&quot;your-api-secret&quot;,
+        verify_ssl=True,
+    )
+
+    manager.validate_deployment()
+    manager.generate_siem_integration_config(&quot;splunk&quot;)
+
+    print(f&quot;\n--- RECENT HIGH-SEVERITY NOTIFICATIONS ---&quot;)
+    notifications = manager.get_notifications(severity=&quot;high&quot;, limit=10)
+    for n in notifications:
+        print(f&quot;  [{n.get('severity', '').upper()}] {n.get('title', 'No title')}&quot;)
+        print(f&quot;    Category: {n.get('category')} | Time: {n.get('timestamp')}&quot;)
+        print(f&quot;    Assets: {', '.join(n.get('affected_assets', []))}&quot;)
+        print(f&quot;    MITRE ICS: {n.get('mitre_technique', 'N/A')}&quot;)</code></pre>
+<h3 id="s-step-2-configure-detection-analytics-and-knowledge-packs">Step 2: Configure Detection Analytics and Knowledge Packs</h3>
+<pre tabindex="0"><code># Dragos Platform Detection Configuration
+# Tuned for manufacturing/energy environment
+
+detection_configuration:
+  knowledge_pack:
+    auto_update: true
+    update_schedule: &quot;weekly&quot;
+    include_threat_groups:
+      - &quot;VOLTZITE&quot;    # Targets energy sector, exfiltrates OT diagrams
+      - &quot;GRAPHITE&quot;    # New 2025 threat group targeting ICS
+      - &quot;BAUXITE&quot;     # New 2025 threat group targeting ICS
+      - &quot;CHERNOVITE&quot;  # Developed PIPEDREAM/INCONTROLLER framework
+      - &quot;ELECTRUM&quot;    # Linked to Industroyer/CrashOverride
+      - &quot;KAMACITE&quot;    # Targets energy sector initial access
+
+  detection_categories:
+    network_baseline:
+      enabled: true
+      learning_period_days: 30
+      alert_on:
+        - &quot;new_communication_pair&quot;
+        - &quot;new_protocol_detected&quot;
+        - &quot;new_device_on_network&quot;
+        - &quot;protocol_anomaly&quot;
+
+    threat_detection:
+      enabled: true
+      alert_on:
+        - &quot;known_malware_ioc&quot;
+        - &quot;threat_group_ttp&quot;
+        - &quot;lateral_movement&quot;
+        - &quot;command_and_control&quot;
+        - &quot;data_exfiltration&quot;
+
+    vulnerability_correlation:
+      enabled: true
+      alert_on:
+        - &quot;active_exploitation_attempt&quot;
+        - &quot;vulnerability_with_public_exploit&quot;
+
+  protocol_monitoring:
+    modbus:
+      monitor_writes: true
+      baseline_function_codes: true
+      baseline_register_ranges: true
+    dnp3:
+      monitor_control_commands: true
+      detect_firmware_updates: true
+    s7comm:
+      detect_cpu_stop: true
+      detect_program_download: true
+    opc_ua:
+      monitor_method_calls: true
+      detect_browsing: true
+    ethernet_ip:
+      monitor_cip_services: true
+      detect_firmware_flash: true
+
+  alert_routing:
+    critical:
+      notify: [&quot;ot_soc_team&quot;, &quot;plant_manager&quot;]
+      siem_forward: true
+      auto_ticket: true
+    high:
+      notify: [&quot;ot_soc_team&quot;]
+      siem_forward: true
+      auto_ticket: true
+    medium:
+      siem_forward: true
+    low:
+      siem_forward: true</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Dragos Platform</td>
+<td>Purpose-built OT cybersecurity platform with asset visibility, threat detection, and vulnerability management for ICS environments</td>
+</tr>
+<tr>
+<td>Knowledge Pack</td>
+<td>Dragos threat intelligence update containing detection analytics for new threats, malware, and vulnerability exploits specific to ICS</td>
+</tr>
+<tr>
+<td>SiteStore</td>
+<td>Dragos central management server aggregating data from all deployed sensors across a site</td>
+</tr>
+<tr>
+<td>VOLTZITE</td>
+<td>Dragos-tracked threat group targeting energy sector OT environments, exfiltrating GIS data and ICS network diagrams</td>
+</tr>
+<tr>
+<td>PIPEDREAM/INCONTROLLER</td>
+<td>Modular ICS attack framework developed by CHERNOVITE, targeting Schneider/OMRON PLCs and OPC UA servers</td>
+</tr>
+<tr>
+<td>Neighborhood Keeper</td>
+<td>Dragos community defense program sharing anonymized threat data across participating OT environments</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<h3 id="s-scenario-detecting-voltzite-reconnaissance-in-energy-utility">Scenario: Detecting VOLTZITE Reconnaissance in Energy Utility</h3>
+<p><strong>Context</strong>: A Dragos sensor deployed at an electric utility detects unusual OPC UA browsing activity and exfiltration of device configuration data from an engineering workstation.</p>
+<p><strong>Approach</strong>:</p>
+<ol>
+<li>Review the Dragos notification for MITRE ATT&amp;CK ICS technique mapping</li>
+<li>Identify the source host performing OPC UA browsing (check if it is an authorized engineering workstation)</li>
+<li>Check Dragos threat intelligence correlation for VOLTZITE TTPs</li>
+<li>Examine the scope of data accessed (GIS data, network diagrams, ICS configuration files)</li>
+<li>Isolate the compromised workstation from the OT network</li>
+<li>Check for lateral movement indicators to other OT systems</li>
+<li>Engage Dragos Professional Services if threat group attribution is confirmed</li>
+<li>Report to CISA as a critical infrastructure cyber incident</li>
+</ol>
+<p><strong>Pitfalls</strong>: Do not ignore OPC UA browsing alerts as false positives -- VOLTZITE specifically uses this technique for pre-positioning. Ensure Dragos Knowledge Packs are current to detect the latest VOLTZITE indicators. Do not reimage the compromised workstation before collecting forensic evidence.</p>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>DRAGOS OT MONITORING DEPLOYMENT REPORT
+==========================================
+Site: [Site Name]
+Date: YYYY-MM-DD
+
+SENSOR DEPLOYMENT:
+  Total Sensors: [count]
+  Operational: [count]
+  Coverage: [percentage of OT segments monitored]
+
+ASSET VISIBILITY:
+  Total OT Assets: [count]
+  PLCs: [count] | HMIs: [count] | Network Devices: [count]
+  Protocols: [list]
+
+THREAT DETECTION:
+  Active Threat Groups Relevant: [count]
+  Detection Analytics Loaded: [count]
+  Alerts (Last 30 Days): [count by severity]
+
+SIEM INTEGRATION:
+  Status: [Connected/Disconnected]
+  Events Forwarded (Last 24h): [count]</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/ot-ics-security">OT and ICS security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>implementing-dragos-platform-for-ot-monitoring</code></li>
+<li>MITRE ATT&amp;CK: T1078, T1190, T1059, T0816, T0836</li>
+<li>NIST CSF: PR.IR-01, DE.CM-01, ID.AM-05, GV.OC-02</li>
+<li><a href="/skills/implementing-dragos-platform-for-ot-monitoring/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/implementing-ot-network-traffic-analysis-with-nozomi">Implementing OT Network Traffic Analysis with Nozomi</a></li><li><a href="/wiki/guides/monitoring-scada-modbus-traffic-anomalies">Monitoring SCADA Modbus Traffic Anomalies</a></li><li><a href="/wiki/guides/detecting-attacks-on-scada-systems">Detecting Attacks on SCADA Systems</a></li><li><a href="/wiki/guides/detecting-modbus-command-injection-attacks">Detecting Modbus Command Injection Attacks</a></li><li><a href="/wiki/guides/detecting-anomalies-in-industrial-control-systems">Detecting Anomalies in Industrial Control Systems</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

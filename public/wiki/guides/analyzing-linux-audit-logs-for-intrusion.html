@@ -1,0 +1,278 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Analyzing Linux Audit Logs for Intrusion | risks.dev</title>
+<meta name="description" content="Uses the Linux Audit framework (auditd) with ausearch and aureport utilities to detect intrusion attempts, unauthorized access, privilege escalation,...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/analyzing-linux-audit-logs-for-intrusion">
+<meta property="og:title" content="Analyzing Linux Audit Logs for Intrusion | risks.dev">
+<meta property="og:description" content="Uses the Linux Audit framework (auditd) with ausearch and aureport utilities to detect intrusion attempts, unauthorized access, privilege escalation,...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/analyzing-linux-audit-logs-for-intrusion">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/incident-response">Incident response</a></nav>
+<h1>Analyzing Linux Audit Logs for Intrusion</h1>
+<p class="lead">Uses the Linux Audit framework (auditd) with ausearch and aureport utilities to detect intrusion attempts, unauthorized access, privilege escalation, and suspicious system activity. Covers audit rule configuration, log querying, timeline reconstruction, and integration with SIEM platforms. Activates for requests involving auditd analysis, Linux audit log investigation, ausearch queries, aureport summaries, or host-based intrusion detection on Linux.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-verification">Verification</a></li></ul></details>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>Investigating suspected unauthorized access or privilege escalation on Linux hosts</li>
+<li>Hunting for evidence of exploitation, backdoor installation, or persistence mechanisms</li>
+<li>Auditing compliance with security baselines (CIS, STIG, PCI-DSS) that require system call monitoring</li>
+<li>Reconstructing a timeline of attacker actions during incident response</li>
+<li>Detecting file tampering on critical system files such as <code>/etc/passwd</code>, <code>/etc/shadow</code>, or SSH keys</li>
+</ul>
+<p><strong>Do not use</strong> for network-level intrusion detection; use Suricata or Zeek for network traffic analysis. Auditd operates at the kernel level on individual hosts.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Linux system with <code>auditd</code> package installed and the audit daemon running (<code>systemctl status auditd</code>)</li>
+<li>Root or sudo access to configure audit rules and query logs</li>
+<li>Audit rules deployed via <code>/etc/audit/rules.d/*.rules</code> or loaded with <code>auditctl</code></li>
+<li>Recommended: Neo23x0/auditd ruleset from GitHub for comprehensive baseline coverage</li>
+<li>Familiarity with Linux syscalls (<code>execve</code>, <code>open</code>, <code>connect</code>, <code>ptrace</code>, etc.)</li>
+<li>Log storage with sufficient retention (default location: <code>/var/log/audit/audit.log</code>)</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-verify-audit-daemon-status-and-configuration">Step 1: Verify Audit Daemon Status and Configuration</h3>
+<p>Confirm the audit system is running and check the current rule set:</p>
+<pre tabindex="0"><code># Check auditd service status
+systemctl status auditd
+
+# Show current audit rules loaded in the kernel
+auditctl -l
+
+# Show audit daemon configuration
+cat /etc/audit/auditd.conf | grep -E &quot;log_file|max_log_file|num_logs|space_left_action&quot;
+
+# Check if the audit backlog is being exceeded (dropped events)
+auditctl -s</code></pre>
+<p>If the backlog limit is being reached, increase it:</p>
+<pre tabindex="0"><code>auditctl -b 8192</code></pre>
+<h3 id="s-step-2-deploy-intrusion-focused-audit-rules">Step 2: Deploy Intrusion-Focused Audit Rules</h3>
+<p>Add rules that target common intrusion indicators. Place these in <code>/etc/audit/rules.d/intrusion.rules</code>:</p>
+<pre tabindex="0"><code># Monitor credential files for unauthorized reads or modifications
+-w /etc/passwd -p wa -k credential_access
+-w /etc/shadow -p rwa -k credential_access
+-w /etc/gshadow -p rwa -k credential_access
+-w /etc/sudoers -p wa -k privilege_escalation
+-w /etc/sudoers.d/ -p wa -k privilege_escalation
+
+# Monitor SSH configuration and authorized keys
+-w /etc/ssh/sshd_config -p wa -k sshd_config_change
+-w /root/.ssh/authorized_keys -p wa -k ssh_key_tampering
+
+# Monitor user and group management commands
+-w /usr/sbin/useradd -p x -k user_management
+-w /usr/sbin/usermod -p x -k user_management
+-w /usr/sbin/groupadd -p x -k user_management
+
+# Detect process injection via ptrace
+-a always,exit -F arch=b64 -S ptrace -F a0=0x4 -k process_injection
+-a always,exit -F arch=b64 -S ptrace -F a0=0x5 -k process_injection
+-a always,exit -F arch=b64 -S ptrace -F a0=0x6 -k process_injection
+
+# Monitor execution of programs from unusual directories
+-a always,exit -F arch=b64 -S execve -F exe=/tmp -k exec_from_tmp
+-a always,exit -F arch=b64 -S execve -F exe=/dev/shm -k exec_from_shm
+
+# Detect kernel module loading (rootkit installation)
+-a always,exit -F arch=b64 -S init_module -S finit_module -k kernel_module_load
+-a always,exit -F arch=b64 -S delete_module -k kernel_module_remove
+-w /sbin/insmod -p x -k kernel_module_tool
+-w /sbin/modprobe -p x -k kernel_module_tool
+
+# Monitor network socket creation for reverse shells
+-a always,exit -F arch=b64 -S socket -F a0=2 -k network_socket_created
+-a always,exit -F arch=b64 -S connect -F a0=2 -k network_connection
+
+# Detect cron job modifications (persistence)
+-w /etc/crontab -p wa -k cron_persistence
+-w /etc/cron.d/ -p wa -k cron_persistence
+-w /var/spool/cron/ -p wa -k cron_persistence
+
+# Monitor log deletion or tampering
+-w /var/log/ -p wa -k log_tampering</code></pre>
+<p>Reload rules after editing:</p>
+<pre tabindex="0"><code>augenrules --load
+auditctl -l | wc -l   # Confirm rule count</code></pre>
+<h3 id="s-step-3-search-for-intrusion-indicators-with-ausearch">Step 3: Search for Intrusion Indicators with ausearch</h3>
+<p>Use <code>ausearch</code> to query the audit log for specific events:</p>
+<pre tabindex="0"><code># Search for all failed login attempts in the last 24 hours
+ausearch -m USER_LOGIN --success no -ts recent
+
+# Search for commands executed by a specific user
+ausearch -ua 1001 -m EXECVE -ts today
+
+# Search for all file access events on /etc/shadow
+ausearch -f /etc/shadow -ts this-week
+
+# Search for privilege escalation via sudo
+ausearch -m USER_CMD -ts today
+
+# Search for kernel module loading events
+ausearch -k kernel_module_load -ts this-month
+
+# Search for processes executed from /tmp (common attack staging)
+ausearch -k exec_from_tmp -ts this-week
+
+# Search for SSH key modifications
+ausearch -k ssh_key_tampering -ts this-month
+
+# Search for a specific event by audit event ID
+ausearch -a 12345
+
+# Search events in a specific time range
+ausearch -ts 03/15/2026 08:00:00 -te 03/15/2026 18:00:00
+
+# Interpret syscall numbers and format output readably
+ausearch -k credential_access -i -ts today</code></pre>
+<h3 id="s-step-4-generate-summary-reports-with-aureport">Step 4: Generate Summary Reports with aureport</h3>
+<p>Use <code>aureport</code> to produce aggregate summaries for triage:</p>
+<pre tabindex="0"><code># Summary of all authentication events
+aureport -au -ts this-week --summary
+
+# Report of all failed events (login, access, etc.)
+aureport --failed --summary -ts today
+
+# Report of executable runs
+aureport -x --summary -ts today
+
+# Report of all anomaly events (segfaults, promiscuous mode, etc.)
+aureport --anomaly -ts this-week
+
+# Report of file access events
+aureport -f --summary -ts today
+
+# Report of all events by key (maps to your custom rule keys)
+aureport -k --summary -ts this-month
+
+# Report of all system calls
+aureport -s --summary -ts today
+
+# Report of events grouped by user
+aureport -u --summary -ts this-week
+
+# Detailed time-based event report for timeline building
+aureport -ts 03/15/2026 08:00:00 -te 03/15/2026 18:00:00 --summary</code></pre>
+<h3 id="s-step-5-reconstruct-the-attack-timeline">Step 5: Reconstruct the Attack Timeline</h3>
+<p>Combine ausearch queries to build a chronological narrative:</p>
+<pre tabindex="0"><code># Step 5a: Identify the initial access timestamp
+ausearch -m USER_LOGIN -ua 0 --success yes -ts this-week -i | head -50
+
+# Step 5b: Trace what the attacker did after gaining access
+# Get all events from the compromised account within the incident window
+ausearch -ua &lt;UID&gt; -ts &quot;03/15/2026 14:00:00&quot; -te &quot;03/15/2026 18:00:00&quot; -i \
+  | aureport -f -i
+
+# Step 5c: Extract all commands executed during the incident window
+ausearch -m EXECVE -ts &quot;03/15/2026 14:00:00&quot; -te &quot;03/15/2026 18:00:00&quot; -i
+
+# Step 5d: Check for persistence mechanisms installed
+ausearch -k cron_persistence -ts &quot;03/15/2026 14:00:00&quot; -i
+ausearch -k ssh_key_tampering -ts &quot;03/15/2026 14:00:00&quot; -i
+
+# Step 5e: Check for lateral movement (outbound connections)
+ausearch -k network_connection -ts &quot;03/15/2026 14:00:00&quot; -i</code></pre>
+<h3 id="s-step-6-forward-audit-logs-to-siem">Step 6: Forward Audit Logs to SIEM</h3>
+<p>Configure <code>audisp-remote</code> or <code>auditbeat</code> to ship logs to a central SIEM for correlation:</p>
+<pre tabindex="0"><code># Option A: Using audisp-remote plugin
+# Edit /etc/audit/plugins.d/au-remote.conf
+active = yes
+direction = out
+path = /sbin/audisp-remote
+type = always
+
+# Configure remote target in /etc/audit/audisp-remote.conf
+remote_server = siem.internal.corp
+port = 6514
+transport = tcp
+
+# Option B: Using Elastic Auditbeat
+# Install auditbeat and configure /etc/auditbeat/auditbeat.yml
+# Auditbeat reads directly from the kernel audit framework</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>auditd</strong></td>
+<td>The Linux Audit daemon that receives audit events from the kernel and writes them to <code>/var/log/audit/audit.log</code></td>
+</tr>
+<tr>
+<td><strong>auditctl</strong></td>
+<td>Command-line utility to control the audit system: add/remove rules, check status, set backlog size</td>
+</tr>
+<tr>
+<td><strong>ausearch</strong></td>
+<td>Query tool that searches audit logs by message type, user, file, key, time range, or event ID</td>
+</tr>
+<tr>
+<td><strong>aureport</strong></td>
+<td>Reporting tool that generates aggregate summaries of audit events for triage and compliance</td>
+</tr>
+<tr>
+<td><strong>audit rule key (-k)</strong></td>
+<td>A user-defined label attached to an audit rule, enabling fast filtering of related events with ausearch and aureport</td>
+</tr>
+<tr>
+<td><strong>syscall auditing</strong></td>
+<td>Kernel-level monitoring of system calls (execve, open, connect, ptrace) that captures process and file activity</td>
+</tr>
+<tr>
+<td><strong>augenrules</strong></td>
+<td>Utility that merges all files in <code>/etc/audit/rules.d/</code> into <code>/etc/audit/audit.rules</code> and loads them into the kernel</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-verification">Verification</h2>
+<ul>
+<li><input disabled="" type="checkbox"> auditd is running and rules are loaded (<code>auditctl -l</code> returns expected rule count)</li>
+<li><input disabled="" type="checkbox"> No audit backlog overflow (<code>auditctl -s</code> shows <code>backlog: 0</code> or low value, lost: 0)</li>
+<li><input disabled="" type="checkbox"> ausearch returns events for each custom key (<code>ausearch -k &lt;key&gt; -ts today</code> returns results)</li>
+<li><input disabled="" type="checkbox"> aureport generates non-empty summaries for authentication, executable, and file events</li>
+<li><input disabled="" type="checkbox"> Timeline reconstruction produces a coherent chronological sequence of attacker actions</li>
+<li><input disabled="" type="checkbox"> Critical file watches trigger alerts on test modifications (<code>touch /etc/shadow</code> generates an event)</li>
+<li><input disabled="" type="checkbox"> Logs are forwarding to central SIEM (verify with a test event and confirm receipt)</li>
+<li><input disabled="" type="checkbox"> Audit rules persist across reboot (rules in <code>/etc/audit/rules.d/</code>, not only via <code>auditctl</code>)</li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/incident-response">Incident response</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>analyzing-linux-audit-logs-for-intrusion</code></li>
+<li>MITRE ATT&amp;CK: T1059.004, T1070, T1548.003, T1543.002</li>
+<li>NIST CSF: RS.MA-01, RS.MA-02, RS.AN-03, RC.RP-01</li>
+<li><a href="/skills/analyzing-linux-audit-logs-for-intrusion/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/implementing-file-integrity-monitoring-with-aide">Implementing File Integrity Monitoring with AIDE</a></li><li><a href="/wiki/guides/analyzing-persistence-mechanisms-in-linux">Analyzing Persistence Mechanisms in Linux</a></li><li><a href="/wiki/guides/configuring-host-based-intrusion-detection">Configuring Host-Based Intrusion Detection</a></li><li><a href="/wiki/guides/hardening-linux-endpoint-with-cis-benchmark">Hardening Linux Endpoint with CIS Benchmark</a></li><li><a href="/wiki/guides/analyzing-web-server-logs-for-intrusion">Analyzing Web Server Logs for Intrusion</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

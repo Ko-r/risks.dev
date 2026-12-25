@@ -1,0 +1,289 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hardening Docker Daemon Configuration | risks.dev</title>
+<meta name="description" content="Hardens the Docker daemon (dockerd) through /etc/docker/daemon.json with user namespace remapping, TLS client authentication, seccomp profiles, and CIS...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/hardening-docker-daemon-configuration">
+<meta property="og:title" content="Hardening Docker Daemon Configuration | risks.dev">
+<meta property="og:description" content="Hardens the Docker daemon (dockerd) through /etc/docker/daemon.json with user namespace remapping, TLS client authentication, seccomp profiles, and CIS...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/hardening-docker-daemon-configuration">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/container-security">Container security</a></nav>
+<h1>Hardening Docker Daemon Configuration</h1>
+<p class="lead">Hardens the Docker daemon (dockerd) through /etc/docker/daemon.json with user namespace remapping, TLS client authentication, seccomp profiles, and CIS Docker Benchmark controls such as icc, no-new-privileges, and live-restore. Use when securing a Docker host's daemon to prevent privilege escalation, breakout, or lateral movement, or when auditing daemon settings against CIS requirements. Keywords: dockerd, daemon.json, userns-remap, no-new-privileges, icc, live-restore, TLS socket. Do not use for hardening images and per-container runtime flags - use hardening-docker-containers-for-production.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-core-hardened-daemon-json">Core Hardened daemon.json</a></li><li><a href="#s-setting-by-setting-explanation">Setting-by-Setting Explanation</a></li><li><a href="#s-tls-configuration-for-remote-docker-api">TLS Configuration for Remote Docker API</a></li><li><a href="#s-docker-socket-protection">Docker Socket Protection</a></li><li><a href="#s-rootless-docker">Rootless Docker</a></li><li><a href="#s-content-trust-image-signing">Content Trust (Image Signing)</a></li><li><a href="#s-seccomp-profile">Seccomp Profile</a></li><li><a href="#s-apparmor-profile">AppArmor Profile</a></li><li><a href="#s-verification-commands">Verification Commands</a></li><li><a href="#s-best-practices">Best Practices</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 19, 2026: installs now use fixed versions and check downloads before running them; marked Docker Content Trust as being retired.</p>
+</blockquote>
+<h2 id="s-overview">Overview</h2>
+<p>The Docker daemon (<code>dockerd</code>) runs with root privileges and controls all container operations. Hardening its configuration through <code>/etc/docker/daemon.json</code>, TLS certificates, user namespace remapping, and network restrictions is essential to prevent privilege escalation, lateral movement, and container breakout attacks.</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When deploying or configuring hardening docker daemon configuration capabilities in your environment</li>
+<li>When establishing security controls aligned to compliance requirements</li>
+<li>When building or improving security architecture for this domain</li>
+<li>When conducting security assessments that require this implementation</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Docker Engine 24.0+ installed</li>
+<li>Root or sudo access to the Docker host</li>
+<li>OpenSSL for TLS certificate generation</li>
+<li>Understanding of Linux namespaces and cgroups</li>
+</ul>
+<h2 id="s-core-hardened-daemon-json">Core Hardened daemon.json</h2>
+<pre tabindex="0"><code>{
+  &quot;icc&quot;: false,
+  &quot;userns-remap&quot;: &quot;default&quot;,
+  &quot;no-new-privileges&quot;: true,
+  &quot;log-driver&quot;: &quot;json-file&quot;,
+  &quot;log-opts&quot;: {
+    &quot;max-size&quot;: &quot;10m&quot;,
+    &quot;max-file&quot;: &quot;5&quot;
+  },
+  &quot;storage-driver&quot;: &quot;overlay2&quot;,
+  &quot;live-restore&quot;: true,
+  &quot;userland-proxy&quot;: false,
+  &quot;default-ulimits&quot;: {
+    &quot;nofile&quot;: {
+      &quot;Name&quot;: &quot;nofile&quot;,
+      &quot;Hard&quot;: 65536,
+      &quot;Soft&quot;: 32768
+    },
+    &quot;nproc&quot;: {
+      &quot;Name&quot;: &quot;nproc&quot;,
+      &quot;Hard&quot;: 4096,
+      &quot;Soft&quot;: 2048
+    }
+  },
+  &quot;seccomp-profile&quot;: &quot;/etc/docker/seccomp/default.json&quot;,
+  &quot;default-address-pools&quot;: [
+    {
+      &quot;base&quot;: &quot;172.17.0.0/16&quot;,
+      &quot;size&quot;: 24
+    }
+  ],
+  &quot;iptables&quot;: true,
+  &quot;ip-forward&quot;: true,
+  &quot;ip-masq&quot;: true,
+  &quot;experimental&quot;: false,
+  &quot;metrics-addr&quot;: &quot;127.0.0.1:9323&quot;,
+  &quot;max-concurrent-downloads&quot;: 3,
+  &quot;max-concurrent-uploads&quot;: 5,
+  &quot;default-runtime&quot;: &quot;runc&quot;,
+  &quot;runtimes&quot;: {
+    &quot;runsc&quot;: {
+      &quot;path&quot;: &quot;/usr/local/bin/runsc&quot;,
+      &quot;runtimeArgs&quot;: [&quot;--platform=ptrace&quot;]
+    }
+  }
+}</code></pre>
+<h2 id="s-setting-by-setting-explanation">Setting-by-Setting Explanation</h2>
+<h3 id="s-disable-inter-container-communication-icc">Disable Inter-Container Communication (ICC)</h3>
+<pre tabindex="0"><code>{
+  &quot;icc&quot;: false
+}</code></pre>
+<p>Prevents containers on the default bridge network from communicating. Each container must use explicit <code>--link</code> or user-defined networks with published ports.</p>
+<h3 id="s-enable-user-namespace-remapping">Enable User Namespace Remapping</h3>
+<pre tabindex="0"><code>{
+  &quot;userns-remap&quot;: &quot;default&quot;
+}</code></pre>
+<p>Maps container root (UID 0) to a high unprivileged UID on the host. This prevents a container breakout from gaining root on the host.</p>
+<pre tabindex="0"><code># Verify userns-remap is active
+cat /etc/subuid
+# Output: dockremap:100000:65536
+
+cat /etc/subgid
+# Output: dockremap:100000:65536
+
+# Verify container UID mapping
+docker run --rm alpine id
+# uid=0(root) gid=0(root) -- but host UID is 100000+</code></pre>
+<h3 id="s-disable-new-privilege-escalation">Disable New Privilege Escalation</h3>
+<pre tabindex="0"><code>{
+  &quot;no-new-privileges&quot;: true
+}</code></pre>
+<p>Prevents container processes from gaining additional privileges via setuid/setgid binaries or capability escalation.</p>
+<h3 id="s-enable-live-restore">Enable Live Restore</h3>
+<pre tabindex="0"><code>{
+  &quot;live-restore&quot;: true
+}</code></pre>
+<p>Keeps containers running during daemon downtime, enabling daemon upgrades without container restart.</p>
+<h3 id="s-disable-userland-proxy">Disable Userland Proxy</h3>
+<pre tabindex="0"><code>{
+  &quot;userland-proxy&quot;: false
+}</code></pre>
+<p>Uses iptables rules instead of docker-proxy for port forwarding, reducing attack surface and improving performance.</p>
+<h2 id="s-tls-configuration-for-remote-docker-api">TLS Configuration for Remote Docker API</h2>
+<h3 id="s-generate-ca-and-server-certificates">Generate CA and Server Certificates</h3>
+<pre tabindex="0"><code># Create CA
+openssl genrsa -aes256 -out ca-key.pem 4096
+openssl req -new -x509 -days 365 -key ca-key.pem -sha256 -out ca.pem \
+  -subj &quot;/CN=Docker CA&quot;
+
+# Create server key and CSR
+openssl genrsa -out server-key.pem 4096
+openssl req -subj &quot;/CN=docker-host&quot; -sha256 -new -key server-key.pem -out server.csr
+
+# Create extfile with SANs
+echo &quot;subjectAltName = DNS:docker-host,IP:10.0.0.5,IP:127.0.0.1&quot; &gt; extfile.cnf
+echo &quot;extendedKeyUsage = serverAuth&quot; &gt;&gt; extfile.cnf
+
+# Sign server certificate
+openssl x509 -req -days 365 -sha256 -in server.csr -CA ca.pem -CAkey ca-key.pem \
+  -CAcreateserial -out server-cert.pem -extfile extfile.cnf
+
+# Create client key and certificate
+openssl genrsa -out key.pem 4096
+openssl req -subj &quot;/CN=client&quot; -new -key key.pem -out client.csr
+echo &quot;extendedKeyUsage = clientAuth&quot; &gt; extfile-client.cnf
+openssl x509 -req -days 365 -sha256 -in client.csr -CA ca.pem -CAkey ca-key.pem \
+  -CAcreateserial -out cert.pem -extfile extfile-client.cnf
+
+# Set permissions
+chmod 0400 ca-key.pem key.pem server-key.pem
+chmod 0444 ca.pem server-cert.pem cert.pem
+
+# Move to Docker TLS directory
+sudo mkdir -p /etc/docker/tls
+sudo cp ca.pem server-cert.pem server-key.pem /etc/docker/tls/</code></pre>
+<h3 id="s-configure-daemon-json-for-tls">Configure daemon.json for TLS</h3>
+<pre tabindex="0"><code>{
+  &quot;tls&quot;: true,
+  &quot;tlsverify&quot;: true,
+  &quot;tlscacert&quot;: &quot;/etc/docker/tls/ca.pem&quot;,
+  &quot;tlscert&quot;: &quot;/etc/docker/tls/server-cert.pem&quot;,
+  &quot;tlskey&quot;: &quot;/etc/docker/tls/server-key.pem&quot;,
+  &quot;hosts&quot;: [&quot;unix:///var/run/docker.sock&quot;, &quot;tcp://0.0.0.0:2376&quot;]
+}</code></pre>
+<h3 id="s-client-connection">Client Connection</h3>
+<pre tabindex="0"><code>docker --tlsverify \
+  --tlscacert=ca.pem \
+  --tlscert=cert.pem \
+  --tlskey=key.pem \
+  -H=tcp://docker-host:2376 version</code></pre>
+<h2 id="s-docker-socket-protection">Docker Socket Protection</h2>
+<pre tabindex="0"><code># Restrict socket ownership
+sudo chown root:docker /var/run/docker.sock
+sudo chmod 660 /var/run/docker.sock
+
+# Audit Docker socket access
+sudo auditctl -w /var/run/docker.sock -k docker-socket
+
+# Never mount Docker socket into containers
+# BAD: docker run -v /var/run/docker.sock:/var/run/docker.sock ...</code></pre>
+<h2 id="s-rootless-docker">Rootless Docker</h2>
+<pre tabindex="0"><code># Install rootless Docker from Docker's signed package repository
+# (set the repository up first: https://docs.docker.com/engine/install/)
+sudo apt-get install -y uidmap docker-ce-rootless-extras
+# Run this as your normal user, not root
+dockerd-rootless-setuptool.sh install
+
+# Configure environment
+export PATH=$HOME/bin:$PATH
+export DOCKER_HOST=unix://$XDG_RUNTIME_DIR/docker.sock
+
+# Start rootless daemon
+systemctl --user start docker
+systemctl --user enable docker
+
+# Verify rootless mode
+docker info | grep -i rootless
+# Rootless: true</code></pre>
+<h2 id="s-content-trust-image-signing">Content Trust (Image Signing)</h2>
+<p>Docker is retiring Content Trust, and current Docker versions no longer include the <code>docker trust</code> command. For new work, sign images with <a href="https://docs.sigstore.dev/cosign/signing/overview/" rel="nofollow noopener">Cosign</a> instead.</p>
+<pre tabindex="0"><code># Enable Docker Content Trust
+export DOCKER_CONTENT_TRUST=1
+
+# Pull only signed images
+docker pull library/alpine:3.18
+# Will fail if image is not signed
+
+# Sign and push image
+docker trust sign myregistry/myapp:1.0</code></pre>
+<h2 id="s-seccomp-profile">Seccomp Profile</h2>
+<pre tabindex="0"><code># View default seccomp profile
+docker info --format '{{.SecurityOptions}}'
+
+# Use custom seccomp profile
+docker run --security-opt seccomp=/etc/docker/seccomp/custom.json alpine
+
+# Verify seccomp is enabled
+docker inspect --format='{{.HostConfig.SecurityOpt}}' container_name</code></pre>
+<h2 id="s-apparmor-profile">AppArmor Profile</h2>
+<pre tabindex="0"><code># Check AppArmor status
+sudo aa-status
+
+# Use custom AppArmor profile
+docker run --security-opt apparmor=docker-custom alpine
+
+# Load custom profile
+sudo apparmor_parser -r /etc/apparmor.d/docker-custom</code></pre>
+<h2 id="s-verification-commands">Verification Commands</h2>
+<pre tabindex="0"><code># Check daemon configuration
+docker info
+
+# Verify userns-remap
+docker info --format '{{.SecurityOptions}}'
+
+# Check ICC setting
+docker network inspect bridge --format '{{.Options}}'
+
+# Audit with Docker Bench
+docker run --rm --net host --pid host \
+  -v /var/run/docker.sock:/var/run/docker.sock \
+  -v /etc:/etc:ro \
+  docker/docker-bench-security</code></pre>
+<h2 id="s-best-practices">Best Practices</h2>
+<ol>
+<li><strong>Never expose Docker daemon without TLS</strong> - Always use <code>--tlsverify</code> for remote access</li>
+<li><strong>Enable user namespace remapping</strong> - Map container root to unprivileged host UID</li>
+<li><strong>Disable ICC</strong> - Prevent default bridge network container-to-container communication</li>
+<li><strong>Use rootless mode</strong> - Run Docker daemon as non-root where possible</li>
+<li><strong>Enable content trust</strong> - Only pull signed images</li>
+<li><strong>Configure log rotation</strong> - Prevent log files from filling disk</li>
+<li><strong>Use seccomp profiles</strong> - Restrict syscalls available to containers</li>
+<li><strong>Audit Docker socket</strong> - Monitor access to /var/run/docker.sock</li>
+<li><strong>Run Docker Bench regularly</strong> - Automate CIS benchmark checks</li>
+<li><strong>Keep Docker updated</strong> - Apply security patches promptly</li>
+</ol>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/container-security">Container security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>hardening-docker-daemon-configuration</code></li>
+<li>MITRE ATT&amp;CK: T1610, T1611, T1609, T1525, T1553</li>
+<li>NIST CSF: PR.PS-01, PR.IR-01, ID.AM-08, DE.CM-01</li>
+<li><a href="/skills/hardening-docker-daemon-configuration/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/hardening-docker-containers-for-production">Hardening Docker Containers for Production</a></li><li><a href="/wiki/guides/performing-docker-bench-security-assessment">Performing Docker Bench Security Assessment</a></li><li><a href="/wiki/guides/performing-container-image-hardening">Performing Container Image Hardening</a></li><li><a href="/wiki/guides/benchmarking-kubernetes-with-kube-bench">Benchmarking Kubernetes with kube-bench</a></li><li><a href="/wiki/guides/performing-container-security-scanning-with-trivy">Performing Container Security Scanning with Trivy</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

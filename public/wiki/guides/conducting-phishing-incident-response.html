@@ -1,0 +1,287 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Conducting Phishing Incident Response | risks.dev</title>
+<meta name="description" content="Respond to phishing incidents by analyzing reported emails, extracting indicators, sandboxing URLs/attachments, assessing credential compromise,...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/conducting-phishing-incident-response">
+<meta property="og:title" content="Conducting Phishing Incident Response | risks.dev">
+<meta property="og:description" content="Respond to phishing incidents by analyzing reported emails, extracting indicators, sandboxing URLs/attachments, assessing credential compromise,...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/conducting-phishing-incident-response">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/incident-response">Incident response</a></nav>
+<h1>Conducting Phishing Incident Response</h1>
+<p class="lead">Respond to phishing incidents by analyzing reported emails, extracting indicators, sandboxing URLs/attachments, assessing credential compromise, quarantining malicious messages organization-wide, and remediating affected accounts. Use when investigating a reported phishing or credential-phishing email, a suspected spearphishing incident, or when a mailbox-wide purge and account remediation is needed.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 19, 2026: replaced Microsoft&#39;s retired AzureAD and MSOnline commands with Microsoft Graph PowerShell.</p>
+</blockquote>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>A user reports receiving a suspicious email via the phishing report button or abuse mailbox</li>
+<li>Email gateway detects a malicious email that bypassed initial filtering</li>
+<li>Threat intelligence indicates an active phishing campaign targeting the organization</li>
+<li>A user confirms they clicked a link or opened an attachment from a suspicious email</li>
+<li>Credentials have been entered on a suspected phishing page</li>
+</ul>
+<p><strong>Do not use</strong> for business email compromise (BEC) involving compromised internal accounts; use BEC response procedures which focus on account takeover investigation.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Email security gateway with message trace and quarantine capabilities (Microsoft Defender for Office 365, Proofpoint, Mimecast)</li>
+<li>Microsoft 365 admin access or Google Workspace admin for mailbox search and purge</li>
+<li>Malware sandbox for attachment and URL analysis (ANY.RUN, Joe Sandbox, Hybrid Analysis)</li>
+<li>Email header analysis tools (MXToolbox Header Analyzer, Google Admin Toolbox)</li>
+<li>Identity provider access for account remediation (Azure AD, Okta, Duo)</li>
+<li>Phishing report intake process (dedicated mailbox or integrated report button)</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-receive-and-triage-the-phishing-report">Step 1: Receive and Triage the Phishing Report</h3>
+<p>Evaluate the reported email to determine if it is malicious:</p>
+<ul>
+<li>Extract the email as an .EML or .MSG file (preserves headers)</li>
+<li>Analyze email headers to determine the true sender, relay path, and authentication results</li>
+</ul>
+<pre tabindex="0"><code>Email Header Analysis Checklist:
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+Return-Path:     billing@spoofed-domain[.]com
+From:            &quot;IT Support&quot; &lt;support@corp-lookalike[.]com&gt;
+Reply-To:        attacker@gmail[.]com (different from From)
+SPF:             FAIL (sender IP not authorized for domain)
+DKIM:            FAIL (signature invalid)
+DMARC:           FAIL (policy: none - no enforcement)
+Received:        from mail.attacker-infra[.]net [45.33.x.x]
+X-Originating-IP: 45.33.x.x
+Message-ID:      &lt;random@attacker-infra.net&gt;</code></pre>
+<p>Classification criteria:</p>
+<ul>
+<li><strong>Confirmed Phishing</strong>: Malicious URL/attachment, spoofed sender, credential harvesting page</li>
+<li><strong>Suspicious</strong>: Anomalous headers but no confirmed malicious content</li>
+<li><strong>Spam/Marketing</strong>: Unwanted but not malicious</li>
+<li><strong>Legitimate</strong>: Not a phishing email (false report)</li>
+</ul>
+<h3 id="s-step-2-analyze-malicious-content">Step 2: Analyze Malicious Content</h3>
+<p>Examine URLs and attachments in a safe environment:</p>
+<p><strong>URL Analysis:</strong></p>
+<ul>
+<li>Check URL against VirusTotal, URLscan.io, and Google Safe Browsing</li>
+<li>Open URL in a sandbox browser to capture the landing page</li>
+<li>Check if the URL redirects to a credential harvesting page</li>
+<li>Identify the phishing kit type (Microsoft 365 login clone, Okta clone, generic)</li>
+<li>Determine if the phishing page is still active</li>
+</ul>
+<p><strong>Attachment Analysis:</strong></p>
+<ul>
+<li>Calculate file hash (SHA-256) and check against VirusTotal</li>
+<li>Detonate in sandbox (ANY.RUN, Joe Sandbox)</li>
+<li>Analyze document for macros (olevba for Office files)</li>
+<li>Check for embedded exploits (CVE exploitation in document parsers)</li>
+</ul>
+<h3 id="s-step-3-determine-scope-of-impact">Step 3: Determine Scope of Impact</h3>
+<p>Identify all recipients and assess who interacted with the phishing email:</p>
+<pre tabindex="0"><code>Scope Assessment:
+━━━━━━━━━━━━━━━━
+Total Recipients:     47 users
+Delivered to Inbox:   38 users (9 caught by email gateway)
+Opened Email:         24 users (email tracking pixel data)
+Clicked Link:         8 users (proxy/firewall logs)
+Entered Credentials:  3 users (phishing page submitted form data)
+Opened Attachment:    2 users (EDR process execution telemetry)</code></pre>
+<p>Search methods:</p>
+<ul>
+<li>Microsoft 365: Use Threat Explorer or Content Search to find all instances of the email</li>
+<li>Google Workspace: Use Admin Console &gt; Investigation tool for message search</li>
+<li>Proxy logs: Search for connections to the phishing URL from internal IPs</li>
+<li>EDR: Search for attachment file hash execution across all endpoints</li>
+</ul>
+<h3 id="s-step-4-contain-the-threat">Step 4: Contain the Threat</h3>
+<p>Execute containment actions based on impact assessment:</p>
+<p><strong>Email Containment:</strong></p>
+<ul>
+<li>Purge the phishing email from all mailboxes using Microsoft 365 Content Search and Purge or Google Workspace Admin delete</li>
+<li>Block the sender domain at the email gateway</li>
+<li>Add the phishing URL to the web proxy blocklist</li>
+<li>Add attachment hash to email gateway and EDR blocklists</li>
+</ul>
+<p><strong>Account Containment (for users who entered credentials):</strong></p>
+<ul>
+<li>Force password reset immediately</li>
+<li>Revoke all active sessions and OAuth tokens</li>
+<li>Enable or re-verify MFA enrollment</li>
+<li>Review mailbox rules for attacker-created forwarding rules</li>
+<li>Check for unauthorized OAuth application grants</li>
+<li>Review recent sign-in activity for suspicious locations</li>
+</ul>
+<pre tabindex="0"><code># Microsoft 365: Revoke sessions and reset password
+# Needs the Microsoft Graph PowerShell modules; the old AzureAD and MSOnline modules are retired
+Connect-MgGraph -Scopes &quot;User.ReadWrite.All&quot;,&quot;Directory.AccessAsUser.All&quot;
+$newPassword = Read-Host &quot;Temporary password&quot;
+Update-MgUser -UserId &quot;user@corp.com&quot; -PasswordProfile @{ Password = $newPassword; ForceChangePasswordNextSignIn = $true }
+Revoke-MgUserSignInSession -UserId &quot;user@corp.com&quot;
+
+# Check for mailbox forwarding rules
+Get-InboxRule -Mailbox &quot;user@corp.com&quot; | Where-Object {$_.ForwardTo -or $_.RedirectTo}
+
+# Remove suspicious forwarding rules
+Remove-InboxRule -Mailbox &quot;user@corp.com&quot; -Identity &quot;Rule Name&quot;</code></pre>
+<h3 id="s-step-5-eradicate-and-recover">Step 5: Eradicate and Recover</h3>
+<p>Remove all traces of the phishing attack:</p>
+<ul>
+<li>Confirm email purge completed successfully across all mailboxes</li>
+<li>Verify compromised accounts have been secured (password changed, sessions revoked, MFA verified)</li>
+<li>Remove any malware installed via phishing attachments from affected endpoints</li>
+<li>Monitor compromised accounts for 72 hours for signs of continued unauthorized access</li>
+<li>Check for data exfiltration from compromised accounts during the exposure window</li>
+</ul>
+<h3 id="s-step-6-post-incident-actions">Step 6: Post-Incident Actions</h3>
+<p>Strengthen defenses against similar phishing attacks:</p>
+<ul>
+<li>Report the phishing URL to Google Safe Browsing and Microsoft SmartScreen</li>
+<li>Submit the phishing domain for takedown via the domain registrar abuse contact</li>
+<li>Update email gateway filtering rules based on observed evasion techniques</li>
+<li>Send targeted security awareness notification to affected users</li>
+<li>Update phishing simulation program to include the observed technique</li>
+</ul>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>Spear Phishing</strong></td>
+<td>Targeted phishing attack crafted for a specific individual or organization using personalized content</td>
+</tr>
+<tr>
+<td><strong>Credential Harvesting</strong></td>
+<td>Phishing technique that mimics a legitimate login page to capture usernames and passwords</td>
+</tr>
+<tr>
+<td><strong>SPF (Sender Policy Framework)</strong></td>
+<td>Email authentication protocol that specifies which mail servers are authorized to send email for a domain</td>
+</tr>
+<tr>
+<td><strong>DKIM (DomainKeys Identified Mail)</strong></td>
+<td>Email authentication method using cryptographic signatures to verify that an email was not altered in transit</td>
+</tr>
+<tr>
+<td><strong>DMARC</strong></td>
+<td>Policy framework that uses SPF and DKIM to determine email authenticity and instructs receivers on handling failures</td>
+</tr>
+<tr>
+<td><strong>OAuth Consent Phishing</strong></td>
+<td>Attack that tricks users into granting malicious OAuth applications access to their email and data</td>
+</tr>
+<tr>
+<td><strong>Email Header</strong></td>
+<td>Metadata embedded in every email containing routing, authentication, and sender information used for forensic analysis</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>Microsoft Defender for Office 365</strong>: Email threat protection with Threat Explorer for investigation and automated purge</li>
+<li><strong>Proofpoint TAP (Targeted Attack Protection)</strong>: Email security platform with URL rewriting and attachment sandboxing</li>
+<li><strong>URLscan.io</strong>: Online service that scans URLs and captures screenshots of phishing pages for evidence</li>
+<li><strong>PhishTool</strong>: Phishing analysis platform that automates header analysis, URL inspection, and IOC extraction</li>
+<li><strong>GoPhish</strong>: Open-source phishing simulation platform for security awareness testing</li>
+</ul>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<h3 id="s-scenario-microsoft-365-credential-phishing-via-qr-code">Scenario: Microsoft 365 Credential Phishing via QR Code</h3>
+<p><strong>Context</strong>: Users report an email claiming to be from IT requiring MFA re-enrollment. The email contains a QR code that links to a convincing Microsoft 365 login page clone hosted on a compromised WordPress site.</p>
+<p><strong>Approach</strong>:</p>
+<ol>
+<li>Scan the QR code in a sandbox to extract the URL</li>
+<li>Analyze the phishing page: captures credentials and MFA tokens (adversary-in-the-middle attack)</li>
+<li>Search email gateway for all recipients using message subject and sender as search criteria</li>
+<li>Cross-reference with proxy logs to identify users who visited the phishing URL</li>
+<li>Force password reset and revoke sessions for all users who visited the URL</li>
+<li>Purge the email from all mailboxes and block the sender domain</li>
+<li>Notify users about the specific campaign with visual examples of the phishing email</li>
+</ol>
+<p><strong>Pitfalls</strong>:</p>
+<ul>
+<li>Not checking for adversary-in-the-middle (AiTM) capability that captures session tokens even with MFA</li>
+<li>Only resetting passwords without revoking active sessions (attacker retains access via stolen session cookies)</li>
+<li>Not searching for mailbox forwarding rules created by the attacker after compromising an account</li>
+<li>Missing QR code phishing (quishing) because URL scanning tools cannot decode QR code images</li>
+</ul>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>PHISHING INCIDENT RESPONSE REPORT
+===================================
+Incident:          INC-2025-1602
+Date Reported:     2025-11-16T09:15:00Z
+Reported By:       jdoe@corp.example.com
+Classification:    Credential Phishing (AiTM)
+
+EMAIL ANALYSIS
+Subject:       &quot;Action Required: MFA Re-enrollment&quot;
+Sender:        it-support@corp-security[.]com (spoofed)
+SPF:           FAIL | DKIM: FAIL | DMARC: FAIL
+Phishing URL:  hxxps://compromised-site[.]com/ms365/login
+Phishing Type: Microsoft 365 AiTM credential harvester
+
+IMPACT ASSESSMENT
+Recipients:        47
+Clicked Link:      8
+Credentials Entered: 3 (confirmed via proxy POST data)
+
+CONTAINMENT ACTIONS
+[x] Email purged from all 47 mailboxes
+[x] Phishing domain blocked at web proxy
+[x] Sender domain blocked at email gateway
+[x] 3 compromised accounts: passwords reset, sessions revoked
+[x] Mailbox forwarding rules reviewed (1 malicious rule removed)
+[x] OAuth app grants reviewed (no unauthorized grants found)
+
+IOCs EXTRACTED
+Domain:  corp-security[.]com
+URL:     hxxps://compromised-site[.]com/ms365/login
+IP:      104.21.x.x (Cloudflare-hosted)
+Sender:  it-support@corp-security[.]com
+
+RECOMMENDATIONS
+1. Implement DMARC enforcement (p=reject) for corp domain
+2. Deploy QR code scanning in email gateway
+3. Send targeted awareness notification to all 47 recipients
+4. Request domain takedown via registrar abuse contact</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/incident-response">Incident response</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>conducting-phishing-incident-response</code></li>
+<li>MITRE ATT&amp;CK: T1566.001, T1566.002, T1204.002, T1204.001, T1114, T1056.003</li>
+<li>NIST CSF: RS.MA-01, RS.MA-02, RS.AN-03, RC.RP-01</li>
+<li>Tools: <a href="/wiki/security-tools#t-microsoft-defender-for-office-365">Microsoft Defender for Office 365</a>, <a href="/wiki/security-tools#t-proofpoint-tap-targeted-attack-protection">Proofpoint TAP (Targeted Attack Protection)</a>, <a href="/wiki/security-tools#t-urlscan-io">URLScan.io</a>, <a href="/wiki/security-tools#t-phishtool">PhishTool</a>, <a href="/wiki/security-tools#t-gophish">GoPhish</a></li>
+<li><a href="/skills/conducting-phishing-incident-response/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/detecting-compromised-cloud-credentials">Detecting Compromised Cloud Credentials</a></li><li><a href="/wiki/guides/analyzing-malicious-url-with-urlscan">Analyzing Malicious URL with URLScan</a></li><li><a href="/wiki/guides/building-phishing-reporting-button-workflow">Building Phishing Reporting Button Workflow</a></li><li><a href="/wiki/guides/detecting-business-email-compromise">Detecting Business Email Compromise</a></li><li><a href="/wiki/guides/detecting-business-email-compromise-with-ai">Detecting Business Email Compromise with AI</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

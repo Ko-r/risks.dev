@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Analyzing Active Directory ACL Abuse | risks.dev</title>
+<meta name="description" content="Detect dangerous ACL misconfigurations in Active Directory using ldap3 to identify GenericAll, WriteDACL, and WriteOwner abuse paths">
+<link rel="canonical" href="https://risks.dev/wiki/guides/analyzing-active-directory-acl-abuse">
+<meta property="og:title" content="Analyzing Active Directory ACL Abuse | risks.dev">
+<meta property="og:description" content="Detect dangerous ACL misconfigurations in Active Directory using ldap3 to identify GenericAll, WriteDACL, and WriteOwner abuse paths">
+<meta property="og:url" content="https://risks.dev/wiki/guides/analyzing-active-directory-acl-abuse">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/identity-access-management">Identity access management</a></nav>
+<h1>Analyzing Active Directory ACL Abuse</h1>
+<p class="lead">Detect dangerous ACL misconfigurations in Active Directory using ldap3 to identify GenericAll, WriteDACL, and WriteOwner abuse paths</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-steps">Steps</a></li><li><a href="#s-expected-output">Expected Output</a></li></ul></details>
+<h2 id="s-overview">Overview</h2>
+<p>Active Directory Access Control Lists (ACLs) define permissions on AD objects through Discretionary Access Control Lists (DACLs) containing Access Control Entries (ACEs). Misconfigured ACEs can grant non-privileged users dangerous permissions such as GenericAll (full control), WriteDACL (modify permissions), WriteOwner (take ownership), and GenericWrite (modify attributes) on sensitive objects like Domain Admins groups, domain controllers, or GPOs.</p>
+<p>This skill uses the ldap3 Python library to connect to a Domain Controller, query objects with their nTSecurityDescriptor attribute, parse the binary security descriptor into SDDL (Security Descriptor Definition Language) format, and identify ACEs that grant dangerous permissions to non-administrative principals. These misconfigurations are the basis for ACL-based attack paths discovered by tools like BloodHound.</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When investigating security incidents that require analyzing active directory acl abuse</li>
+<li>When building detection rules or threat hunting queries for this domain</li>
+<li>When SOC analysts need structured procedures for this analysis type</li>
+<li>When validating security monitoring coverage for related attack techniques</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Python 3.9 or later with ldap3 library (<code>pip install ldap3</code>)</li>
+<li>Domain user credentials with read access to AD objects</li>
+<li>Network connectivity to Domain Controller on port 389 (LDAP) or 636 (LDAPS)</li>
+<li>Understanding of Active Directory security model and SDDL format</li>
+</ul>
+<h2 id="s-steps">Steps</h2>
+<ol>
+<li><p><strong>Connect to Domain Controller</strong>: Establish an LDAP connection using ldap3 with NTLM or simple authentication. Use LDAPS (port 636) for encrypted connections in production.</p>
+</li>
+<li><p><strong>Query target objects</strong>: Search the target OU or entire domain for objects including users, groups, computers, and OUs. Request the <code>nTSecurityDescriptor</code>, <code>distinguishedName</code>, <code>objectClass</code>, and <code>sAMAccountName</code> attributes.</p>
+</li>
+<li><p><strong>Parse security descriptors</strong>: Convert the binary nTSecurityDescriptor into its SDDL string representation. Parse each ACE in the DACL to extract the trustee SID, access mask, and ACE type (allow/deny).</p>
+</li>
+<li><p><strong>Resolve SIDs to principals</strong>: Map security identifiers (SIDs) to human-readable account names using LDAP lookups against the domain. Identify well-known SIDs for built-in groups.</p>
+</li>
+<li><p><strong>Check for dangerous permissions</strong>: Compare each ACE&#39;s access mask against dangerous permission bitmasks: GenericAll (0x10000000), WriteDACL (0x00040000), WriteOwner (0x00080000), GenericWrite (0x40000000), and WriteProperty for specific extended rights.</p>
+</li>
+<li><p><strong>Filter non-admin trustees</strong>: Exclude expected administrative trustees (Domain Admins, Enterprise Admins, SYSTEM, Administrators) and flag ACEs where non-privileged users or groups hold dangerous permissions.</p>
+</li>
+<li><p><strong>Map attack paths</strong>: For each finding, document the potential attack chain (e.g., GenericAll on user allows password reset, WriteDACL on group allows adding self to group).</p>
+</li>
+<li><p><strong>Generate remediation report</strong>: Output a JSON report with all dangerous ACEs, affected objects, non-admin trustees, and recommended remediation steps.</p>
+</li>
+</ol>
+<h2 id="s-expected-output">Expected Output</h2>
+<pre tabindex="0"><code>{
+  &quot;domain&quot;: &quot;corp.example.com&quot;,
+  &quot;objects_scanned&quot;: 1247,
+  &quot;dangerous_aces_found&quot;: 8,
+  &quot;findings&quot;: [
+    {
+      &quot;severity&quot;: &quot;critical&quot;,
+      &quot;target_object&quot;: &quot;CN=Domain Admins,CN=Users,DC=corp,DC=example,DC=com&quot;,
+      &quot;target_type&quot;: &quot;group&quot;,
+      &quot;trustee&quot;: &quot;CORP\\helpdesk-team&quot;,
+      &quot;permission&quot;: &quot;GenericAll&quot;,
+      &quot;access_mask&quot;: &quot;0x10000000&quot;,
+      &quot;ace_type&quot;: &quot;ACCESS_ALLOWED&quot;,
+      &quot;attack_path&quot;: &quot;GenericAll on Domain Admins group allows adding arbitrary members&quot;,
+      &quot;remediation&quot;: &quot;Remove GenericAll ACE for helpdesk-team on Domain Admins&quot;
+    }
+  ]
+}</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/identity-access-management">Identity access management</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>analyzing-active-directory-acl-abuse</code></li>
+<li>MITRE ATT&amp;CK: T1098, T1098.007, T1484.001, T1222.001, T1078.002</li>
+<li>NIST CSF: PR.AA-01, PR.AA-05, PR.AA-06</li>
+<li><a href="/skills/analyzing-active-directory-acl-abuse/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/performing-active-directory-vulnerability-assessment">Performing Active Directory Vulnerability Assessment</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/configuring-ldap-security-hardening">Configuring LDAP Security Hardening</a></li><li><a href="/wiki/guides/abusing-shadow-credentials-for-privesc">Abusing Shadow Credentials for Privilege Escalation</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/conducting-internal-reconnaissance-with-bloodhound-ce">Conducting Internal Reconnaissance with BloodHound CE</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/exploiting-active-directory-certificate-services-esc1">Exploiting Active Directory Certificate Services ESC1</a> <span class="badge">Authorized testing</span></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

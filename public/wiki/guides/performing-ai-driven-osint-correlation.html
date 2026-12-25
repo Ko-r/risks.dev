@@ -1,0 +1,416 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Performing AI-Driven OSINT Correlation | risks.dev</title>
+<meta name="description" content="Use AI/LLM-based reasoning with Sherlock, theHarvester, and SpiderFoot to correlate OSINT findings—usernames, emails, social profiles, domain records,...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/performing-ai-driven-osint-correlation">
+<meta property="og:title" content="Performing AI-Driven OSINT Correlation | risks.dev">
+<meta property="og:description" content="Use AI/LLM-based reasoning with Sherlock, theHarvester, and SpiderFoot to correlate OSINT findings—usernames, emails, social profiles, domain records,...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/performing-ai-driven-osint-correlation">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/threat-intelligence">Threat intelligence</a></nav>
+<h1>Performing AI-Driven OSINT Correlation</h1>
+<p class="lead">Use AI/LLM-based reasoning with Sherlock, theHarvester, and SpiderFoot to correlate OSINT findings—usernames, emails, social profiles, domain records, breach databases, and dark-web mentions—into unified, confidence-scored intelligence profiles with link analysis. Use when raw OSINT data from multiple sources needs merging into one target profile or resolving identity linkage across platforms.</p>
+<p class="notice"><strong>Authorized testing only.</strong> This guide covers attack or security testing techniques. Use it only on systems you own or have written permission to test.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li><li><a href="#s-verification">Verification</a></li></ul></details>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>You have collected raw OSINT data from multiple tools and sources but need to identify connections, contradictions, and patterns across them.</li>
+<li>You need to build a unified intelligence profile for a target entity (person, organization, or infrastructure) from fragmented data.</li>
+<li>Traditional manual correlation is too slow or error-prone for the volume of data collected.</li>
+<li>You want confidence-scored assessments of identity linkage across platforms rather than simple keyword matching.</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Python 3.10+ with <code>requests</code>, <code>json</code>, and <code>csv</code> libraries</li>
+<li><a href="https://github.com/sherlock-project/sherlock" rel="nofollow noopener">Sherlock</a> installed (<code>pip install sherlock-project</code>)</li>
+<li><a href="https://github.com/laramies/theHarvester" rel="nofollow noopener">theHarvester</a> installed (<code>pip install theHarvester</code>)</li>
+<li><a href="https://github.com/smicallef/spiderfoot" rel="nofollow noopener">SpiderFoot</a> 4.0+ running on localhost:5001</li>
+<li>Access to an LLM API (OpenAI, Anthropic, or local model via Ollama)</li>
+<li>Optional: Maltego CE for graph visualization of correlation results</li>
+<li>Optional: API keys for Shodan, VirusTotal, HaveIBeenPwned, Hunter.io</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-legal-ethical-requirements">Legal &amp; Ethical Requirements</h3>
+<ul>
+<li>Obtain documented written authorization before any investigation</li>
+<li>Establish lawful basis for data processing (law enforcement, corporate policy, etc.)</li>
+<li>Define PII retention limits and data handling procedures</li>
+<li>Comply with local privacy regulations (GDPR, CCPA, etc.)</li>
+</ul>
+<h3 id="s-phase-1-multi-source-osint-collection">Phase 1 — Multi-Source OSINT Collection</h3>
+<ol start="0">
+<li><p><strong>Create the working directory for all OSINT outputs:</strong></p>
+<pre tabindex="0"><code>mkdir -p /tmp/osint</code></pre>
+</li>
+<li><p><strong>Enumerate usernames across platforms with Sherlock:</strong></p>
+<pre tabindex="0"><code>sherlock &quot;targetusername&quot; --output /tmp/osint/sherlock-results.txt --csv</code></pre>
+</li>
+<li><p><strong>Harvest emails, subdomains, and hosts with theHarvester:</strong></p>
+<pre tabindex="0"><code>theHarvester -d targetdomain.com -b all -f /tmp/osint/harvester-results.json</code></pre>
+</li>
+<li><p><strong>Run a SpiderFoot passive scan via REST API:</strong></p>
+<pre tabindex="0"><code>curl -s http://localhost:5001/api/scan/start \
+  -d &quot;scanname=target-recon&amp;scantarget=targetdomain.com&amp;usecase=passive&quot; \
+  | jq '.scanid'</code></pre>
+</li>
+<li><p><strong>Export SpiderFoot results when scan completes:</strong></p>
+<pre tabindex="0"><code>SCAN_ID=&quot;&lt;scanid_from_step_3&gt;&quot;
+curl -s &quot;http://localhost:5001/api/scan/${SCAN_ID}/results?type=all&quot; \
+  -o /tmp/osint/spiderfoot-results.json</code></pre>
+</li>
+<li><p><strong>Query breach databases for email exposure (example with HIBP API):</strong></p>
+<pre tabindex="0"><code>curl -s -H &quot;hibp-api-key: ${HIBP_KEY}&quot; \
+  -H &quot;User-Agent: OSINT-Correlation-Skill&quot; \
+  &quot;https://haveibeenpwned.com/api/v3/breachedaccount/target@example.com&quot; \
+  -o /tmp/osint/breach-results.json</code></pre>
+</li>
+</ol>
+<h3 id="s-phase-2-data-normalization">Phase 2 — Data Normalization</h3>
+<ol start="6">
+<li><p><strong>Normalize all collected data into a common schema.</strong> Create a unified JSON structure that tags each finding with its source, timestamp, and data type:</p>
+<pre tabindex="0"><code>cat &gt; /tmp/osint/normalize.py &lt;&lt; 'EOF'
+import json, csv, sys, os
+from datetime import datetime
+
+findings = []
+
+# Normalize Sherlock CSV results
+sherlock_path = &quot;/tmp/osint/sherlock-results.txt&quot;
+if os.path.exists(sherlock_path):
+    with open(sherlock_path) as f:
+        for row in csv.DictReader(f):
+            findings.append({
+                &quot;source&quot;: &quot;sherlock&quot;,
+                &quot;type&quot;: &quot;social_profile&quot;,
+                &quot;platform&quot;: row.get(&quot;name&quot;, &quot;&quot;),
+                &quot;url&quot;: row.get(&quot;url_user&quot;, &quot;&quot;),
+                &quot;username&quot;: row.get(&quot;username&quot;, &quot;&quot;),
+                &quot;status&quot;: row.get(&quot;status&quot;, &quot;&quot;),
+                &quot;collected_at&quot;: datetime.utcnow().isoformat()
+            })
+
+# Normalize theHarvester JSON results
+harvester_path = &quot;/tmp/osint/harvester-results.json&quot;
+if os.path.exists(harvester_path):
+    with open(harvester_path) as f:
+        data = json.load(f)
+        for email in data.get(&quot;emails&quot;, []):
+            findings.append({
+                &quot;source&quot;: &quot;theHarvester&quot;,
+                &quot;type&quot;: &quot;email&quot;,
+                &quot;value&quot;: email,
+                &quot;collected_at&quot;: datetime.utcnow().isoformat()
+            })
+        for host in data.get(&quot;hosts&quot;, []):
+            findings.append({
+                &quot;source&quot;: &quot;theHarvester&quot;,
+                &quot;type&quot;: &quot;hostname&quot;,
+                &quot;value&quot;: host,
+                &quot;collected_at&quot;: datetime.utcnow().isoformat()
+            })
+
+# Normalize SpiderFoot results
+sf_path = &quot;/tmp/osint/spiderfoot-results.json&quot;
+if os.path.exists(sf_path):
+    with open(sf_path) as f:
+        for item in json.load(f):
+            findings.append({
+                &quot;source&quot;: &quot;spiderfoot&quot;,
+                &quot;type&quot;: item.get(&quot;type&quot;, &quot;unknown&quot;),
+                &quot;value&quot;: item.get(&quot;data&quot;, &quot;&quot;),
+                &quot;module&quot;: item.get(&quot;module&quot;, &quot;&quot;),
+                &quot;collected_at&quot;: datetime.utcnow().isoformat()
+            })
+
+with open(&quot;/tmp/osint/normalized-findings.json&quot;, &quot;w&quot;) as f:
+    json.dump(findings, f, indent=2)
+
+print(f&quot;Normalized {len(findings)} findings from {len(set(f['source'] for f in findings))} sources&quot;)
+EOF
+python3 /tmp/osint/normalize.py</code></pre>
+</li>
+</ol>
+<h3 id="s-phase-3-ai-driven-correlation">Phase 3 — AI-Driven Correlation</h3>
+<ol start="7">
+<li><p><strong>Send normalized findings to an LLM for cross-source correlation analysis:</strong></p>
+<pre tabindex="0"><code>cat &gt; /tmp/osint/correlate.py &lt;&lt; 'PYEOF'
+import json, os
+from openai import OpenAI  # or anthropic, ollama, etc.
+
+client = OpenAI(api_key=os.environ[&quot;OPENAI_API_KEY&quot;])
+
+with open(&quot;/tmp/osint/normalized-findings.json&quot;) as f:
+    findings = json.load(f)
+
+correlation_prompt = f&quot;&quot;&quot;You are an OSINT analyst. Analyze these findings collected
+from multiple sources and produce a correlation report.
+
+For each identity or entity you detect:
+1. List all linked accounts/profiles with the evidence connecting them.
+2. Assign a confidence score (0.0-1.0) for each linkage based on:
+   - Exact username match across platforms (high)
+   - Similar usernames with shared metadata (medium)
+   - Same email in breach data and registration (high)
+   - Co-occurring infrastructure (IP, domain) (medium)
+   - Temporal correlation of account creation dates (low-medium)
+3. Identify contradictions or potential false positives.
+4. Flag high-risk exposures (breached credentials, PII leaks, infrastructure overlaps).
+5. Produce a structured JSON report.
+
+Raw findings:
+{json.dumps(findings[:500], indent=2)}
+&quot;&quot;&quot;
+
+response = client.chat.completions.create(
+    model=&quot;gpt-4o&quot;,
+    messages=[
+        {&quot;role&quot;: &quot;system&quot;, &quot;content&quot;: &quot;You are an expert OSINT analyst specializing in identity correlation and link analysis.&quot;},
+        {&quot;role&quot;: &quot;user&quot;, &quot;content&quot;: correlation_prompt}
+    ],
+    temperature=0.1,
+    response_format={&quot;type&quot;: &quot;json_object&quot;}
+)
+
+report = json.loads(response.choices[0].message.content)
+
+with open(&quot;/tmp/osint/correlation-report.json&quot;, &quot;w&quot;) as f:
+    json.dump(report, f, indent=2)
+
+print(json.dumps(report, indent=2))
+PYEOF
+python3 /tmp/osint/correlate.py</code></pre>
+</li>
+<li><p><strong>Perform entity resolution — deduplicate and merge related identities:</strong></p>
+<pre tabindex="0"><code>cat &gt; /tmp/osint/resolve.py &lt;&lt; 'PYEOF'
+import json
+
+with open(&quot;/tmp/osint/correlation-report.json&quot;) as f:
+    report = json.load(f)
+
+# Extract entities and build a link graph
+entities = report.get(&quot;entities&quot;, [])
+print(f&quot;Identified {len(entities)} distinct entities&quot;)
+for entity in entities:
+    name = entity.get(&quot;identifier&quot;, &quot;unknown&quot;)
+    confidence = entity.get(&quot;confidence&quot;, 0)
+    links = entity.get(&quot;linked_accounts&quot;, [])
+    risk = entity.get(&quot;risk_level&quot;, &quot;unknown&quot;)
+    print(f&quot;  [{confidence:.0%}] {name} — {len(links)} linked accounts — risk: {risk}&quot;)
+PYEOF
+python3 /tmp/osint/resolve.py</code></pre>
+</li>
+</ol>
+<h3 id="s-phase-4-reporting-and-visualization">Phase 4 — Reporting and Visualization</h3>
+<ol start="9">
+<li><p><strong>Generate a final intelligence profile in Markdown:</strong></p>
+<pre tabindex="0"><code>cat &gt; /tmp/osint/report.py &lt;&lt; 'PYEOF'
+import json
+from datetime import datetime
+
+with open(&quot;/tmp/osint/correlation-report.json&quot;) as f:
+    report = json.load(f)
+
+md = f&quot;# OSINT Correlation Report\n\n&quot;
+md += f&quot;**Generated:** {datetime.utcnow().isoformat()}Z\n\n&quot;
+md += &quot;## Entity Profiles\n\n&quot;
+
+for entity in report.get(&quot;entities&quot;, []):
+    eid = entity.get(&quot;identifier&quot;, &quot;Unknown&quot;)
+    conf = entity.get(&quot;confidence&quot;, 0)
+    md += f&quot;### {eid} (Confidence: {conf:.0%})\n\n&quot;
+    md += &quot;| Source | Platform | Evidence |\n|--------|----------|----------|\n&quot;
+    for link in entity.get(&quot;linked_accounts&quot;, []):
+        md += f&quot;| {link.get('source','')} | {link.get('platform','')} | {link.get('evidence','')} |\n&quot;
+    md += f&quot;\n**Risk Level:** {entity.get('risk_level', 'N/A')}\n\n&quot;
+    for flag in entity.get(&quot;flags&quot;, []):
+        md += f&quot;- ⚠️ {flag}\n&quot;
+    md += &quot;\n&quot;
+
+with open(&quot;/tmp/osint/intelligence-profile.md&quot;, &quot;w&quot;) as f:
+    f.write(md)
+
+print(&quot;Report written to /tmp/osint/intelligence-profile.md&quot;)
+PYEOF
+python3 /tmp/osint/report.py</code></pre>
+</li>
+<li><p><strong>Optional — Import correlation graph into Maltego for visualization:</strong></p>
+<pre tabindex="0"><code># Export entities as Maltego-compatible CSV for manual import
+cat &gt; /tmp/osint/maltego_export.py &lt;&lt; 'PYEOF'
+import json, csv
+
+with open(&quot;/tmp/osint/correlation-report.json&quot;) as f:
+    report = json.load(f)
+
+with open(&quot;/tmp/osint/maltego-import.csv&quot;, &quot;w&quot;, newline=&quot;&quot;) as f:
+    writer = csv.writer(f)
+    writer.writerow([&quot;Entity Type&quot;, &quot;Value&quot;, &quot;Linked To&quot;, &quot;Link Label&quot;, &quot;Confidence&quot;])
+    for entity in report.get(&quot;entities&quot;, []):
+        for link in entity.get(&quot;linked_accounts&quot;, []):
+            writer.writerow([
+                link.get(&quot;type&quot;, &quot;Alias&quot;),
+                link.get(&quot;value&quot;, &quot;&quot;),
+                entity.get(&quot;identifier&quot;, &quot;&quot;),
+                link.get(&quot;evidence&quot;, &quot;&quot;),
+                link.get(&quot;confidence&quot;, &quot;&quot;)
+            ])
+
+print(&quot;Maltego CSV exported to /tmp/osint/maltego-import.csv&quot;)
+PYEOF
+python3 /tmp/osint/maltego_export.py</code></pre>
+</li>
+</ol>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Concept</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Cross-Source Correlation</td>
+<td>Matching identifiers (usernames, emails, IPs) across independent OSINT sources to establish entity linkage</td>
+</tr>
+<tr>
+<td>Confidence Scoring</td>
+<td>Assigning probabilistic confidence (0.0–1.0) to each linkage based on evidence strength and corroboration</td>
+</tr>
+<tr>
+<td>Entity Resolution</td>
+<td>Deduplicating and merging records that refer to the same real-world entity across fragmented datasets</td>
+</tr>
+<tr>
+<td>False Positive Detection</td>
+<td>Using AI reasoning to identify coincidental matches versus genuine identity links</td>
+</tr>
+<tr>
+<td>Multi-Vector Intelligence</td>
+<td>Combining findings from social media, DNS, breach data, and infrastructure into a single threat picture</td>
+</tr>
+<tr>
+<td>Link Analysis</td>
+<td>Graph-based examination of relationships between entities, accounts, and infrastructure</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Tool</th>
+<th>Role in Workflow</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Sherlock</td>
+<td>Username enumeration across 400+ social platforms</td>
+</tr>
+<tr>
+<td>theHarvester</td>
+<td>Email, subdomain, and host discovery from public sources</td>
+</tr>
+<tr>
+<td>SpiderFoot</td>
+<td>Automated OSINT collection across 200+ modules</td>
+</tr>
+<tr>
+<td>Maltego</td>
+<td>Graph-based visualization of entity relationships</td>
+</tr>
+<tr>
+<td>LLM API (GPT-4, Claude, Ollama)</td>
+<td>Cross-source reasoning, pattern detection, and confidence scoring</td>
+</tr>
+<tr>
+<td>HaveIBeenPwned</td>
+<td>Breach exposure and credential leak detection</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<ul>
+<li><strong>Threat Actor Attribution:</strong> Correlate a suspicious username found in a phishing campaign with social media profiles, domain registrations, and breach data to build an attribution profile.</li>
+<li><strong>Attack Surface Mapping:</strong> Link discovered subdomains, emails, and employee social accounts to understand an organization&#39;s full external exposure.</li>
+<li><strong>Insider Threat Investigation:</strong> Cross-reference an employee&#39;s known accounts with dark web marketplace activity and breach databases.</li>
+<li><strong>Brand Impersonation Detection:</strong> Identify accounts across platforms mimicking a target brand by correlating registration patterns, naming conventions, and temporal signals.</li>
+</ul>
+<h2 id="s-output-format">Output Format</h2>
+<p>The final output is a structured JSON correlation report and a Markdown intelligence profile containing:</p>
+<pre tabindex="0"><code>{
+  &quot;meta&quot;: {
+    &quot;target&quot;: &quot;targetdomain.com&quot;,
+    &quot;sources_used&quot;: [&quot;sherlock&quot;, &quot;theHarvester&quot;, &quot;spiderfoot&quot;, &quot;hibp&quot;],
+    &quot;total_findings&quot;: 247,
+    &quot;generated_at&quot;: &quot;2025-01-15T14:30:00Z&quot;
+  },
+  &quot;entities&quot;: [
+    {
+      &quot;identifier&quot;: &quot;john.target&quot;,
+      &quot;confidence&quot;: 0.92,
+      &quot;linked_accounts&quot;: [
+        {
+          &quot;source&quot;: &quot;sherlock&quot;,
+          &quot;platform&quot;: &quot;GitHub&quot;,
+          &quot;value&quot;: &quot;john.target&quot;,
+          &quot;evidence&quot;: &quot;Exact username match, bio references targetdomain.com&quot;,
+          &quot;confidence&quot;: 0.95
+        }
+      ],
+      &quot;risk_level&quot;: &quot;high&quot;,
+      &quot;flags&quot;: [
+        &quot;Credentials exposed in 2 breaches (2022, 2023)&quot;,
+        &quot;Admin email for targetdomain.com found in public WHOIS&quot;
+      ]
+    }
+  ],
+  &quot;contradictions&quot;: [],
+  &quot;recommendations&quot;: []
+}</code></pre>
+<h2 id="s-verification">Verification</h2>
+<ul>
+<li>Confirm that each linked account has been independently verified against at least two sources before assigning confidence &gt; 0.8.</li>
+<li>Cross-check AI-generated correlations manually for a random sample (10–20%) to validate accuracy.</li>
+<li>Verify that no false positives from common usernames (e.g., &quot;admin&quot;, &quot;test&quot;) inflated entity profiles.</li>
+<li>Ensure breach data timestamps are current and from reputable aggregators.</li>
+<li>Validate that the final report does not include stale or retracted OSINT data.</li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/threat-intelligence">Threat intelligence</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>performing-ai-driven-osint-correlation</code></li>
+<li>MITRE ATT&amp;CK: T1591, T1592, T1593, T1589, T1595</li>
+<li>NIST CSF: ID.RA-01, ID.RA-05, DE.CM-01, DE.AE-02</li>
+<li>Tools: <a href="/wiki/security-tools#t-sherlock">Sherlock</a>, <a href="/wiki/security-tools#t-theharvester">theHarvester</a>, <a href="/wiki/security-tools#t-spiderfoot">SpiderFoot</a>, <a href="/wiki/security-tools#t-maltego">Maltego</a>, <a href="/wiki/security-tools#t-llm-api-gpt-4-claude-ollama">LLM API (GPT-4, Claude, Ollama)</a>, <a href="/wiki/security-tools#t-haveibeenpwned">HaveIBeenPwned</a></li>
+<li><a href="/skills/performing-ai-driven-osint-correlation/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/performing-osint-with-spiderfoot">Performing OSINT with SpiderFoot</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/building-threat-actor-profile-from-osint">Building Threat Actor Profile from OSINT</a></li><li><a href="/wiki/guides/collecting-open-source-intelligence">Collecting Open-Source Intelligence</a></li><li><a href="/wiki/guides/monitoring-darkweb-sources">Monitoring Dark Web Sources</a></li><li><a href="/wiki/guides/conducting-external-reconnaissance-with-osint">Conducting External Reconnaissance with OSINT</a> <span class="badge">Authorized testing</span></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

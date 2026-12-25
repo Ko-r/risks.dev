@@ -1,0 +1,397 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Deploying Tailscale for Zero Trust VPN | risks.dev</title>
+<meta name="description" content="Deploys and configures Tailscale (or self-hosted Headscale) as a WireGuard-based zero trust mesh VPN, setting up identity-aware ACLs, exit nodes,...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/deploying-tailscale-for-zero-trust-vpn">
+<meta property="og:title" content="Deploying Tailscale for Zero Trust VPN | risks.dev">
+<meta property="og:description" content="Deploys and configures Tailscale (or self-hosted Headscale) as a WireGuard-based zero trust mesh VPN, setting up identity-aware ACLs, exit nodes,...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/deploying-tailscale-for-zero-trust-vpn">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/zero-trust-architecture">Zero trust architecture</a></nav>
+<h1>Deploying Tailscale for Zero Trust VPN</h1>
+<p class="lead">Deploys and configures Tailscale (or self-hosted Headscale) as a WireGuard-based zero trust mesh VPN, setting up identity-aware ACLs, exit nodes, subnet routers, and MagicDNS for encrypted peer-to-peer connectivity. Use when replacing traditional VPN servers with an identity-authenticated mesh network or enforcing granular per-device access control lists.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-architecture">Architecture</a></li><li><a href="#s-installation-and-setup">Installation and Setup</a></li><li><a href="#s-access-control-lists-acls">Access Control Lists (ACLs)</a></li><li><a href="#s-exit-nodes-and-subnet-routing">Exit Nodes and Subnet Routing</a></li><li><a href="#s-tailscale-ssh-zero-trust-ssh">Tailscale SSH (Zero Trust SSH)</a></li><li><a href="#s-magicdns-configuration">MagicDNS Configuration</a></li><li><a href="#s-self-hosted-with-headscale">Self-Hosted with Headscale</a></li><li><a href="#s-security-hardening">Security Hardening</a></li><li><a href="#s-monitoring-and-observability">Monitoring and Observability</a></li><li><a href="#s-integration-patterns">Integration Patterns</a></li><li><a href="#s-references">References</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 19, 2026: installs now use fixed versions and check downloads before running them.</p>
+</blockquote>
+<h2 id="s-overview">Overview</h2>
+<p>Tailscale is a zero trust mesh VPN built on WireGuard that creates encrypted peer-to-peer connections between devices without requiring traditional VPN servers or complex network configuration. Every connection in a Tailscale network (tailnet) is end-to-end encrypted using WireGuard&#39;s Noise protocol framework with Curve25519 key exchange. Tailscale implements zero trust networking by authenticating every connection request through identity providers, enforcing granular Access Control Lists (ACLs), and supporting features like exit nodes, subnet routers, MagicDNS, and Tailscale SSH. For organizations preferring self-hosted infrastructure, Headscale provides an open-source implementation of the Tailscale control server.</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When deploying or configuring deploying tailscale for zero trust vpn capabilities in your environment</li>
+<li>When establishing security controls aligned to compliance requirements</li>
+<li>When building or improving security architecture for this domain</li>
+<li>When conducting security assessments that require this implementation</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Identity provider (Okta, Azure AD, Google Workspace, GitHub, or OIDC-compatible)</li>
+<li>Devices running supported OS (Linux, Windows, macOS, iOS, Android, FreeBSD)</li>
+<li>Administrative access to configure DNS and firewall rules</li>
+<li>Understanding of WireGuard protocol fundamentals</li>
+<li>Network planning documentation for subnet routing requirements</li>
+</ul>
+<h2 id="s-architecture">Architecture</h2>
+<pre tabindex="0"><code>                    Tailscale Coordination Server
+                    (or self-hosted Headscale)
+                           |
+                    Key Distribution
+                    &amp; NAT Traversal
+                           |
+         +-----------------+-----------------+
+         |                 |                 |
+    +----+----+      +----+----+      +----+----+
+    | Node A  |&lt;----&gt;| Node B  |&lt;----&gt;| Node C  |
+    | (Linux) |      | (macOS) |      |(Windows)|
+    +---------+      +---------+      +---------+
+    WireGuard         WireGuard        WireGuard
+    Encrypted         Encrypted        Encrypted
+    P2P Tunnel        P2P Tunnel       P2P Tunnel
+
+    Each node connects directly to every other node.
+    DERP relay servers used only when direct P2P fails.</code></pre>
+<h2 id="s-installation-and-setup">Installation and Setup</h2>
+<h3 id="s-linux-installation">Linux Installation</h3>
+<pre tabindex="0"><code># Debian/Ubuntu: download Tailscale's signing key and check its fingerprint
+. /etc/os-release
+curl -fsSL &quot;https://pkgs.tailscale.com/stable/$ID/$VERSION_CODENAME.noarmor.gpg&quot; -o tailscale.gpg
+gpg --show-keys --with-fingerprint tailscale.gpg
+# Stop unless it shows: 2596 A99E AAB3 3821 893C  0A79 458C A832 957F 5868
+
+# Trust the key, add the signed repository and install
+sudo install -m 644 tailscale.gpg /usr/share/keyrings/tailscale-archive-keyring.gpg
+curl -fsSL &quot;https://pkgs.tailscale.com/stable/$ID/$VERSION_CODENAME.tailscale-keyring.list&quot; | \
+  sudo tee /etc/apt/sources.list.d/tailscale.list
+sudo apt-get update &amp;&amp; sudo apt-get install -y tailscale
+# Other systems: https://tailscale.com/download/linux
+
+# Start Tailscale and authenticate
+sudo tailscale up
+
+# Check connection status
+tailscale status
+
+# View assigned IP address
+tailscale ip -4
+tailscale ip -6</code></pre>
+<h3 id="s-windows-macos-installation">Windows / macOS Installation</h3>
+<pre tabindex="0"><code># Windows: Download from https://tailscale.com/download/windows
+# macOS: Install via Homebrew
+brew install --cask tailscale
+
+# Or download from https://tailscale.com/download/mac</code></pre>
+<h3 id="s-docker-deployment">Docker Deployment</h3>
+<pre tabindex="0"><code># docker-compose.yml for Tailscale sidecar
+version: '3.8'
+services:
+  tailscale:
+    image: tailscale/tailscale:latest
+    container_name: tailscale
+    hostname: my-service
+    environment:
+      - TS_AUTHKEY=tskey-auth-xxxxx  # Pre-auth key
+      - TS_STATE_DIR=/var/lib/tailscale
+      - TS_EXTRA_ARGS=--advertise-tags=tag:container
+    volumes:
+      - tailscale-state:/var/lib/tailscale
+      - /dev/net/tun:/dev/net/tun
+    cap_add:
+      - net_admin
+      - sys_module
+    restart: unless-stopped
+
+volumes:
+  tailscale-state:</code></pre>
+<h3 id="s-kubernetes-deployment">Kubernetes Deployment</h3>
+<pre tabindex="0"><code># Tailscale operator for Kubernetes
+apiVersion: v1
+kind: Secret
+metadata:
+  name: tailscale-auth
+  namespace: tailscale
+type: Opaque
+stringData:
+  TS_AUTHKEY: &quot;tskey-auth-xxxxx&quot;
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: tailscale
+  namespace: tailscale
+spec:
+  selector:
+    matchLabels:
+      app: tailscale
+  template:
+    metadata:
+      labels:
+        app: tailscale
+    spec:
+      containers:
+      - name: tailscale
+        image: tailscale/tailscale:latest
+        env:
+        - name: TS_AUTHKEY
+          valueFrom:
+            secretKeyRef:
+              name: tailscale-auth
+              key: TS_AUTHKEY
+        - name: TS_KUBE_SECRET
+          value: tailscale-state
+        - name: TS_USERSPACE
+          value: &quot;true&quot;
+        securityContext:
+          capabilities:
+            add: [&quot;NET_ADMIN&quot;]</code></pre>
+<h2 id="s-access-control-lists-acls">Access Control Lists (ACLs)</h2>
+<p>Tailscale ACLs define who can access what within your tailnet using a declarative JSON format. The default policy is deny-all, making it zero trust by design.</p>
+<pre tabindex="0"><code>{
+  &quot;acls&quot;: [
+    // Engineering team can access development servers
+    {
+      &quot;action&quot;: &quot;accept&quot;,
+      &quot;src&quot;: [&quot;group:engineering&quot;],
+      &quot;dst&quot;: [&quot;tag:dev-server:*&quot;]
+    },
+    // SRE team can access production infrastructure
+    {
+      &quot;action&quot;: &quot;accept&quot;,
+      &quot;src&quot;: [&quot;group:sre&quot;],
+      &quot;dst&quot;: [&quot;tag:production:22,443,8080&quot;]
+    },
+    // Database access restricted to backend services
+    {
+      &quot;action&quot;: &quot;accept&quot;,
+      &quot;src&quot;: [&quot;tag:backend&quot;],
+      &quot;dst&quot;: [&quot;tag:database:5432,3306,27017&quot;]
+    },
+    // All employees can access internal tools
+    {
+      &quot;action&quot;: &quot;accept&quot;,
+      &quot;src&quot;: [&quot;group:employees&quot;],
+      &quot;dst&quot;: [&quot;tag:internal-tools:443&quot;]
+    }
+  ],
+
+  &quot;groups&quot;: {
+    &quot;group:engineering&quot;: [&quot;user@company.com&quot;, &quot;dev@company.com&quot;],
+    &quot;group:sre&quot;: [&quot;sre@company.com&quot;, &quot;oncall@company.com&quot;],
+    &quot;group:employees&quot;: [&quot;autogroup:members&quot;]
+  },
+
+  &quot;tagOwners&quot;: {
+    &quot;tag:dev-server&quot;: [&quot;group:engineering&quot;],
+    &quot;tag:production&quot;: [&quot;group:sre&quot;],
+    &quot;tag:backend&quot;: [&quot;group:sre&quot;],
+    &quot;tag:database&quot;: [&quot;group:sre&quot;],
+    &quot;tag:internal-tools&quot;: [&quot;group:sre&quot;],
+    &quot;tag:container&quot;: [&quot;group:sre&quot;]
+  },
+
+  &quot;ssh&quot;: [
+    {
+      &quot;action&quot;: &quot;check&quot;,
+      &quot;src&quot;: [&quot;group:sre&quot;],
+      &quot;dst&quot;: [&quot;tag:production&quot;],
+      &quot;users&quot;: [&quot;root&quot;, &quot;admin&quot;]
+    },
+    {
+      &quot;action&quot;: &quot;accept&quot;,
+      &quot;src&quot;: [&quot;group:engineering&quot;],
+      &quot;dst&quot;: [&quot;tag:dev-server&quot;],
+      &quot;users&quot;: [&quot;autogroup:nonroot&quot;]
+    }
+  ],
+
+  &quot;nodeAttrs&quot;: [
+    {
+      &quot;target&quot;: [&quot;autogroup:members&quot;],
+      &quot;attr&quot;: [&quot;funnel:deny&quot;]
+    }
+  ]
+}</code></pre>
+<h2 id="s-exit-nodes-and-subnet-routing">Exit Nodes and Subnet Routing</h2>
+<h3 id="s-configure-exit-node">Configure Exit Node</h3>
+<pre tabindex="0"><code># On the exit node machine
+sudo tailscale up --advertise-exit-node
+
+# On the client machine, use the exit node
+sudo tailscale up --exit-node=&lt;exit-node-ip&gt;
+
+# Verify exit node routing
+curl ifconfig.me  # Should show exit node's public IP</code></pre>
+<h3 id="s-subnet-router-configuration">Subnet Router Configuration</h3>
+<pre tabindex="0"><code># Advertise local subnets through Tailscale
+sudo tailscale up --advertise-routes=10.0.0.0/24,192.168.1.0/24
+
+# Enable IP forwarding on Linux
+echo 'net.ipv4.ip_forward = 1' | sudo tee -a /etc/sysctl.conf
+echo 'net.ipv6.conf.all.forwarding = 1' | sudo tee -a /etc/sysctl.conf
+sudo sysctl -p
+
+# Accept routes on client
+sudo tailscale up --accept-routes</code></pre>
+<h2 id="s-tailscale-ssh-zero-trust-ssh">Tailscale SSH (Zero Trust SSH)</h2>
+<p>Tailscale SSH replaces traditional SSH key management with identity-based access.</p>
+<pre tabindex="0"><code># Enable Tailscale SSH on a server
+sudo tailscale up --ssh
+
+# Connect using Tailscale SSH (no SSH keys needed)
+ssh user@hostname  # Authenticates via Tailscale identity
+
+# Session recording (audit logging)
+# Configure in ACL policy:
+# &quot;ssh&quot;: [{&quot;action&quot;: &quot;check&quot;, &quot;src&quot;: [...], &quot;dst&quot;: [...], &quot;users&quot;: [...]}]
+# &quot;check&quot; action requires re-authentication and records sessions</code></pre>
+<h2 id="s-magicdns-configuration">MagicDNS Configuration</h2>
+<pre tabindex="0"><code># MagicDNS is enabled by default in new tailnets
+# Access devices by hostname instead of IP
+ping my-server  # Resolves via MagicDNS
+
+# Custom DNS configuration via admin console
+# Split DNS: route specific domains to internal DNS servers
+# Global nameservers: override default DNS resolution</code></pre>
+<h2 id="s-self-hosted-with-headscale">Self-Hosted with Headscale</h2>
+<pre tabindex="0"><code># Install Headscale (open-source Tailscale control server)
+# Download a fixed release, and only install it if the SHA-256 matches
+# To use a newer release, change the version and the SHA-256 together, using the maker's release page.
+curl -fsSLO https://github.com/juanfont/headscale/releases/download/v0.29.8/headscale_0.29.8_linux_amd64
+echo &quot;4f55dc066924bdc234a4b300c7330df4fbd89d42ba180176b6335d4a3c19759b  headscale_0.29.8_linux_amd64&quot; | sha256sum -c - &amp;&amp; \
+  sudo install -m 755 headscale_0.29.8_linux_amd64 /usr/local/bin/headscale
+
+# Create configuration
+sudo mkdir -p /etc/headscale
+sudo headscale generate config &gt; /etc/headscale/config.yaml
+
+# Edit config for your environment
+# Key settings:
+#   server_url: https://headscale.example.com
+#   listen_addr: 0.0.0.0:8080
+#   private_key_path: /etc/headscale/private.key
+#   db_type: sqlite3
+#   db_path: /var/lib/headscale/db.sqlite
+
+# Start Headscale
+sudo headscale serve
+
+# Create user and pre-auth key
+headscale users create myorg
+headscale preauthkeys create --user myorg --reusable --expiration 24h
+
+# Connect Tailscale client to Headscale
+tailscale up --login-server https://headscale.example.com</code></pre>
+<h2 id="s-security-hardening">Security Hardening</h2>
+<h3 id="s-key-expiry-and-rotation">Key Expiry and Rotation</h3>
+<pre tabindex="0"><code># Set key expiry in admin console (default: 180 days)
+# Force re-authentication periodically
+
+# Disable key expiry for servers (use auth keys instead)
+sudo tailscale up --authkey=tskey-auth-xxxxx
+
+# Pre-auth keys for automated deployment
+# Create ephemeral, single-use keys for CI/CD</code></pre>
+<h3 id="s-device-authorization">Device Authorization</h3>
+<pre tabindex="0"><code>{
+  &quot;nodeAttrs&quot;: [
+    {
+      &quot;target&quot;: [&quot;autogroup:members&quot;],
+      &quot;attr&quot;: [
+        &quot;mullvad:deny&quot;,
+        &quot;funnel:deny&quot;
+      ]
+    }
+  ],
+  &quot;autoApprovers&quot;: {
+    &quot;routes&quot;: {
+      &quot;10.0.0.0/24&quot;: [&quot;group:sre&quot;],
+      &quot;192.168.0.0/16&quot;: [&quot;group:sre&quot;]
+    },
+    &quot;exitNode&quot;: [&quot;group:sre&quot;]
+  }
+}</code></pre>
+<h3 id="s-network-lock-tailnet-lock">Network Lock (Tailnet Lock)</h3>
+<pre tabindex="0"><code># Initialize network lock with signing keys
+tailscale lock init
+
+# Add trusted signing keys
+tailscale lock add nodekey:xxxxx
+
+# All new nodes require signing before joining
+# Prevents unauthorized nodes from joining the tailnet</code></pre>
+<h2 id="s-monitoring-and-observability">Monitoring and Observability</h2>
+<pre tabindex="0"><code># View network status
+tailscale status --json | jq '.Peer | to_entries[] | {name: .value.HostName, online: .value.Online, os: .value.OS}'
+
+# Check connection quality
+tailscale ping &lt;peer-ip&gt;
+
+# View network map
+tailscale netcheck
+
+# Audit logs available in Tailscale admin console
+# Integration with SIEM via webhook or API</code></pre>
+<h2 id="s-integration-patterns">Integration Patterns</h2>
+<h3 id="s-service-mesh-integration">Service Mesh Integration</h3>
+<pre tabindex="0"><code># Tailscale as sidecar for service-to-service communication
+# Each service gets a Tailscale identity
+# ACLs enforce service-to-service access policies
+
+# Example: API service can only reach database service
+# ACL: tag:api -&gt; tag:database:5432</code></pre>
+<h3 id="s-ci-cd-pipeline-integration">CI/CD Pipeline Integration</h3>
+<pre tabindex="0"><code># Use ephemeral auth keys in CI/CD
+export TS_AUTHKEY=tskey-auth-xxxxx-ephemeral
+tailscale up --authkey=$TS_AUTHKEY --hostname=ci-runner-$CI_JOB_ID
+
+# Access internal resources during build/deploy
+# Node automatically removed when container stops</code></pre>
+<h2 id="s-references">References</h2>
+<ul>
+<li><a href="https://tailscale.com/kb/" rel="nofollow noopener">Tailscale Documentation</a></li>
+<li><a href="https://tailscale.com/blog/how-tailscale-works" rel="nofollow noopener">How Tailscale Works</a></li>
+<li><a href="https://tailscale.com/kb/1018/acls/" rel="nofollow noopener">Tailscale ACL Documentation</a></li>
+<li><a href="https://github.com/juanfont/headscale" rel="nofollow noopener">Headscale - Open Source Control Server</a></li>
+<li><a href="https://www.wireguard.com/protocol/" rel="nofollow noopener">WireGuard Protocol</a></li>
+<li><a href="https://tailscale.com/kb/1193/tailscale-ssh/" rel="nofollow noopener">Tailscale SSH</a></li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/zero-trust-architecture">Zero trust architecture</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>deploying-tailscale-for-zero-trust-vpn</code></li>
+<li>MITRE ATT&amp;CK: T1133, T1078, T1021, T1572</li>
+<li>NIST CSF: PR.AA-01, PR.AA-05, PR.IR-01, GV.PO-01</li>
+<li><a href="/skills/deploying-tailscale-for-zero-trust-vpn/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/implementing-network-segmentation-with-firewall-zones">Implementing Network Segmentation with Firewall Zones</a></li><li><a href="/wiki/guides/configuring-aws-verified-access-for-ztna">Configuring AWS Verified Access for ZTNA</a></li><li><a href="/wiki/guides/configuring-zscaler-private-access-for-ztna">Configuring Zscaler Private Access for ZTNA</a></li><li><a href="/wiki/guides/deploying-cloudflare-access-for-zero-trust">Deploying Cloudflare Access for Zero Trust</a></li><li><a href="/wiki/guides/deploying-palo-alto-prisma-access-zero-trust">Deploying Palo Alto Prisma Access Zero Trust</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

@@ -1,0 +1,316 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Implementing Pod Security Admission Controller | risks.dev</title>
+<meta name="description" content="Configures and operates the Kubernetes Pod Security Admission (PSA) controller that enforces Pod Security Standards: namespace enforce/audit/warn...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/implementing-pod-security-admission-controller">
+<meta property="og:title" content="Implementing Pod Security Admission Controller | risks.dev">
+<meta property="og:description" content="Configures and operates the Kubernetes Pod Security Admission (PSA) controller that enforces Pod Security Standards: namespace enforce/audit/warn...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/implementing-pod-security-admission-controller">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/container-security">Container security</a></nav>
+<h1>Implementing Pod Security Admission Controller</h1>
+<p class="lead">Configures and operates the Kubernetes Pod Security Admission (PSA) controller that enforces Pod Security Standards: namespace enforce/audit/warn labels, cluster-wide defaults via AdmissionConfiguration, exemptions for usernames, runtime classes and namespaces, version pinning, and troubleshooting pods the controller rejected. Use when wiring PSA up on a cluster, setting cluster-wide default enforcement, exempting system namespaces, debugging why a pod was rejected or why enforcement is not firing, or reading PSA audit and warning output. Keywords: Pod Security Admission, PSA, admission controller, AdmissionConfiguration, pod-security.kubernetes.io labels, enforce audit warn, exemptions, kube-apiserver. Do not use for choosing which security profile a workload needs - use implementing-kubernetes-pod-security-standards.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-pod-security-standards">Pod Security Standards</a></li><li><a href="#s-enforcement-modes">Enforcement Modes</a></li><li><a href="#s-implementation">Implementation</a></li><li><a href="#s-dry-run-testing">Dry-Run Testing</a></li><li><a href="#s-cluster-wide-defaults-admissionconfiguration">Cluster-Wide Defaults (AdmissionConfiguration)</a></li><li><a href="#s-compliant-pod-examples">Compliant Pod Examples</a></li><li><a href="#s-migration-from-podsecuritypolicy">Migration from PodSecurityPolicy</a></li><li><a href="#s-monitoring">Monitoring</a></li><li><a href="#s-best-practices">Best Practices</a></li></ul></details>
+<h2 id="s-overview">Overview</h2>
+<p>Pod Security Admission (PSA) is a built-in Kubernetes admission controller (stable since v1.25) that enforces Pod Security Standards at the namespace level. It replaces the deprecated PodSecurityPolicy (PSP) and provides three security profiles: Privileged, Baseline, and Restricted, with three enforcement modes: enforce, audit, and warn.</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>Wiring PSA up on a cluster for the first time</li>
+<li>Setting cluster-wide default enforcement via <code>AdmissionConfiguration</code></li>
+<li>Exempting system namespaces, service accounts, or runtime classes from enforcement</li>
+<li>Debugging why a pod was rejected, or why enforcement is silently not firing</li>
+<li>Staging a safe rollout: <code>warn</code> and <code>audit</code> first, <code>enforce</code> once violations reach zero</li>
+<li>Pulling PSA violations out of the kube-apiserver audit log</li>
+</ul>
+<p><strong>Not this skill:</strong> deciding which profile a workload should run under, or what
+<code>securityContext</code> changes Restricted demands. Use
+<a href="/wiki/guides/implementing-kubernetes-pod-security-standards">implementing-kubernetes-pod-security-standards</a>.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Kubernetes v1.25+ (PSA is stable/GA)</li>
+<li>kubectl with cluster-admin access</li>
+<li>No dependency on external tools - PSA is built into kube-apiserver</li>
+</ul>
+<h2 id="s-pod-security-standards">Pod Security Standards</h2>
+<h3 id="s-privileged-profile">Privileged Profile</h3>
+<ul>
+<li><strong>Unrestricted</strong> - No restrictions applied</li>
+<li>Use case: System-level pods (kube-system, monitoring)</li>
+</ul>
+<h3 id="s-baseline-profile">Baseline Profile</h3>
+<ul>
+<li><strong>Minimally restrictive</strong> - Prevents known privilege escalation</li>
+<li>Blocks: privileged containers, hostPID, hostIPC, hostNetwork, hostPorts, certain volume types, adding capabilities beyond runtime defaults</li>
+</ul>
+<h3 id="s-restricted-profile">Restricted Profile</h3>
+<ul>
+<li><strong>Heavily restricted</strong> - Follows security best practices</li>
+<li>Requires: non-root, drop ALL capabilities, seccomp RuntimeDefault, read-only root filesystem considerations</li>
+<li>Blocks: Everything in Baseline plus running as root, privilege escalation, non-approved volume types</li>
+</ul>
+<h2 id="s-enforcement-modes">Enforcement Modes</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Mode</th>
+<th>Behavior</th>
+<th>Use Case</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>enforce</td>
+<td>Reject pods violating policy</td>
+<td>Production enforcement</td>
+</tr>
+<tr>
+<td>audit</td>
+<td>Log violations to audit log</td>
+<td>Pre-enforcement assessment</td>
+</tr>
+<tr>
+<td>warn</td>
+<td>Show warnings to user</td>
+<td>Developer feedback</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-implementation">Implementation</h2>
+<h3 id="s-apply-to-namespace-via-labels">Apply to Namespace via Labels</h3>
+<pre tabindex="0"><code># Restricted enforcement with audit and warn
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: production
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: v1.28
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/audit-version: v1.28
+    pod-security.kubernetes.io/warn: restricted
+    pod-security.kubernetes.io/warn-version: v1.28</code></pre>
+<pre tabindex="0"><code># Baseline enforcement for staging
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: staging
+  labels:
+    pod-security.kubernetes.io/enforce: baseline
+    pod-security.kubernetes.io/enforce-version: v1.28
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/audit-version: v1.28
+    pod-security.kubernetes.io/warn: restricted
+    pod-security.kubernetes.io/warn-version: v1.28</code></pre>
+<pre tabindex="0"><code># Privileged for system namespaces
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: kube-system
+  labels:
+    pod-security.kubernetes.io/enforce: privileged</code></pre>
+<h3 id="s-apply-labels-with-kubectl">Apply Labels with kubectl</h3>
+<pre tabindex="0"><code># Set restricted enforcement
+kubectl label namespace production \
+  pod-security.kubernetes.io/enforce=restricted \
+  pod-security.kubernetes.io/enforce-version=v1.28 \
+  pod-security.kubernetes.io/audit=restricted \
+  pod-security.kubernetes.io/warn=restricted
+
+# Set baseline enforcement
+kubectl label namespace staging \
+  pod-security.kubernetes.io/enforce=baseline \
+  pod-security.kubernetes.io/audit=restricted \
+  pod-security.kubernetes.io/warn=restricted
+
+# Check current labels
+kubectl get namespace production -o jsonpath='{.metadata.labels}' | jq .</code></pre>
+<h2 id="s-dry-run-testing">Dry-Run Testing</h2>
+<pre tabindex="0"><code># Test what would happen with restricted policy on a namespace
+kubectl label --dry-run=server --overwrite namespace staging \
+  pod-security.kubernetes.io/enforce=restricted
+
+# Output shows existing pods that would violate the policy
+# Warning: existing pods in namespace &quot;staging&quot; violate the new PodSecurity enforce level &quot;restricted:latest&quot;</code></pre>
+<h2 id="s-cluster-wide-defaults-admissionconfiguration">Cluster-Wide Defaults (AdmissionConfiguration)</h2>
+<pre tabindex="0"><code># /etc/kubernetes/psa-config.yaml
+apiVersion: apiserver.config.k8s.io/v1
+kind: AdmissionConfiguration
+plugins:
+  - name: PodSecurity
+    configuration:
+      apiVersion: pod-security.admission.config.k8s.io/v1
+      kind: PodSecurityConfiguration
+      defaults:
+        enforce: baseline
+        enforce-version: latest
+        audit: restricted
+        audit-version: latest
+        warn: restricted
+        warn-version: latest
+      exemptions:
+        usernames: []
+        runtimeClasses: []
+        namespaces:
+          - kube-system
+          - kube-public
+          - kube-node-lease
+          - calico-system
+          - gatekeeper-system
+          - monitoring
+          - falco</code></pre>
+<h3 id="s-apply-to-api-server">Apply to API Server</h3>
+<pre tabindex="0"><code># Add to kube-apiserver manifests
+# /etc/kubernetes/manifests/kube-apiserver.yaml
+spec:
+  containers:
+  - command:
+    - kube-apiserver
+    - --admission-control-config-file=/etc/kubernetes/psa-config.yaml
+    volumeMounts:
+    - name: psa-config
+      mountPath: /etc/kubernetes/psa-config.yaml
+      readOnly: true
+  volumes:
+  - name: psa-config
+    hostPath:
+      path: /etc/kubernetes/psa-config.yaml
+      type: File</code></pre>
+<h2 id="s-compliant-pod-examples">Compliant Pod Examples</h2>
+<h3 id="s-restricted-compliant-pod">Restricted-Compliant Pod</h3>
+<pre tabindex="0"><code>apiVersion: v1
+kind: Pod
+metadata:
+  name: restricted-pod
+  namespace: production
+spec:
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
+    runAsGroup: 3000
+    fsGroup: 2000
+    seccompProfile:
+      type: RuntimeDefault
+  automountServiceAccountToken: false
+  containers:
+    - name: app
+      image: myregistry/myapp:v1.0.0
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop:
+            - ALL
+      resources:
+        limits:
+          cpu: 500m
+          memory: 256Mi
+        requests:
+          cpu: 100m
+          memory: 128Mi
+      volumeMounts:
+        - name: tmp
+          mountPath: /tmp
+  volumes:
+    - name: tmp
+      emptyDir: {}</code></pre>
+<h3 id="s-baseline-compliant-pod">Baseline-Compliant Pod</h3>
+<pre tabindex="0"><code>apiVersion: v1
+kind: Pod
+metadata:
+  name: baseline-pod
+  namespace: staging
+spec:
+  containers:
+    - name: app
+      image: myregistry/myapp:v1.0.0
+      securityContext:
+        allowPrivilegeEscalation: false
+      resources:
+        limits:
+          cpu: 500m
+          memory: 256Mi</code></pre>
+<h2 id="s-migration-from-podsecuritypolicy">Migration from PodSecurityPolicy</h2>
+<h3 id="s-step-1-audit-current-state">Step 1: Audit Current State</h3>
+<pre tabindex="0"><code># Check existing PSPs
+kubectl get psp
+
+# Check which service accounts use which PSP
+kubectl get clusterrolebinding -o json | \
+  jq '.items[] | select(.roleRef.name | startswith(&quot;psp-&quot;)) | {name: .metadata.name, subjects: .subjects}'</code></pre>
+<h3 id="s-step-2-map-psp-to-psa-profiles">Step 2: Map PSP to PSA Profiles</h3>
+<pre tabindex="0"><code># For each namespace, determine required PSA level
+for ns in $(kubectl get ns -o jsonpath='{.items[*].metadata.name}'); do
+  echo &quot;Namespace: $ns&quot;
+  kubectl label --dry-run=server namespace $ns \
+    pod-security.kubernetes.io/enforce=restricted 2&gt;&amp;1 | head -5
+done</code></pre>
+<h3 id="s-step-3-apply-psa-labels-audit-first">Step 3: Apply PSA Labels (Audit First)</h3>
+<pre tabindex="0"><code># Start with audit mode
+kubectl label namespace production \
+  pod-security.kubernetes.io/audit=restricted \
+  pod-security.kubernetes.io/warn=restricted</code></pre>
+<h3 id="s-step-4-review-and-fix-violations">Step 4: Review and Fix Violations</h3>
+<pre tabindex="0"><code># Check audit logs for violations
+kubectl get events --field-selector reason=FailedCreate -A</code></pre>
+<h3 id="s-step-5-enable-enforcement">Step 5: Enable Enforcement</h3>
+<pre tabindex="0"><code>kubectl label namespace production \
+  pod-security.kubernetes.io/enforce=restricted</code></pre>
+<h2 id="s-monitoring">Monitoring</h2>
+<pre tabindex="0"><code># Check PSA violations in events
+kubectl get events --all-namespaces --field-selector reason=FailedCreate
+
+# Check audit logs
+kubectl logs -n kube-system kube-apiserver-* | grep &quot;pod-security.kubernetes.io&quot;
+
+# List namespace PSA labels
+kubectl get namespaces -L pod-security.kubernetes.io/enforce</code></pre>
+<h2 id="s-best-practices">Best Practices</h2>
+<ol>
+<li><strong>Start with audit+warn</strong> before enforce to assess impact</li>
+<li><strong>Use dry-run</strong> to test enforcement before applying</li>
+<li><strong>Exempt system namespaces</strong> (kube-system, monitoring) in cluster defaults</li>
+<li><strong>Pin version</strong> (enforce-version) for predictable behavior across upgrades</li>
+<li><strong>Set cluster-wide baseline</strong> as default, then restrict specific namespaces</li>
+<li><strong>Combine with Gatekeeper</strong> for additional custom policies beyond PSA</li>
+<li><strong>Use restricted profile</strong> for all production workloads</li>
+<li><strong>Document exemptions</strong> with clear justification</li>
+</ol>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/container-security">Container security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>implementing-pod-security-admission-controller</code></li>
+<li>MITRE ATT&amp;CK: T1610, T1611, T1609, T1525</li>
+<li>NIST CSF: PR.PS-01, PR.IR-01, ID.AM-08, DE.CM-01</li>
+<li><a href="/skills/implementing-pod-security-admission-controller/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/implementing-kubernetes-pod-security-standards">Implementing Kubernetes Pod Security Standards</a></li><li><a href="/wiki/guides/securing-kubernetes-on-cloud">Securing Kubernetes on Cloud</a></li><li><a href="/wiki/guides/auditing-kubernetes-rbac-privilege-escalation">Auditing Kubernetes RBAC Privilege Escalation</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/benchmarking-kubernetes-with-kube-bench">Benchmarking Kubernetes with kube-bench</a></li><li><a href="/wiki/guides/detecting-container-drift-at-runtime">Detecting Container Drift at Runtime</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

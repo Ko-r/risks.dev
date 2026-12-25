@@ -1,0 +1,346 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Building Adversary Infrastructure Tracking System | risks.dev</title>
+<meta name="description" content="Build an automated adversary infrastructure tracking system in Python (dnspython, python-whois, shodan, networkx) that pivots across passive DNS,...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/building-adversary-infrastructure-tracking-system">
+<meta property="og:title" content="Building Adversary Infrastructure Tracking System | risks.dev">
+<meta property="og:description" content="Build an automated adversary infrastructure tracking system in Python (dnspython, python-whois, shodan, networkx) that pivots across passive DNS,...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/building-adversary-infrastructure-tracking-system">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/threat-intelligence">Threat intelligence</a></nav>
+<h1>Building Adversary Infrastructure Tracking System</h1>
+<p class="lead">Build an automated adversary infrastructure tracking system in Python (dnspython, python-whois, shodan, networkx) that pivots across passive DNS, certificate transparency logs, WHOIS records, and IP enrichment to map threat-actor C2 networks and flag newly registered domains matching known patterns. Use when pivoting from known indicators to discover related C2 infrastructure or maintaining a continuously updated map of a threat actor's network.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-validation-criteria">Validation Criteria</a></li><li><a href="#s-references">References</a></li></ul></details>
+<h2 id="s-overview">Overview</h2>
+<p>Adversary infrastructure tracking uses passive DNS records, certificate transparency logs, WHOIS registration data, and IP enrichment to discover, map, and monitor threat actor command-and-control (C2) networks. Attackers frequently reuse hosting providers, registrars, SSL certificates, and naming patterns across campaigns, enabling analysts to pivot from known indicators to discover new infrastructure. This skill covers building an automated tracking system that identifies infrastructure relationships, detects newly registered domains matching adversary patterns, and maintains a continuously updated map of threat actor networks.</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When deploying or configuring building adversary infrastructure tracking system capabilities in your environment</li>
+<li>When establishing security controls aligned to compliance requirements</li>
+<li>When building or improving security architecture for this domain</li>
+<li>When conducting security assessments that require this implementation</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Python 3.9+ with <code>requests</code>, <code>dnspython</code>, <code>python-whois</code>, <code>shodan</code>, <code>networkx</code> libraries</li>
+<li>API keys: SecurityTrails, PassiveTotal/RiskIQ, Shodan, VirusTotal</li>
+<li>Access to passive DNS data sources</li>
+<li>Understanding of DNS infrastructure, hosting, and domain registration</li>
+<li>Graph database (Neo4j) or NetworkX for relationship visualization</li>
+</ul>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<h3 id="s-passive-dns">Passive DNS</h3>
+<p>Passive DNS captures historical DNS resolution data, recording which domains resolved to which IPs and when. Unlike active DNS queries, passive DNS preserves historical relationships even after records change, enabling analysts to track infrastructure changes, identify shared hosting patterns, and discover related domains that resolved to the same IP addresses over time.</p>
+<h3 id="s-infrastructure-pivoting">Infrastructure Pivoting</h3>
+<p>Pivoting identifies related infrastructure by following connections: IP pivot (find all domains on an IP), domain pivot (find all IPs a domain resolved to), WHOIS pivot (find domains with same registrant), certificate pivot (find hosts sharing SSL certificates), and NS/MX pivot (find domains using same name servers or mail servers).</p>
+<h3 id="s-adversary-infrastructure-patterns">Adversary Infrastructure Patterns</h3>
+<p>Threat actors exhibit patterns: preferred registrars (Namecheap, REG.RU, Tucows), preferred hosting (bulletproof hosting providers, cloud services), domain generation algorithms (DGA), consistent naming patterns, and certificate reuse across campaigns.</p>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-passive-dns-infrastructure-discovery">Step 1: Passive DNS Infrastructure Discovery</h3>
+<pre tabindex="0"><code>import requests
+import json
+from collections import defaultdict
+from datetime import datetime
+
+class InfrastructureTracker:
+    def __init__(self, securitytrails_key=None, vt_key=None, shodan_key=None):
+        self.st_key = securitytrails_key
+        self.vt_key = vt_key
+        self.shodan_key = shodan_key
+        self.infrastructure_graph = defaultdict(lambda: {&quot;nodes&quot;: set(), &quot;edges&quot;: []})
+
+    def passive_dns_lookup(self, domain):
+        &quot;&quot;&quot;Query passive DNS for domain resolution history.&quot;&quot;&quot;
+        headers = {&quot;apikey&quot;: self.st_key}
+        url = f&quot;https://api.securitytrails.com/v1/history/{domain}/dns/a&quot;
+        resp = requests.get(url, headers=headers, timeout=30)
+        if resp.status_code == 200:
+            records = resp.json().get(&quot;records&quot;, [])
+            history = []
+            for record in records:
+                for value in record.get(&quot;values&quot;, []):
+                    history.append({
+                        &quot;domain&quot;: domain,
+                        &quot;ip&quot;: value.get(&quot;ip&quot;, &quot;&quot;),
+                        &quot;first_seen&quot;: record.get(&quot;first_seen&quot;, &quot;&quot;),
+                        &quot;last_seen&quot;: record.get(&quot;last_seen&quot;, &quot;&quot;),
+                        &quot;type&quot;: record.get(&quot;type&quot;, &quot;a&quot;),
+                    })
+            print(f&quot;[+] Passive DNS for {domain}: {len(history)} records&quot;)
+            return history
+        return []
+
+    def reverse_ip_lookup(self, ip_address):
+        &quot;&quot;&quot;Find all domains hosted on an IP address.&quot;&quot;&quot;
+        headers = {&quot;apikey&quot;: self.st_key}
+        url = f&quot;https://api.securitytrails.com/v1/ips/nearby/{ip_address}&quot;
+        resp = requests.get(url, headers=headers, timeout=30)
+        if resp.status_code == 200:
+            blocks = resp.json().get(&quot;blocks&quot;, [])
+            domains = []
+            for block in blocks:
+                for site in block.get(&quot;sites&quot;, []):
+                    domains.append(site)
+            print(f&quot;[+] Reverse IP for {ip_address}: {len(domains)} domains&quot;)
+            return domains
+        return []
+
+    def whois_lookup(self, domain):
+        &quot;&quot;&quot;Get WHOIS registration data for pivoting.&quot;&quot;&quot;
+        headers = {&quot;apikey&quot;: self.st_key}
+        url = f&quot;https://api.securitytrails.com/v1/domain/{domain}/whois&quot;
+        resp = requests.get(url, headers=headers, timeout=30)
+        if resp.status_code == 200:
+            data = resp.json()
+            whois_data = {
+                &quot;domain&quot;: domain,
+                &quot;registrar&quot;: data.get(&quot;registrar&quot;, &quot;&quot;),
+                &quot;registrant_org&quot;: data.get(&quot;registrant_org&quot;, &quot;&quot;),
+                &quot;registrant_email&quot;: data.get(&quot;registrant_email&quot;, &quot;&quot;),
+                &quot;name_servers&quot;: data.get(&quot;nameServers&quot;, []),
+                &quot;created_date&quot;: data.get(&quot;createdDate&quot;, &quot;&quot;),
+                &quot;updated_date&quot;: data.get(&quot;updatedDate&quot;, &quot;&quot;),
+                &quot;expires_date&quot;: data.get(&quot;expiresDate&quot;, &quot;&quot;),
+            }
+            return whois_data
+        return {}
+
+    def pivot_from_seed(self, seed_indicator, indicator_type=&quot;domain&quot;, depth=2):
+        &quot;&quot;&quot;Recursively pivot from a seed indicator to discover infrastructure.&quot;&quot;&quot;
+        discovered = {&quot;domains&quot;: set(), &quot;ips&quot;: set(), &quot;relationships&quot;: []}
+
+        if indicator_type == &quot;domain&quot;:
+            discovered[&quot;domains&quot;].add(seed_indicator)
+            # Get IPs for domain
+            pdns = self.passive_dns_lookup(seed_indicator)
+            for record in pdns:
+                ip = record[&quot;ip&quot;]
+                discovered[&quot;ips&quot;].add(ip)
+                discovered[&quot;relationships&quot;].append({
+                    &quot;source&quot;: seed_indicator, &quot;target&quot;: ip,
+                    &quot;type&quot;: &quot;resolves_to&quot;,
+                    &quot;first_seen&quot;: record[&quot;first_seen&quot;],
+                    &quot;last_seen&quot;: record[&quot;last_seen&quot;],
+                })
+
+                if depth &gt; 1:
+                    # Reverse lookup on discovered IPs
+                    reverse_domains = self.reverse_ip_lookup(ip)
+                    for rd in reverse_domains[:20]:
+                        discovered[&quot;domains&quot;].add(rd)
+                        discovered[&quot;relationships&quot;].append({
+                            &quot;source&quot;: rd, &quot;target&quot;: ip,
+                            &quot;type&quot;: &quot;hosted_on&quot;,
+                        })
+
+        elif indicator_type == &quot;ip&quot;:
+            discovered[&quot;ips&quot;].add(seed_indicator)
+            domains = self.reverse_ip_lookup(seed_indicator)
+            for domain in domains[:20]:
+                discovered[&quot;domains&quot;].add(domain)
+                discovered[&quot;relationships&quot;].append({
+                    &quot;source&quot;: domain, &quot;target&quot;: seed_indicator,
+                    &quot;type&quot;: &quot;hosted_on&quot;,
+                })
+
+        print(f&quot;[+] Pivot from {seed_indicator}: &quot;
+              f&quot;{len(discovered['domains'])} domains, &quot;
+              f&quot;{len(discovered['ips'])} IPs, &quot;
+              f&quot;{len(discovered['relationships'])} relationships&quot;)
+        return discovered
+
+tracker = InfrastructureTracker(
+    securitytrails_key=&quot;YOUR_ST_KEY&quot;,
+    vt_key=&quot;YOUR_VT_KEY&quot;,
+)</code></pre>
+<h3 id="s-step-2-build-infrastructure-graph">Step 2: Build Infrastructure Graph</h3>
+<pre tabindex="0"><code>import networkx as nx
+
+class InfrastructureGraph:
+    def __init__(self):
+        self.graph = nx.Graph()
+
+    def add_discovery(self, discovery_data):
+        &quot;&quot;&quot;Add discovered infrastructure to graph.&quot;&quot;&quot;
+        for domain in discovery_data[&quot;domains&quot;]:
+            self.graph.add_node(domain, type=&quot;domain&quot;)
+        for ip in discovery_data[&quot;ips&quot;]:
+            self.graph.add_node(ip, type=&quot;ip&quot;)
+        for rel in discovery_data[&quot;relationships&quot;]:
+            self.graph.add_edge(
+                rel[&quot;source&quot;], rel[&quot;target&quot;],
+                relationship=rel[&quot;type&quot;],
+                first_seen=rel.get(&quot;first_seen&quot;, &quot;&quot;),
+                last_seen=rel.get(&quot;last_seen&quot;, &quot;&quot;),
+            )
+
+    def find_clusters(self):
+        &quot;&quot;&quot;Identify infrastructure clusters.&quot;&quot;&quot;
+        components = list(nx.connected_components(self.graph))
+        clusters = []
+        for component in components:
+            domains = [n for n in component if self.graph.nodes[n].get(&quot;type&quot;) == &quot;domain&quot;]
+            ips = [n for n in component if self.graph.nodes[n].get(&quot;type&quot;) == &quot;ip&quot;]
+            clusters.append({
+                &quot;size&quot;: len(component),
+                &quot;domains&quot;: sorted(domains),
+                &quot;ips&quot;: sorted(ips),
+                &quot;domain_count&quot;: len(domains),
+                &quot;ip_count&quot;: len(ips),
+            })
+        clusters.sort(key=lambda x: x[&quot;size&quot;], reverse=True)
+        print(f&quot;[+] Infrastructure clusters: {len(clusters)}&quot;)
+        return clusters
+
+    def find_hub_nodes(self, top_n=10):
+        &quot;&quot;&quot;Find high-centrality nodes (shared infrastructure).&quot;&quot;&quot;
+        centrality = nx.degree_centrality(self.graph)
+        top_nodes = sorted(centrality.items(), key=lambda x: x[1], reverse=True)[:top_n]
+        hubs = []
+        for node, score in top_nodes:
+            hubs.append({
+                &quot;node&quot;: node,
+                &quot;type&quot;: self.graph.nodes[node].get(&quot;type&quot;, &quot;unknown&quot;),
+                &quot;centrality&quot;: round(score, 4),
+                &quot;connections&quot;: self.graph.degree(node),
+            })
+        return hubs
+
+    def export_graph(self, output_file=&quot;infrastructure_graph.json&quot;):
+        data = nx.node_link_data(self.graph)
+        with open(output_file, &quot;w&quot;) as f:
+            json.dump(data, f, indent=2)
+        print(f&quot;[+] Graph exported: {self.graph.number_of_nodes()} nodes, &quot;
+              f&quot;{self.graph.number_of_edges()} edges&quot;)
+
+infra_graph = InfrastructureGraph()
+discovery = tracker.pivot_from_seed(&quot;evil-domain.com&quot;, depth=2)
+infra_graph.add_discovery(discovery)
+clusters = infra_graph.find_clusters()
+hubs = infra_graph.find_hub_nodes()
+infra_graph.export_graph()</code></pre>
+<h3 id="s-step-3-monitor-for-new-infrastructure">Step 3: Monitor for New Infrastructure</h3>
+<pre tabindex="0"><code>import time
+
+class InfrastructureMonitor:
+    def __init__(self, tracker, known_indicators):
+        self.tracker = tracker
+        self.known = set(known_indicators)
+        self.alerts = []
+
+    def check_new_registrations(self, patterns):
+        &quot;&quot;&quot;Check for newly registered domains matching adversary patterns.&quot;&quot;&quot;
+        import re
+        new_domains = []
+        for pattern in patterns:
+            # Query SecurityTrails for new domains matching pattern
+            headers = {&quot;apikey&quot;: self.tracker.st_key}
+            url = &quot;https://api.securitytrails.com/v1/domains/list&quot;
+            params = {&quot;include_ips&quot;: &quot;true&quot;, &quot;page&quot;: 1}
+            body = {&quot;filter&quot;: {&quot;keyword&quot;: pattern}}
+            resp = requests.post(url, headers=headers, json=body, timeout=30)
+            if resp.status_code == 200:
+                records = resp.json().get(&quot;records&quot;, [])
+                for record in records:
+                    domain = record.get(&quot;hostname&quot;, &quot;&quot;)
+                    if domain not in self.known:
+                        new_domains.append({
+                            &quot;domain&quot;: domain,
+                            &quot;pattern_matched&quot;: pattern,
+                            &quot;first_seen&quot;: datetime.now().isoformat(),
+                        })
+                        self.known.add(domain)
+
+        if new_domains:
+            print(f&quot;[ALERT] {len(new_domains)} new domains matching patterns&quot;)
+            self.alerts.extend(new_domains)
+        return new_domains
+
+    def generate_infrastructure_report(self, clusters, hubs):
+        report = f&quot;&quot;&quot;# Adversary Infrastructure Tracking Report
+Generated: {datetime.now().isoformat()}
+
+## Summary
+- Infrastructure clusters identified: {len(clusters)}
+- Total domains tracked: {sum(c['domain_count'] for c in clusters)}
+- Total IPs tracked: {sum(c['ip_count'] for c in clusters)}
+- New domains detected: {len(self.alerts)}
+
+## Top Infrastructure Hubs
+| Node | Type | Connections | Centrality |
+|------|------|-------------|------------|
+&quot;&quot;&quot;
+        for hub in hubs[:10]:
+            report += (f&quot;| {hub['node']} | {hub['type']} &quot;
+                       f&quot;| {hub['connections']} | {hub['centrality']} |\n&quot;)
+
+        report += &quot;\n## Infrastructure Clusters\n&quot;
+        for i, cluster in enumerate(clusters[:5], 1):
+            report += f&quot;\n### Cluster {i} ({cluster['size']} nodes)\n&quot;
+            report += f&quot;- Domains: {', '.join(cluster['domains'][:5])}\n&quot;
+            report += f&quot;- IPs: {', '.join(cluster['ips'][:5])}\n&quot;
+
+        with open(&quot;infrastructure_report.md&quot;, &quot;w&quot;) as f:
+            f.write(report)
+        print(&quot;[+] Infrastructure report saved&quot;)
+
+monitor = InfrastructureMonitor(tracker, known_indicators=set())</code></pre>
+<h2 id="s-validation-criteria">Validation Criteria</h2>
+<ul>
+<li>Passive DNS queries return historical resolution data</li>
+<li>Reverse IP lookups discover co-hosted domains</li>
+<li>Infrastructure pivoting expands from seed indicators</li>
+<li>Graph analysis identifies clusters and hub nodes</li>
+<li>New infrastructure detected through pattern monitoring</li>
+<li>Reports generated with actionable recommendations</li>
+</ul>
+<h2 id="s-references">References</h2>
+<ul>
+<li><a href="https://blogs.juniper.net/en-us/threat-research/threat-hunting-with-passive-dns-discovering-the-attacker-infrastructure" rel="nofollow noopener">Juniper: Threat Hunting with Passive DNS</a></li>
+<li><a href="https://censys.com/blog/advanced-persistent-infrastructure-tracking" rel="nofollow noopener">Censys: Advanced Persistent Infrastructure Tracking</a></li>
+<li><a href="https://www.embeeresearch.io/infrastructure-analysis-with-dns-pivoting/" rel="nofollow noopener">Embee Research: Malware Infrastructure with DNS Pivoting</a></li>
+<li><a href="https://www.validin.com/blog/announcing_validin_threat_hunting_platform/" rel="nofollow noopener">Validin: Passive DNS Threat Hunting</a></li>
+<li><a href="https://securitytrails.com/corp/api" rel="nofollow noopener">SecurityTrails API</a></li>
+<li><a href="https://hunt.io/blog/practical-guide-unconvering-malicious-infrastructure" rel="nofollow noopener">Hunt.io: Uncovering Malicious Infrastructure</a></li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/threat-intelligence">Threat intelligence</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>building-adversary-infrastructure-tracking-system</code></li>
+<li>MITRE ATT&amp;CK: T1583.001, T1583.004, T1596.001, T1590.002, T1071.001</li>
+<li>NIST CSF: ID.RA-01, ID.RA-05, DE.CM-01, DE.AE-02</li>
+<li><a href="/skills/building-adversary-infrastructure-tracking-system/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/tracking-threat-actor-infrastructure">Tracking Threat Actor Infrastructure</a></li><li><a href="/wiki/guides/operating-sliver-c2">Operating Sliver C2</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/detecting-dns-exfiltration-with-dns-query-analysis">Detecting DNS Exfiltration with DNS Query Analysis</a></li><li><a href="/wiki/guides/hunting-for-dns-based-persistence">Hunting for DNS-based Persistence</a></li><li><a href="/wiki/guides/analyzing-apt-group-with-mitre-navigator">Analyzing APT Group with MITRE ATT&amp;CK Navigator</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

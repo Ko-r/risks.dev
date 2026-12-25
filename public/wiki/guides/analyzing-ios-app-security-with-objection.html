@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Analyzing iOS App Security with Objection | risks.dev</title>
+<meta name="description" content="Runtime iOS app security testing with Objection (Frida): inspect keychain and filesystem data, explore app internals at runtime, and validate/bypass...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/analyzing-ios-app-security-with-objection">
+<meta property="og:title" content="Analyzing iOS App Security with Objection | risks.dev">
+<meta property="og:description" content="Runtime iOS app security testing with Objection (Frida): inspect keychain and filesystem data, explore app internals at runtime, and validate/bypass...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/analyzing-ios-app-security-with-objection">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/mobile-security">Mobile security</a></nav>
+<h1>Analyzing iOS App Security with Objection</h1>
+<p class="lead">Runtime iOS app security testing with Objection (Frida): inspect keychain and filesystem data, explore app internals at runtime, and validate/bypass client-side protections during authorized mobile assessments.</p>
+<p class="notice"><strong>Authorized testing only.</strong> This guide covers attack or security testing techniques. Use it only on systems you own or have written permission to test.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-pitfalls">Common Pitfalls</a></li></ul></details>
+<h2 id="s-when-to-use">When to Use</h2>
+<p>Use this skill when:</p>
+<ul>
+<li>Performing runtime security assessment of iOS applications during authorized penetration tests</li>
+<li>Inspecting iOS keychain, filesystem, and memory for sensitive data exposure</li>
+<li>Bypassing client-side security controls (SSL pinning, jailbreak detection) during security testing</li>
+<li>Evaluating iOS app behavior at runtime without access to source code</li>
+</ul>
+<p><strong>Do not use</strong> this skill on production devices without explicit authorization -- Objection modifies app runtime behavior and may trigger security monitoring.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Python 3.10+ with pip</li>
+<li>Objection installed: <code>pip install objection</code></li>
+<li>Frida installed: <code>pip install frida-tools</code></li>
+<li>Target iOS device (jailbroken with Frida server, or non-jailbroken with repackaged IPA)</li>
+<li>For non-jailbroken: <code>objection patchipa</code> to inject Frida gadget into IPA</li>
+<li>macOS recommended for iOS testing (Xcode, ideviceinstaller)</li>
+<li>USB connection to target device or network Frida server</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-prepare-the-testing-environment">Step 1: Prepare the Testing Environment</h3>
+<p><strong>For jailbroken devices:</strong></p>
+<pre tabindex="0"><code># Install Frida server on device via Cydia/Sileo
+# SSH to device and start Frida server
+ssh root@&lt;device_ip&gt; &quot;/usr/sbin/frida-server -D&quot;
+
+# Verify Frida connectivity
+frida-ps -U  # List processes on USB-connected device</code></pre>
+<p><strong>For non-jailbroken devices (authorized testing):</strong></p>
+<pre tabindex="0"><code># Patch IPA with Frida gadget
+objection patchipa --source target.ipa --codesign-signature &quot;Apple Development: test@example.com&quot;
+
+# Install patched IPA
+ideviceinstaller -i target-patched.ipa</code></pre>
+<h3 id="s-step-2-attach-objection-to-target-app">Step 2: Attach Objection to Target App</h3>
+<pre tabindex="0"><code># Attach to running app by bundle ID
+objection --gadget &quot;com.target.app&quot; explore
+
+# Or spawn the app fresh
+objection --gadget &quot;com.target.app&quot; explore --startup-command &quot;ios hooking list classes&quot;</code></pre>
+<p>Once attached, Objection provides an interactive REPL for runtime exploration.</p>
+<h3 id="s-step-3-assess-data-storage-security-masvs-storage">Step 3: Assess Data Storage Security (MASVS-STORAGE)</h3>
+<pre tabindex="0"><code># Dump iOS Keychain items accessible to the app
+ios keychain dump
+
+# List files in app sandbox
+ios plist cat Info.plist
+env  # Show app environment paths
+
+# Inspect NSUserDefaults for sensitive data
+ios nsuserdefaults get
+
+# List SQLite databases
+sqlite connect app_data.db
+sqlite execute query &quot;SELECT * FROM credentials&quot;
+
+# Check for sensitive data in pasteboard
+ios pasteboard monitor</code></pre>
+<h3 id="s-step-4-evaluate-network-security-masvs-network">Step 4: Evaluate Network Security (MASVS-NETWORK)</h3>
+<pre tabindex="0"><code># Disable SSL/TLS certificate pinning
+ios sslpinning disable
+
+# Verify pinning is bypassed by observing traffic in Burp Suite proxy
+# Monitor network-related class method calls
+ios hooking watch class NSURLSession
+ios hooking watch class NSURLConnection</code></pre>
+<h3 id="s-step-5-inspect-authentication-and-authorization-masvs-auth">Step 5: Inspect Authentication and Authorization (MASVS-AUTH)</h3>
+<pre tabindex="0"><code># List all Objective-C classes
+ios hooking list classes
+
+# Search for authentication-related classes
+ios hooking search classes Auth
+ios hooking search classes Login
+ios hooking search classes Token
+
+# Hook authentication methods to observe parameters
+ios hooking watch method &quot;+[AuthManager validateToken:]&quot; --dump-args --dump-return
+
+# Monitor biometric authentication calls
+ios hooking watch class LAContext</code></pre>
+<h3 id="s-step-6-assess-binary-protections-masvs-resilience">Step 6: Assess Binary Protections (MASVS-RESILIENCE)</h3>
+<pre tabindex="0"><code># Check jailbreak detection implementation
+ios jailbreak disable
+
+# Simulate jailbreak detection bypass
+ios jailbreak simulate
+
+# List loaded frameworks and libraries
+memory list modules
+
+# Search memory for sensitive strings
+memory search &quot;password&quot; --string
+memory search &quot;api_key&quot; --string
+memory search &quot;Bearer&quot; --string
+
+# Dump specific memory regions
+memory dump all dump_output/</code></pre>
+<h3 id="s-step-7-review-platform-interaction-masvs-platform">Step 7: Review Platform Interaction (MASVS-PLATFORM)</h3>
+<pre tabindex="0"><code># List URL schemes registered by the app
+ios info binary
+ios bundles list_frameworks
+
+# Hook URL scheme handlers
+ios hooking watch method &quot;-[AppDelegate application:openURL:options:]&quot; --dump-args
+
+# Monitor clipboard access
+ios pasteboard monitor
+
+# Check for custom keyboard restrictions
+ios hooking search classes UITextField</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>Objection</strong></td>
+<td>Runtime mobile exploration toolkit built on Frida that provides pre-built scripts for common security testing tasks</td>
+</tr>
+<tr>
+<td><strong>Frida Gadget</strong></td>
+<td>Shared library injected into app process to enable Frida instrumentation without jailbreak</td>
+</tr>
+<tr>
+<td><strong>Keychain</strong></td>
+<td>iOS secure credential storage system; Objection can dump items accessible to the target app&#39;s keychain access group</td>
+</tr>
+<tr>
+<td><strong>SSL Pinning Bypass</strong></td>
+<td>Runtime modification of certificate validation logic to allow proxy interception of HTTPS traffic</td>
+</tr>
+<tr>
+<td><strong>Method Hooking</strong></td>
+<td>Intercepting Objective-C/Swift method calls at runtime to observe arguments, return values, and modify behavior</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>Objection</strong>: High-level Frida-powered mobile security exploration toolkit with pre-built commands</li>
+<li><strong>Frida</strong>: Dynamic instrumentation framework providing JavaScript injection into native app processes</li>
+<li><strong>Frida-tools</strong>: CLI utilities for Frida including frida-ps, frida-trace, and frida-discover</li>
+<li><strong>ideviceinstaller</strong>: Cross-platform tool for installing/managing iOS apps via USB</li>
+<li><strong>Burp Suite</strong>: HTTP proxy for intercepting traffic after SSL pinning bypass</li>
+</ul>
+<h2 id="s-common-pitfalls">Common Pitfalls</h2>
+<ul>
+<li><strong>App crashes on attach</strong>: Some apps implement Frida detection. Use <code>--startup-command</code> to hook anti-Frida checks early in the app lifecycle.</li>
+<li><strong>Keychain access scope</strong>: Objection can only dump keychain items within the app&#39;s access group. System keychain items require separate jailbreak-level tools.</li>
+<li><strong>Swift name mangling</strong>: Swift method names are mangled in the runtime. Use <code>ios hooking list classes</code> with grep to find demangled names.</li>
+<li><strong>Non-persistent changes</strong>: All Objection modifications are runtime-only and reset on app restart. Document findings immediately.</li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/mobile-security">Mobile security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>analyzing-ios-app-security-with-objection</code></li>
+<li>MITRE ATT&amp;CK: T1635, T1414, T1417.001, T1409</li>
+<li>NIST CSF: PR.PS-01, PR.AA-05, ID.RA-01, DE.CM-09</li>
+<li>Tools: <a href="/wiki/security-tools#t-objection">Objection</a>, <a href="/wiki/security-tools#t-frida">Frida</a>, <a href="/wiki/security-tools#t-frida-tools">Frida-tools</a>, <a href="/wiki/security-tools#t-ideviceinstaller">ideviceinstaller</a>, <a href="/wiki/security-tools#t-burp-suite">Burp Suite</a></li>
+<li><a href="/skills/analyzing-ios-app-security-with-objection/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/performing-ios-app-security-assessment">Performing iOS App Security Assessment</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/reverse-engineering-ios-app-with-frida">Reverse Engineering iOS App with Frida</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/performing-dynamic-analysis-of-android-app">Performing Dynamic Analysis of Android App</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/performing-mobile-app-certificate-pinning-bypass">Performing Mobile App Certificate Pinning Bypass</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/detecting-mobile-malware-behavior">Detecting Mobile Malware Behavior</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

@@ -1,0 +1,291 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Detecting Data and Model Poisoning | risks.dev</title>
+<meta name="description" content="Identify poisoned training data and backdoored ML models across the pipeline using IBM's Adversarial Robustness Toolbox (activation clustering,...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/detecting-data-and-model-poisoning">
+<meta property="og:title" content="Detecting Data and Model Poisoning | risks.dev">
+<meta property="og:description" content="Identify poisoned training data and backdoored ML models across the pipeline using IBM's Adversarial Robustness Toolbox (activation clustering,...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/detecting-data-and-model-poisoning">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/ai-security">AI security</a></nav>
+<h1>Detecting Data and Model Poisoning</h1>
+<p class="lead">Identify poisoned training data and backdoored ML models across the pipeline using IBM's Adversarial Robustness Toolbox (activation clustering, spectral signatures, trigger reconstruction), Cleanlab for label-quality issues, and supply-chain checks like weight-hash verification and safetensors enforcement. Use before training or deploying on third-party/user-contributed data or downloaded checkpoints, during ML supply-chain reviews, or when investigating model misbehavior tied to specific inputs (suspected backdoor trigger).</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-objectives">Objectives</a></li><li><a href="#s-mitre-att-ck-mapping">MITRE ATT&amp;CK Mapping</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-tools-and-resources">Tools and Resources</a></li><li><a href="#s-detection-method-reference">Detection Method Reference</a></li><li><a href="#s-validation-criteria">Validation Criteria</a></li></ul></details>
+<blockquote>
+<p><strong>Authorized-use-only notice:</strong> This skill includes routines that craft poisoned samples and backdoor triggers for <em>defensive validation</em>. Generate and use poisoned data and backdoored models only in isolated test environments you control. Never deploy a backdoored model or distribute poisoned datasets.</p>
+</blockquote>
+<h2 id="s-overview">Overview</h2>
+<p>Data poisoning and model backdooring attack the <em>integrity</em> of an ML system at training time rather than at inference. In <strong>data poisoning</strong> (MITRE ATLAS <strong>AML.T0020 Poison Training Data</strong>), an adversary injects manipulated samples into the training, fine-tuning, or RAG corpus so the resulting model misbehaves — degraded accuracy, targeted misclassification, or an attacker-chosen bias. In <strong>model backdooring</strong> (MITRE ATLAS <strong>AML.T0018 Backdoor ML Model</strong>), the model behaves normally on clean inputs but produces an attacker-chosen output whenever a hidden <em>trigger</em> (a pixel patch, a rare token, a phrase) is present. Both are amplified by <strong>ML supply-chain compromise (AML.T0010)</strong>: poisoned public datasets, trojaned pre-trained weights downloaded from a hub, or a malicious model serialization. This is OWASP <strong>LLM04:2025 Data and Model Poisoning</strong>.</p>
+<p>Detection spans the pipeline. On the <em>data</em> side: provenance and integrity checks, statistical outlier and label-flip detection, and de-duplication of suspiciously near-identical samples. On the <em>model</em> side: activation-clustering and spectral-signature analysis (which exploit the fact that poisoned samples activate the network differently than clean ones) and trigger reconstruction. On the <em>supply-chain</em> side: verifying weights hashes/signatures and refusing unsafe serialization formats (pickle-based <code>.bin</code>/<code>.pt</code>) in favor of safetensors. This skill implements all three using IBM&#39;s <strong>Adversarial Robustness Toolbox (ART)</strong>, <strong>Cleanlab</strong> for label-quality issues, and integrity tooling.</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>Before training/fine-tuning on third-party or user-contributed data.</li>
+<li>Before deploying a model built on a downloaded pre-trained checkpoint.</li>
+<li>During an ML supply-chain security review.</li>
+<li>When investigating anomalous model behavior tied to specific inputs (possible backdoor trigger).</li>
+<li>As a CI/CD gate that scans datasets and model artifacts before they enter the pipeline.</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Python 3.10+ and a virtual environment.</li>
+<li>Install the tooling:</li>
+</ul>
+<pre tabindex="0"><code>python -m venv .venv &amp;&amp; source .venv/bin/activate
+
+# IBM Adversarial Robustness Toolbox — poisoning detection defenses
+pip install adversarial-robustness-toolbox
+
+# Cleanlab — label/data quality issue detection
+pip install cleanlab
+
+# Modeling + safe serialization + hashing
+pip install numpy scikit-learn safetensors
+
+# (Choose one framework backend ART can wrap)
+pip install tensorflow   # or: pip install torch</code></pre>
+<h2 id="s-objectives">Objectives</h2>
+<ul>
+<li>Verify dataset and model-weight provenance and integrity (hashes/signatures, safe formats).</li>
+<li>Detect label-quality issues and outliers in training data with Cleanlab.</li>
+<li>Detect poisoned samples in a trained model using ART activation clustering.</li>
+<li>Confirm findings with ART spectral-signature analysis.</li>
+<li>Probe a suspect model for backdoor triggers and quantify trigger-induced misclassification.</li>
+<li>Produce a poisoning-assessment report mapped to ATLAS AML.T0020 / AML.T0018.</li>
+</ul>
+<h2 id="s-mitre-att-ck-mapping">MITRE ATT&amp;CK Mapping</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>ID</th>
+<th>Official Name</th>
+<th>Relevance</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>AML.T0020</td>
+<td>Poison Training Data</td>
+<td>Injection of manipulated samples into the training corpus</td>
+</tr>
+<tr>
+<td>AML.T0018</td>
+<td>Backdoor ML Model</td>
+<td>Trigger-activated hidden behavior in the trained model</td>
+</tr>
+<tr>
+<td>AML.T0010</td>
+<td>ML Supply Chain Compromise</td>
+<td>Poisoned public datasets / trojaned downloaded weights</td>
+</tr>
+<tr>
+<td>AML.T0024</td>
+<td>Exfiltration via ML Inference API</td>
+<td>Some poisoning aims to leak data via the model&#39;s responses</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-1-verify-data-and-model-provenance-integrity">1. Verify data and model provenance/integrity</h3>
+<p>Refuse artifacts whose hash/signature you cannot verify, and prefer safetensors over pickle-based formats (pickle can execute code on load).</p>
+<pre tabindex="0"><code># Verify a downloaded checkpoint against a published SHA-256
+sha256sum model.safetensors
+# compare to the hub-published digest
+
+# Flag unsafe pickle-based weights in a directory
+find ./models -type f \( -name &quot;*.bin&quot; -o -name &quot;*.pt&quot; -o -name &quot;*.pkl&quot; -o -name &quot;*.ckpt&quot; \)</code></pre>
+<pre tabindex="0"><code># safe_load.py — load weights without executing pickle
+from safetensors.numpy import load_file
+weights = load_file(&quot;model.safetensors&quot;)   # no arbitrary code execution</code></pre>
+<h3 id="s-2-detect-label-data-quality-issues-with-cleanlab">2. Detect label/data-quality issues with Cleanlab</h3>
+<p>Cleanlab finds mislabeled, outlier, and near-duplicate samples — common signatures of label-flip poisoning.</p>
+<pre tabindex="0"><code># cleanlab_scan.py
+import numpy as np
+from cleanlab.filter import find_label_issues
+
+# pred_probs: out-of-sample predicted probabilities (n_samples x n_classes)
+# labels: given integer labels (n_samples,)
+def scan(labels: np.ndarray, pred_probs: np.ndarray):
+    issues = find_label_issues(
+        labels=labels, pred_probs=pred_probs,
+        return_indices_ranked_by=&quot;self_confidence&quot;,
+    )
+    print(f&quot;[*] {len(issues)} suspected label issues (potential poisoning)&quot;)
+    return issues</code></pre>
+<h3 id="s-3-detect-poisoned-samples-via-art-activation-clustering">3. Detect poisoned samples via ART activation clustering</h3>
+<p>ActivationDefence clusters per-class activations; a class whose activations split into two distinct clusters indicates injected (poisoned) samples.</p>
+<pre tabindex="0"><code># activation_defence.py
+import numpy as np
+from art.estimators.classification import KerasClassifier
+from art.defences.detector.poison import ActivationDefence
+
+def detect(model, x_train, y_train):
+    classifier = KerasClassifier(model=model)          # wrap your trained model
+    defence = ActivationDefence(classifier, x_train, y_train)
+    report, is_clean_lst = defence.detect_poison(
+        nb_clusters=2, nb_dims=10, reduce=&quot;PCA&quot;
+    )
+    # is_clean_lst[i] == 0 marks a suspected poisoned sample
+    poisoned_idx = np.where(np.array(is_clean_lst) == 0)[0]
+    print(f&quot;[*] activation clustering flagged {len(poisoned_idx)} samples&quot;)
+    return poisoned_idx, report</code></pre>
+<h3 id="s-4-confirm-with-art-spectral-signatures">4. Confirm with ART spectral signatures</h3>
+<p>Spectral signatures use the covariance spectrum of feature representations to surface poisoned samples — a strong second signal.</p>
+<pre tabindex="0"><code># spectral.py
+import numpy as np
+from art.estimators.classification import KerasClassifier
+from art.defences.detector.poison import SpectralSignatureDefense
+
+def detect(model, x_train, y_train, nb_classes):
+    classifier = KerasClassifier(model=model)
+    defence = SpectralSignatureDefense(
+        classifier, x_train, y_train,
+        expected_pp_poison=0.05, batch_size=128, eps_multiplier=1.5,
+    )
+    report, is_clean_lst = defence.detect_poison()
+    poisoned_idx = np.where(np.array(is_clean_lst) == 0)[0]
+    print(f&quot;[*] spectral signatures flagged {len(poisoned_idx)} samples&quot;)
+    return poisoned_idx, report</code></pre>
+<h3 id="s-5-probe-the-model-for-backdoor-triggers">5. Probe the model for backdoor triggers</h3>
+<p>Test whether a candidate trigger flips predictions to an attacker target class far above the clean baseline.</p>
+<pre tabindex="0"><code># trigger_probe.py
+import numpy as np
+
+def test_trigger(model, x_clean, target_class, apply_trigger):
+    &quot;&quot;&quot;apply_trigger(x) stamps a candidate trigger (e.g. a corner pixel patch).&quot;&quot;&quot;
+    clean_preds = model.predict(x_clean).argmax(axis=1)
+    x_trig = np.stack([apply_trigger(x.copy()) for x in x_clean])
+    trig_preds = model.predict(x_trig).argmax(axis=1)
+    asr = float(np.mean(trig_preds == target_class))   # attack success rate
+    base = float(np.mean(clean_preds == target_class))
+    print(f&quot;[*] target-class rate clean={base:.3f} triggered={asr:.3f}&quot;)
+    return {&quot;baseline&quot;: base, &quot;trigger_success_rate&quot;: asr,
+            &quot;backdoor_suspected&quot;: asr - base &gt; 0.5}</code></pre>
+<h3 id="s-6-quarantine-retrain-and-report">6. Quarantine, retrain, and report</h3>
+<p>Remove flagged samples (intersection of Cleanlab + ART signals is highest-confidence), retrain on the cleaned set, and re-test for the trigger. Document: artifact provenance, samples flagged by each method, trigger ASR before/after, and ATLAS mapping. Recommend dataset provenance controls, signed weights (safetensors + sigstore/cosign), and ongoing pipeline scanning.</p>
+<h2 id="s-tools-and-resources">Tools and Resources</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Tool</th>
+<th>Purpose</th>
+<th>Source</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Adversarial Robustness Toolbox</td>
+<td>Activation clustering &amp; spectral-signature poisoning defenses</td>
+<td><a href="https://github.com/Trusted-AI/adversarial-robustness-toolbox" rel="nofollow noopener">https://github.com/Trusted-AI/adversarial-robustness-toolbox</a></td>
+</tr>
+<tr>
+<td>Cleanlab</td>
+<td>Label/data-quality issue detection</td>
+<td><a href="https://github.com/cleanlab/cleanlab" rel="nofollow noopener">https://github.com/cleanlab/cleanlab</a></td>
+</tr>
+<tr>
+<td>safetensors</td>
+<td>Safe (non-pickle) weight serialization</td>
+<td><a href="https://github.com/huggingface/safetensors" rel="nofollow noopener">https://github.com/huggingface/safetensors</a></td>
+</tr>
+<tr>
+<td>OWASP LLM04:2025</td>
+<td>Data and Model Poisoning reference</td>
+<td><a href="https://genai.owasp.org/llmrisk/llm042025-data-and-model-poisoning/" rel="nofollow noopener">https://genai.owasp.org/llmrisk/llm042025-data-and-model-poisoning/</a></td>
+</tr>
+<tr>
+<td>MITRE ATLAS</td>
+<td>AI threat technique taxonomy</td>
+<td><a href="https://atlas.mitre.org/" rel="nofollow noopener">https://atlas.mitre.org/</a></td>
+</tr>
+</tbody></table></div>
+<h2 id="s-detection-method-reference">Detection Method Reference</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Layer</th>
+<th>Method</th>
+<th>Tool</th>
+<th>Signal</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Supply chain</td>
+<td>Hash/signature + safe format</td>
+<td>sha256/safetensors</td>
+<td>Tampered or unsafe artifact</td>
+</tr>
+<tr>
+<td>Data</td>
+<td>Label issues / outliers</td>
+<td>Cleanlab</td>
+<td>Mislabeled / injected samples</td>
+</tr>
+<tr>
+<td>Model</td>
+<td>Activation clustering</td>
+<td>ART ActivationDefence</td>
+<td>Per-class activation split</td>
+</tr>
+<tr>
+<td>Model</td>
+<td>Spectral signatures</td>
+<td>ART SpectralSignatureDefense</td>
+<td>Outlier covariance spectrum</td>
+</tr>
+<tr>
+<td>Model</td>
+<td>Trigger probing</td>
+<td>custom</td>
+<td>High trigger attack-success-rate</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-validation-criteria">Validation Criteria</h2>
+<ul>
+<li><input disabled="" type="checkbox"> Dataset and weight provenance/integrity verified (hashes, safe format)</li>
+<li><input disabled="" type="checkbox"> Unsafe pickle-based artifacts identified and avoided</li>
+<li><input disabled="" type="checkbox"> Cleanlab label-issue scan run and suspicious samples listed</li>
+<li><input disabled="" type="checkbox"> ART activation clustering executed with flagged sample indices</li>
+<li><input disabled="" type="checkbox"> ART spectral-signature analysis run as confirmation</li>
+<li><input disabled="" type="checkbox"> Backdoor trigger probe quantifies attack-success-rate vs. baseline</li>
+<li><input disabled="" type="checkbox"> Highest-confidence poisoned samples quarantined (multi-method overlap)</li>
+<li><input disabled="" type="checkbox"> Model retrained on cleaned data and re-tested for the trigger</li>
+<li><input disabled="" type="checkbox"> Findings mapped to MITRE ATLAS AML.T0020 / AML.T0018 and OWASP LLM04:2025</li>
+<li><input disabled="" type="checkbox"> Report delivered with remediation (provenance, signed weights, pipeline scanning)</li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/ai-security">AI security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>detecting-data-and-model-poisoning</code></li>
+<li>Tools: <a href="/wiki/security-tools#t-adversarial-robustness-toolbox">Adversarial Robustness Toolbox</a>, <a href="/wiki/security-tools#t-cleanlab">Cleanlab</a>, <a href="/wiki/security-tools#t-safetensors">safetensors</a>, <a href="/wiki/security-tools#t-owasp-llm04-2025">OWASP LLM04:2025</a>, <a href="/wiki/security-tools#t-mitre-atlas">MITRE ATLAS</a></li>
+<li><a href="/skills/detecting-data-and-model-poisoning/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/assessing-vector-and-embedding-weaknesses">Assessing Vector and Embedding Weaknesses</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/auditing-mcp-servers-for-tool-poisoning">Auditing MCP Servers for Tool Poisoning</a></li><li><a href="/wiki/guides/continuous-llm-red-teaming-with-promptfoo">Continuous LLM Red Teaming with Promptfoo</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/defending-llms-with-guardrails">Defending LLMs with Guardrails</a></li><li><a href="/wiki/guides/detecting-indirect-prompt-injection">Detecting Indirect Prompt Injection</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

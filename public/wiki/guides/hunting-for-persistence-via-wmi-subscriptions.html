@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hunting for Persistence via WMI Subscriptions | risks.dev</title>
+<meta name="description" content="Hunts for adversary persistence via WMI event subscriptions (MITRE T1546.003) by monitoring the creation of WMI event filters, consumers, and...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/hunting-for-persistence-via-wmi-subscriptions">
+<meta property="og:title" content="Hunting for Persistence via WMI Subscriptions | risks.dev">
+<meta property="og:description" content="Hunts for adversary persistence via WMI event subscriptions (MITRE T1546.003) by monitoring the creation of WMI event filters, consumers, and...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/hunting-for-persistence-via-wmi-subscriptions">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/threat-hunting">Threat hunting</a></nav>
+<h1>Hunting for Persistence via WMI Subscriptions</h1>
+<p class="lead">Hunts for adversary persistence via WMI event subscriptions (MITRE T1546.003) by monitoring the creation of WMI event filters, consumers, and filter-to-consumer bindings that trigger malicious code execution on system events. Use when investigating fileless, trigger-based persistence on Windows hosts or auditing WMI repository contents for malicious event subscriptions.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-detection-queries">Detection Queries</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When proactively searching for fileless persistence mechanisms in Windows environments</li>
+<li>After threat intelligence reports indicate WMI-based persistence by APT groups (APT29, APT32, FIN8)</li>
+<li>When investigating systems where malware persists across reboots despite cleanup attempts</li>
+<li>During incident response when standard persistence locations (Run keys, scheduled tasks) are clean</li>
+<li>When WmiPrvSe.exe is observed spawning unexpected child processes</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Sysmon Event ID 19, 20, 21 (WMI Event Filter/Consumer/Binding) enabled</li>
+<li>Windows Event ID 5861 (WMI activity logging) from Microsoft-Windows-WMI-Activity</li>
+<li>PowerShell logging enabled (Script Block Logging, Module Logging)</li>
+<li>WMI repository access for enumeration</li>
+<li>SIEM platform for event correlation</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<ol>
+<li><strong>Enumerate Existing WMI Subscriptions</strong>: Query all permanent WMI event subscriptions on target systems. A clean system typically has very few or zero permanent subscriptions, making anomalies easy to spot.</li>
+<li><strong>Monitor WMI Event Creation (Sysmon 19/20/21)</strong>: Sysmon Event 19 captures WmiEventFilter activity, Event 20 captures WmiEventConsumer activity, and Event 21 captures WmiEventConsumerToFilter binding.</li>
+<li><strong>Analyze Consumer Types</strong>: Focus on ActiveScriptEventConsumer (runs VBScript/JScript) and CommandLineEventConsumer (executes commands) -- these are the dangerous types used for persistence.</li>
+<li><strong>Check Event Filter Triggers</strong>: Examine what triggers the subscription. Common malicious triggers include system startup (Win32_ProcessStartTrace), user logon, or timer-based execution intervals.</li>
+<li><strong>Investigate WmiPrvSe.exe Child Processes</strong>: When a WMI subscription fires, the action is executed by WmiPrvSe.exe. Hunt for unusual child processes of WmiPrvSe.exe.</li>
+<li><strong>Correlate with MOF Compilation</strong>: Detect <code>mofcomp.exe</code> usage which compiles MOF files to create WMI subscriptions programmatically.</li>
+<li><strong>Validate and Respond</strong>: Confirm malicious subscriptions, remove them, and trace back to the initial infection vector.</li>
+</ol>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Concept</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>T1546.003</td>
+<td>Event Triggered Execution: WMI Event Subscription</td>
+</tr>
+<tr>
+<td>__EventFilter</td>
+<td>WMI class defining the trigger condition</td>
+</tr>
+<tr>
+<td>__EventConsumer</td>
+<td>WMI class defining the action to perform</td>
+</tr>
+<tr>
+<td>__FilterToConsumerBinding</td>
+<td>Links a filter to a consumer</td>
+</tr>
+<tr>
+<td>ActiveScriptEventConsumer</td>
+<td>Consumer that runs VBScript or JScript</td>
+</tr>
+<tr>
+<td>CommandLineEventConsumer</td>
+<td>Consumer that executes command lines</td>
+</tr>
+<tr>
+<td>WmiPrvSe.exe</td>
+<td>WMI Provider Host that executes subscription actions</td>
+</tr>
+<tr>
+<td>MOF File</td>
+<td>Managed Object Format used to define WMI objects</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-detection-queries">Detection Queries</h2>
+<h3 id="s-splunk-wmi-subscription-creation-via-sysmon">Splunk -- WMI Subscription Creation via Sysmon</h3>
+<pre tabindex="0"><code>index=sysmon (EventCode=19 OR EventCode=20 OR EventCode=21)
+| eval event_type=case(EventCode=19, &quot;EventFilter&quot;, EventCode=20, &quot;EventConsumer&quot;, EventCode=21, &quot;FilterToConsumerBinding&quot;)
+| table _time Computer User event_type EventNamespace Name Query Destination Operation</code></pre>
+<h3 id="s-splunk-wmi-subscription-via-windows-event-5861">Splunk -- WMI Subscription via Windows Event 5861</h3>
+<pre tabindex="0"><code>index=wineventlog source=&quot;Microsoft-Windows-WMI-Activity/Operational&quot; EventCode=5861
+| table _time Computer NamespaceName Operation PossibleCause</code></pre>
+<h3 id="s-powershell-enumerate-wmi-subscriptions">PowerShell -- Enumerate WMI Subscriptions</h3>
+<pre tabindex="0"><code>Get-WmiObject -Namespace root\subscription -Class __EventFilter
+Get-WmiObject -Namespace root\subscription -Class __EventConsumer
+Get-WmiObject -Namespace root\subscription -Class __FilterToConsumerBinding</code></pre>
+<h3 id="s-kql-wmiprvse-exe-spawning-suspicious-children">KQL -- WmiPrvSe.exe Spawning Suspicious Children</h3>
+<pre tabindex="0"><code>DeviceProcessEvents
+| where Timestamp &gt; ago(7d)
+| where InitiatingProcessFileName =~ &quot;wmiprvse.exe&quot;
+| where FileName in~ (&quot;cmd.exe&quot;, &quot;powershell.exe&quot;, &quot;wscript.exe&quot;, &quot;cscript.exe&quot;, &quot;mshta.exe&quot;, &quot;rundll32.exe&quot;)
+| project Timestamp, DeviceName, FileName, ProcessCommandLine</code></pre>
+<h3 id="s-sigma-rule">Sigma Rule</h3>
+<pre tabindex="0"><code>title: WMI Event Subscription Persistence
+status: stable
+logsource:
+    product: windows
+    category: wmi_event
+detection:
+    selection_consumer:
+        EventID: 20
+        Destination|contains:
+            - 'ActiveScriptEventConsumer'
+            - 'CommandLineEventConsumer'
+    condition: selection_consumer
+level: high
+tags:
+    - attack.persistence
+    - attack.t1546.003</code></pre>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<ol>
+<li><strong>APT29 WMI Persistence</strong>: Creates an ActiveScriptEventConsumer that executes a VBScript backdoor on system startup, surviving reboots and credential resets.</li>
+<li><strong>Turla WMI Backdoor</strong>: Uses Win32_ProcessStartTrace filter combined with CommandLineEventConsumer for covert command execution.</li>
+<li><strong>FIN8 WMI Timer</strong>: Interval-based __IntervalTimerEvent triggering encoded PowerShell downloads every 30 minutes.</li>
+<li><strong>MOF-Based Installation</strong>: Adversary drops a .mof file and compiles it with <code>mofcomp.exe</code> to silently create persistent subscriptions.</li>
+</ol>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>Hunt ID: TH-WMI-[DATE]-[SEQ]
+Host: [Hostname]
+Subscription Name: [Filter/Consumer name]
+Filter Query: [WQL trigger condition]
+Consumer Type: [ActiveScript/CommandLine]
+Consumer Action: [Script content or command]
+Binding: [Filter-to-Consumer link]
+Created: [Timestamp]
+User Context: [SYSTEM/User]
+Risk Level: [Critical/High/Medium/Low]</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/threat-hunting">Threat hunting</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>hunting-for-persistence-via-wmi-subscriptions</code></li>
+<li>MITRE ATT&amp;CK: T1046, T1057, T1082, T1083, T1547</li>
+<li>NIST CSF: DE.CM-01, DE.AE-02, DE.AE-07, ID.RA-05</li>
+<li><a href="/skills/hunting-for-persistence-via-wmi-subscriptions/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/hunting-for-suspicious-scheduled-tasks">Hunting for Suspicious Scheduled Tasks</a></li><li><a href="/wiki/guides/hunting-for-lolbins-execution-in-endpoint-logs">Hunting for LOLBins Execution in Endpoint Logs</a></li><li><a href="/wiki/guides/detecting-living-off-the-land-with-lolbas">Detecting Living Off the Land with LOLBAS</a></li><li><a href="/wiki/guides/implementing-endpoint-detection-with-wazuh">Implementing Endpoint Detection with Wazuh</a></li><li><a href="/wiki/guides/detecting-wmi-persistence">Detecting WMI Persistence</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

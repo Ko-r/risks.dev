@@ -1,0 +1,244 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Generating and Analyzing SBOMs | risks.dev</title>
+<meta name="description" content="Generate CycloneDX and SPDX SBOMs from container images and filesystems with Syft, correlate them to CVEs with Grype, and sign/attest them with Cosign....">
+<link rel="canonical" href="https://risks.dev/wiki/guides/generating-and-analyzing-sboms">
+<meta property="og:title" content="Generating and Analyzing SBOMs | risks.dev">
+<meta property="og:description" content="Generate CycloneDX and SPDX SBOMs from container images and filesystems with Syft, correlate them to CVEs with Grype, and sign/attest them with Cosign....">
+<meta property="og:url" content="https://risks.dev/wiki/guides/generating-and-analyzing-sboms">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/supply-chain-security">Supply chain security</a></nav>
+<h1>Generating and Analyzing SBOMs</h1>
+<p class="lead">Generate CycloneDX and SPDX SBOMs from container images and filesystems with Syft, correlate them to CVEs with Grype, and sign/attest them with Cosign. Use when you need a machine-readable dependency inventory for supply-chain risk, want to scan images or SBOMs for known vulnerabilities, or are embedding SBOM generation and vulnerability gating into CI/CD.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-objectives">Objectives</a></li><li><a href="#s-mitre-att-ck-mapping">MITRE ATT&amp;CK Mapping</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-tools-and-resources">Tools and Resources</a></li><li><a href="#s-format-comparison">Format Comparison</a></li><li><a href="#s-validation-criteria">Validation Criteria</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 19, 2026: installs now use fixed versions and check downloads before running them.</p>
+</blockquote>
+<blockquote>
+<p><strong>Authorized Use Only:</strong> Generate and scan SBOMs only for software and images you own or are authorized to assess. Treat SBOMs as sensitive inventory data — they reveal your dependency attack surface.</p>
+</blockquote>
+<h2 id="s-overview">Overview</h2>
+<p>A Software Bill of Materials (SBOM) is a formal, machine-readable inventory of every component, library, and dependency in a piece of software — the supply-chain equivalent of an ingredients label. SBOMs are central to defending against supply-chain compromise (CISA&#39;s SBOM initiative, US Executive Order 14028) because you cannot patch what you cannot see. The two dominant SBOM standards are:</p>
+<ul>
+<li><strong>CycloneDX</strong> — an OWASP standard optimized for security use cases (vulnerabilities, VEX, dependency relationships).</li>
+<li><strong>SPDX</strong> — a Linux Foundation / ISO standard (ISO/IEC 5962) strong on licensing and provenance.</li>
+</ul>
+<p>The reference open-source toolchain is from Anchore:</p>
+<ul>
+<li><strong>Syft</strong> generates SBOMs (CycloneDX, SPDX, or its native format) from container images and filesystems.</li>
+<li><strong>Grype</strong> matches an SBOM (or image) against vulnerability databases to find CVEs.</li>
+<li><strong>Cosign</strong> (Sigstore) signs SBOMs and attaches them to images as signed attestations for tamper-evident provenance.</li>
+</ul>
+<p>This skill covers producing standards-compliant SBOMs, correlating them with vulnerability intelligence, and embedding the workflow into CI/CD.</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>Establishing and maintaining a component inventory for applications and container images.</li>
+<li>Continuously detecting known vulnerabilities (including newly disclosed CVEs against existing artifacts).</li>
+<li>Satisfying procurement/regulatory SBOM requirements (CISA, EO 14028).</li>
+<li>Producing signed SBOM attestations for downstream supply-chain trust.</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Install Syft and Grype from fixed releases, only if each SHA-256 matches. To use a newer release, change the version and the SHA-256 together, using the maker&#39;s release page.<pre tabindex="0"><code>curl -fsSLO https://github.com/anchore/syft/releases/download/v1.58.0/syft_1.58.0_linux_amd64.tar.gz
+echo &quot;8bf6b1b9f1cd0b9eaca595f8f4b45f5d2815850a5b0f78d31fac0023772d24e8  syft_1.58.0_linux_amd64.tar.gz&quot; | sha256sum -c - &amp;&amp; \
+  sudo tar -xzf syft_1.58.0_linux_amd64.tar.gz -C /usr/local/bin syft
+curl -fsSLO https://github.com/anchore/grype/releases/download/v0.124.0/grype_0.124.0_linux_amd64.tar.gz
+echo &quot;eac3d7bfde660dcf286c32da3e470e1dd957fe5fe31bf4b32967587b35fb28fe  grype_0.124.0_linux_amd64.tar.gz&quot; | sha256sum -c - &amp;&amp; \
+  sudo tar -xzf grype_0.124.0_linux_amd64.tar.gz -C /usr/local/bin grype</code></pre>
+</li>
+<li>Install Cosign for signing/attestation:<pre tabindex="0"><code># via Go, or download a release from https://github.com/sigstore/cosign/releases
+go install github.com/sigstore/cosign/v2/cmd/cosign@v2.6.6</code></pre>
+</li>
+<li>Access to the target images/source and (for signing) a registry plus keys or keyless OIDC.</li>
+</ul>
+<h2 id="s-objectives">Objectives</h2>
+<ul>
+<li>Generate CycloneDX and SPDX SBOMs from images and directories.</li>
+<li>Scan SBOMs and images for vulnerabilities with Grype.</li>
+<li>Gate CI/CD builds on severity thresholds.</li>
+<li>Sign and attach SBOM attestations with Cosign and verify them.</li>
+</ul>
+<h2 id="s-mitre-att-ck-mapping">MITRE ATT&amp;CK Mapping</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>ID</th>
+<th>Official Technique Name</th>
+<th>Relevance to this skill</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>T1195.001</td>
+<td>Supply Chain Compromise: Compromise Software Dependencies and Development Tools</td>
+<td>SBOM generation and vulnerability correlation expose compromised or vulnerable dependencies — the attack surface adversaries abuse under this technique.</td>
+</tr>
+</tbody></table></div>
+<p>This is a defensive supply-chain skill; the mapping reflects the adversary technique it is designed to detect and mitigate.</p>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-1-generate-a-cyclonedx-sbom-from-a-container-image">1. Generate a CycloneDX SBOM from a container image</h3>
+<p><code>-o &lt;format&gt;</code> selects output; <code>cyclonedx-json</code> is security-oriented.</p>
+<pre tabindex="0"><code>syft alpine:latest -o cyclonedx-json=alpine.cdx.json</code></pre>
+<h3 id="s-2-generate-an-spdx-sbom-from-a-source-directory">2. Generate an SPDX SBOM from a source directory</h3>
+<p>Use the <code>dir:</code> source to inventory a checked-out repository; <code>spdx-json</code> for the SPDX standard.</p>
+<pre tabindex="0"><code>syft dir:. -o spdx-json=app.spdx.json</code></pre>
+<h3 id="s-3-emit-multiple-formats-at-once">3. Emit multiple formats at once</h3>
+<p>Produce both standards in a single pass for different consumers.</p>
+<pre tabindex="0"><code>syft myorg/app:1.4.2 \
+  -o cyclonedx-json=app.cdx.json \
+  -o spdx-json=app.spdx.json \
+  -o table</code></pre>
+<h3 id="s-4-scan-the-sbom-for-vulnerabilities-with-grype">4. Scan the SBOM for vulnerabilities with Grype</h3>
+<p>Decoupling generation from scanning lets you re-scan stored SBOMs as new CVEs land — without rebuilding.</p>
+<pre tabindex="0"><code># Scan an existing SBOM
+grype sbom:app.cdx.json -o table
+
+# JSON report for automation
+grype sbom:app.cdx.json -o json &gt; app.vulns.json</code></pre>
+<p>You can also scan an image directly (Grype generates the SBOM internally):</p>
+<pre tabindex="0"><code>grype myorg/app:1.4.2 -o table</code></pre>
+<h3 id="s-5-gate-ci-cd-on-severity">5. Gate CI/CD on severity</h3>
+<p><code>--fail-on</code> exits non-zero at or above a severity, failing the pipeline.</p>
+<pre tabindex="0"><code>grype sbom:app.cdx.json --fail-on high</code></pre>
+<p>Filter out unfixable noise with a <code>.grype.yaml</code> policy (<code>only-fixed: true</code>) or <code>--only-fixed</code>:</p>
+<pre tabindex="0"><code>grype sbom:app.cdx.json --only-fixed --fail-on critical</code></pre>
+<h3 id="s-6-sign-and-attach-the-sbom-as-an-attestation">6. Sign and attach the SBOM as an attestation</h3>
+<p>Cosign records the SBOM as a signed, in-toto attestation alongside the image in the registry.</p>
+<pre tabindex="0"><code># Key-based signing
+cosign attest --key cosign.key \
+  --predicate app.spdx.json \
+  --type spdxjson \
+  myorg/app:1.4.2
+
+# Keyless (Sigstore OIDC / Fulcio + Rekor)
+COSIGN_EXPERIMENTAL=1 cosign attest \
+  --predicate app.cdx.json \
+  --type cyclonedx \
+  myorg/app:1.4.2</code></pre>
+<h3 id="s-7-verify-the-attestation-downstream">7. Verify the attestation downstream</h3>
+<p>Consumers verify provenance before trusting an image.</p>
+<pre tabindex="0"><code>cosign verify-attestation --key cosign.pub --type spdxjson myorg/app:1.4.2</code></pre>
+<h3 id="s-8-retrieve-and-re-scan-attached-sboms">8. Retrieve and re-scan attached SBOMs</h3>
+<p>Pull the attested SBOM from the registry and re-run Grype as part of continuous monitoring.</p>
+<pre tabindex="0"><code>cosign download attestation myorg/app:1.4.2 \
+  | jq -r '.payload' | base64 -d | jq '.predicate' &gt; pulled.spdx.json
+grype sbom:pulled.spdx.json -o table</code></pre>
+<h3 id="s-9-correlate-to-vulnerability-intelligence">9. Correlate to vulnerability intelligence</h3>
+<p>Feed Grype JSON into your vulnerability management workflow: deduplicate by CVE, enrich with EPSS/KEV for prioritization, and track remediation SLAs. Re-scan stored SBOMs on each Grype DB update to catch newly disclosed CVEs in unchanged artifacts.</p>
+<h2 id="s-tools-and-resources">Tools and Resources</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Tool</th>
+<th>Purpose</th>
+<th>Link</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Syft</td>
+<td>SBOM generation</td>
+<td><a href="https://github.com/anchore/syft" rel="nofollow noopener">https://github.com/anchore/syft</a></td>
+</tr>
+<tr>
+<td>Grype</td>
+<td>Vulnerability scanning of SBOMs/images</td>
+<td><a href="https://github.com/anchore/grype" rel="nofollow noopener">https://github.com/anchore/grype</a></td>
+</tr>
+<tr>
+<td>Cosign</td>
+<td>SBOM signing/attestation</td>
+<td><a href="https://github.com/sigstore/cosign" rel="nofollow noopener">https://github.com/sigstore/cosign</a></td>
+</tr>
+<tr>
+<td>CycloneDX</td>
+<td>Security-focused SBOM standard</td>
+<td><a href="https://cyclonedx.org/" rel="nofollow noopener">https://cyclonedx.org/</a></td>
+</tr>
+<tr>
+<td>SPDX</td>
+<td>ISO SBOM standard</td>
+<td><a href="https://spdx.dev/" rel="nofollow noopener">https://spdx.dev/</a></td>
+</tr>
+<tr>
+<td>CISA SBOM</td>
+<td>Guidance and minimum elements</td>
+<td><a href="https://www.cisa.gov/sbom" rel="nofollow noopener">https://www.cisa.gov/sbom</a></td>
+</tr>
+</tbody></table></div>
+<h2 id="s-format-comparison">Format Comparison</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Aspect</th>
+<th>CycloneDX</th>
+<th>SPDX</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Steward</td>
+<td>OWASP</td>
+<td>Linux Foundation / ISO 5962</td>
+</tr>
+<tr>
+<td>Strength</td>
+<td>Security, VEX, vulnerabilities</td>
+<td>Licensing, provenance</td>
+</tr>
+<tr>
+<td>Common syft <code>-o</code> values</td>
+<td><code>cyclonedx-json</code>, <code>cyclonedx-xml</code></td>
+<td><code>spdx-json</code>, <code>spdx</code> (tag-value)</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-validation-criteria">Validation Criteria</h2>
+<ul>
+<li><input disabled="" type="checkbox"> CycloneDX SBOM generated from the target image</li>
+<li><input disabled="" type="checkbox"> SPDX SBOM generated from source where required</li>
+<li><input disabled="" type="checkbox"> SBOM scanned with Grype producing a CVE report</li>
+<li><input disabled="" type="checkbox"> CI/CD gated with <code>--fail-on</code> at an agreed severity</li>
+<li><input disabled="" type="checkbox"> SBOM signed and attached as an attestation with Cosign</li>
+<li><input disabled="" type="checkbox"> Attestation verified downstream</li>
+<li><input disabled="" type="checkbox"> Stored SBOMs re-scanned on Grype DB updates</li>
+<li><input disabled="" type="checkbox"> Findings correlated/prioritized (EPSS/KEV) and tracked to remediation</li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/supply-chain-security">Supply chain security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>generating-and-analyzing-sboms</code></li>
+<li>MITRE ATT&amp;CK: T1195.001</li>
+<li>NIST CSF: ID.AM-08</li>
+<li>Tools: <a href="/wiki/security-tools#t-syft">syft</a>, <a href="/wiki/security-tools#t-grype">grype</a>, <a href="/wiki/security-tools#t-cosign">Cosign</a>, <a href="/wiki/security-tools#t-cyclonedx">CycloneDX</a>, <a href="/wiki/security-tools#t-spdx">SPDX</a>, <a href="/wiki/security-tools#t-cisa-sbom">CISA SBOM</a></li>
+<li><a href="/skills/generating-and-analyzing-sboms/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/analyzing-sbom-for-supply-chain-vulnerabilities">Analyzing SBOM for Supply Chain Vulnerabilities</a></li><li><a href="/wiki/guides/scanning-container-images-with-grype">Scanning Container Images with Grype</a></li><li><a href="/wiki/guides/implementing-supply-chain-security-with-in-toto">Implementing Supply Chain Security with in-toto</a></li><li><a href="/wiki/guides/detecting-dependency-confusion">Detecting Dependency Confusion</a></li><li><a href="/wiki/guides/detecting-supply-chain-attacks-in-ci-cd">Detecting Supply Chain Attacks in CI/CD</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Detecting Lateral Movement with Splunk | risks.dev</title>
+<meta name="description" content="Detect adversary lateral movement across networks using Splunk SPL queries against Windows authentication logs, SMB traffic, and remote service...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/detecting-lateral-movement-with-splunk">
+<meta property="og:title" content="Detecting Lateral Movement with Splunk | risks.dev">
+<meta property="og:description" content="Detect adversary lateral movement across networks using Splunk SPL queries against Windows authentication logs, SMB traffic, and remote service...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/detecting-lateral-movement-with-splunk">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/threat-hunting">Threat hunting</a></nav>
+<h1>Detecting Lateral Movement with Splunk</h1>
+<p class="lead">Detect adversary lateral movement across networks using Splunk SPL queries against Windows authentication logs, SMB traffic, and remote service (WMI/PsExec/RDP) abuse. Use when hunting for MITRE ATT&amp;CK TA0008 lateral movement activity or investigating suspected pivoting between hosts during an incident, with Splunk as the SIEM.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When hunting for adversary movement between compromised systems</li>
+<li>After detecting credential theft to trace subsequent lateral activity</li>
+<li>When investigating unusual authentication patterns across the network</li>
+<li>During incident response to scope the breadth of compromise</li>
+<li>When proactively hunting for TA0008 (Lateral Movement) techniques</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Splunk Enterprise or Splunk Cloud with Windows event data ingested</li>
+<li>Windows Security Event Logs forwarded (4624, 4625, 4648, 4672, 4768, 4769)</li>
+<li>Sysmon deployed for process creation and network connection data</li>
+<li>Network flow data or firewall logs for SMB/RDP/WinRM correlation</li>
+<li>Active Directory user and group membership reference data</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<ol>
+<li><strong>Define Lateral Movement Scope</strong>: Identify which lateral movement techniques to hunt (RDP, SMB/Admin Shares, WinRM, PsExec, WMI, DCOM, SSH).</li>
+<li><strong>Query Authentication Events</strong>: Use SPL to search for Type 3 (Network) and Type 10 (RemoteInteractive) logons across the environment.</li>
+<li><strong>Build Authentication Graphs</strong>: Map source-to-destination authentication relationships to identify unusual connection patterns.</li>
+<li><strong>Detect First-Time Relationships</strong>: Identify new source-destination pairs that have not been seen in the historical baseline.</li>
+<li><strong>Correlate with Process Activity</strong>: Link authentication events to subsequent process creation on destination hosts.</li>
+<li><strong>Identify Anomalous Patterns</strong>: Flag lateral movement to sensitive servers, unusual hours, service account misuse, or rapid multi-host access.</li>
+<li><strong>Report and Contain</strong>: Document lateral movement path, affected systems, and coordinate containment response.</li>
+</ol>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Concept</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>T1021</td>
+<td>Remote Services (parent technique)</td>
+</tr>
+<tr>
+<td>T1021.001</td>
+<td>Remote Desktop Protocol (RDP)</td>
+</tr>
+<tr>
+<td>T1021.002</td>
+<td>SMB/Windows Admin Shares</td>
+</tr>
+<tr>
+<td>T1021.003</td>
+<td>Distributed COM (DCOM)</td>
+</tr>
+<tr>
+<td>T1021.004</td>
+<td>SSH</td>
+</tr>
+<tr>
+<td>T1021.006</td>
+<td>Windows Remote Management (WinRM)</td>
+</tr>
+<tr>
+<td>T1570</td>
+<td>Lateral Tool Transfer</td>
+</tr>
+<tr>
+<td>T1047</td>
+<td>Windows Management Instrumentation</td>
+</tr>
+<tr>
+<td>T1569.002</td>
+<td>Service Execution (PsExec)</td>
+</tr>
+<tr>
+<td>Logon Type 3</td>
+<td>Network logon (SMB, WinRM, mapped drives)</td>
+</tr>
+<tr>
+<td>Logon Type 10</td>
+<td>Remote Interactive (RDP)</td>
+</tr>
+<tr>
+<td>Event ID 4624</td>
+<td>Successful logon</td>
+</tr>
+<tr>
+<td>Event ID 4648</td>
+<td>Explicit credential logon (runas, PsExec)</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Tool</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Splunk Enterprise</td>
+<td>SIEM for log aggregation and SPL queries</td>
+</tr>
+<tr>
+<td>Splunk Enterprise Security</td>
+<td>Threat detection and notable events</td>
+</tr>
+<tr>
+<td>Windows Event Forwarding</td>
+<td>Centralize Windows logs</td>
+</tr>
+<tr>
+<td>Sysmon</td>
+<td>Detailed process and network telemetry</td>
+</tr>
+<tr>
+<td>BloodHound</td>
+<td>AD attack path analysis</td>
+</tr>
+<tr>
+<td>PingCastle</td>
+<td>AD security assessment</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<ol>
+<li><strong>PsExec Lateral Movement</strong>: Adversary uses PsExec to execute commands on remote systems via SMB, generating Type 3 logon with ADMIN$ share access.</li>
+<li><strong>RDP Pivoting</strong>: Attacker RDPs to internal systems using stolen credentials, creating Type 10 logon events.</li>
+<li><strong>WMI Remote Execution</strong>: Adversary uses WMIC process call create to spawn processes on remote hosts.</li>
+<li><strong>WinRM PowerShell Remoting</strong>: Attacker uses Enter-PSSession or Invoke-Command to execute code on remote systems.</li>
+<li><strong>Pass-the-Hash via SMB</strong>: Compromised NTLM hashes used to authenticate to remote systems without knowing the plaintext password.</li>
+</ol>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>Hunt ID: TH-LATMOV-[DATE]-[SEQ]
+Movement Type: [RDP/SMB/WinRM/WMI/DCOM/PsExec]
+Source Host: [Hostname/IP]
+Destination Host: [Hostname/IP]
+Account Used: [Username]
+Logon Type: [3/10/other]
+First Seen: [Timestamp]
+Event Count: [Number of events]
+Risk Level: [Critical/High/Medium/Low]
+Lateral Movement Path: [A -&gt; B -&gt; C -&gt; D]</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/threat-hunting">Threat hunting</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>detecting-lateral-movement-with-splunk</code></li>
+<li>MITRE ATT&amp;CK: T1046, T1057, T1082, T1083, T1021</li>
+<li>NIST CSF: DE.CM-01, DE.AE-02, DE.AE-07, ID.RA-05</li>
+<li>Tools: <a href="/wiki/security-tools#t-splunk-enterprise">Splunk Enterprise</a>, <a href="/wiki/security-tools#t-splunk-enterprise-security">Splunk Enterprise Security</a>, <a href="/wiki/security-tools#t-windows-event-forwarding">Windows Event Forwarding</a>, <a href="/wiki/security-tools#t-sysmon">Sysmon</a>, <a href="/wiki/security-tools#t-bloodhound">BloodHound</a>, <a href="/wiki/security-tools#t-pingcastle">PingCastle</a></li>
+<li><a href="/skills/detecting-lateral-movement-with-splunk/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/hunting-for-living-off-the-land-binaries">Hunting for Living-off-the-Land Binaries (LOLBins)</a></li><li><a href="/wiki/guides/hunting-for-persistence-mechanisms-in-windows">Hunting for Persistence Mechanisms in Windows</a></li><li><a href="/wiki/guides/building-detection-rules-with-sigma">Building Detection Rules with Sigma</a></li><li><a href="/wiki/guides/implementing-siem-use-cases-for-detection">Implementing SIEM Use Cases for Detection</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/analyzing-security-logs-with-splunk">Analyzing Security Logs with Splunk</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

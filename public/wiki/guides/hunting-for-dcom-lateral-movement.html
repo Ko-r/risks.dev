@@ -1,0 +1,712 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hunting for DCOM Lateral Movement | risks.dev</title>
+<meta name="description" content="Hunt for DCOM-based lateral movement (MITRE ATT&amp;CK T1021.003) by detecting abuse of MMC20.Application, ShellBrowserWindow, and ShellWindows COM objects...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/hunting-for-dcom-lateral-movement">
+<meta property="og:title" content="Hunting for DCOM Lateral Movement | risks.dev">
+<meta property="og:description" content="Hunt for DCOM-based lateral movement (MITRE ATT&amp;CK T1021.003) by detecting abuse of MMC20.Application, ShellBrowserWindow, and ShellWindows COM objects...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/hunting-for-dcom-lateral-movement">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/threat-hunting">Threat hunting</a></nav>
+<h1>Hunting for DCOM Lateral Movement</h1>
+<p class="lead">Hunt for DCOM-based lateral movement (MITRE ATT&amp;CK T1021.003) by detecting abuse of MMC20.Application, ShellBrowserWindow, and ShellWindows COM objects via Sysmon Event ID 1/3 correlation, WMI event analysis, and RPC endpoint mapper traffic on port 135. Use when investigating suspicious mmc.exe/dllhost.exe child processes, building T1021.003 detections, or auditing DCOM exposure during purple-team exercises.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 20, 2026: rewrote a Sigma rule in the current correlation format, because current Sigma tools reject the old one.</p>
+</blockquote>
+<blockquote>
+<p><strong>Authorized Testing Disclaimer</strong>: The offensive techniques and attack simulations described in this skill are intended exclusively for authorized penetration testing, red team engagements, purple team exercises, and security research conducted with explicit written permission from the system owner. Unauthorized use of these techniques against systems you do not own or have permission to test is illegal and unethical. Always operate within the scope of your engagement and comply with applicable laws and regulations.</p>
+</blockquote>
+<h2 id="s-overview">Overview</h2>
+<p>Distributed Component Object Model (DCOM) enables remote execution of COM objects across a network using RPC. Adversaries abuse specific DCOM objects -- MMC20.Application (CLSID {49B2791A-B1AE-4C90-9B8E-E860BA07F889}), ShellBrowserWindow (CLSID {C08AFD90-F2A1-11D1-8455-00A0C91F3880}), and ShellWindows (CLSID {9BA05972-F6A8-11CF-A442-00A0C90A8F39}) -- to execute commands on remote hosts without dropping files, making this a stealthy lateral movement technique mapped to MITRE ATT&amp;CK T1021.003. This skill provides detection strategies using Sysmon telemetry, Windows Security Event correlation, network monitoring, and SIEM detection rules to identify DCOM abuse in enterprise environments.</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>Proactively hunting for lateral movement in Active Directory environments where DCOM is enabled</li>
+<li>Investigating alerts for suspicious mmc.exe, dllhost.exe, or explorer.exe child process creation on servers</li>
+<li>Building detection rules for MITRE ATT&amp;CK T1021.003 (Remote Services: Distributed Component Object Model)</li>
+<li>Correlating Sysmon Event ID 1 (Process Create) and Event ID 3 (Network Connection) to trace DCOM-based command execution chains</li>
+<li>Auditing DCOM exposure across the domain to reduce lateral movement attack surface</li>
+<li>During purple team exercises validating detection coverage for DCOM-based techniques</li>
+</ul>
+<p><strong>Do not use</strong> as a replacement for EDR-based lateral movement detection, without Sysmon or equivalent process telemetry deployed on endpoints, or in isolation without correlating network-level and host-level indicators.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Sysmon deployed on endpoints with configuration capturing Event ID 1 (Process Create), Event ID 3 (Network Connection), Event ID 7 (Image Loaded), and Event ID 10 (Process Access)</li>
+<li>Windows Security Event Logs forwarded to SIEM (Event IDs 4624, 4672, 4688)</li>
+<li>SIEM platform (Splunk, Elastic, Microsoft Sentinel) with correlation capability</li>
+<li>Network monitoring for RPC traffic (TCP 135 and dynamic high ports 49152-65535)</li>
+<li>Baseline inventory of legitimate DCOM usage in the environment</li>
+<li>Understanding of MITRE ATT&amp;CK Lateral Movement tactic (TA0008) and T1021.003</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-understand-dcom-lateral-movement-attack-vectors">Step 1: Understand DCOM Lateral Movement Attack Vectors</h3>
+<p>DCOM lateral movement exploits three primary COM objects. Each has distinct forensic artifacts.</p>
+<p><strong>MMC20.Application</strong> -- The attacker instantiates the MMC snap-in remotely and calls <code>ExecuteShellCommand</code> to run arbitrary commands on the target. This spawns mmc.exe as a child of svchost.exe (DcomLaunch service) on the target.</p>
+<p><strong>ShellBrowserWindow</strong> -- Uses the <code>Document.Application.ShellExecute</code> method to execute commands through an existing explorer.exe process. Unlike MMC20, this does not create a new process for the COM server itself, making it stealthier.</p>
+<p><strong>ShellWindows</strong> -- Similar to ShellBrowserWindow, it activates within an existing explorer.exe instance and executes child processes from explorer.exe. The absence of a new COM server process makes it harder to detect without proper telemetry.</p>
+<pre tabindex="0"><code># ATTACK SIMULATION (authorized testing only)
+# These commands demonstrate what adversaries execute -- use only in lab environments
+
+# MMC20.Application lateral movement
+# $dcom = [System.Activator]::CreateInstance(
+#     [Type]::GetTypeFromProgID(&quot;MMC20.Application&quot;, &quot;TARGET_IP&quot;))
+# $dcom.Document.ActiveView.ExecuteShellCommand(
+#     &quot;cmd.exe&quot;, $null, &quot;/c whoami &gt; C:\temp\output.txt&quot;, &quot;7&quot;)
+
+# ShellWindows lateral movement
+# $dcom = [System.Activator]::CreateInstance(
+#     [Type]::GetTypeFromCLSID(
+#         [guid]&quot;9BA05972-F6A8-11CF-A442-00A0C90A8F39&quot;, &quot;TARGET_IP&quot;))
+# $dcom.item().Document.Application.ShellExecute(
+#     &quot;cmd.exe&quot;, &quot;/c calc.exe&quot;, &quot;C:\windows\system32&quot;, $null, 0)
+
+# ShellBrowserWindow lateral movement
+# $dcom = [System.Activator]::CreateInstance(
+#     [Type]::GetTypeFromCLSID(
+#         [guid]&quot;C08AFD90-F2A1-11D1-8455-00A0C91F3880&quot;, &quot;TARGET_IP&quot;))
+# $dcom.Document.Application.ShellExecute(
+#     &quot;cmd.exe&quot;, &quot;/c net user&quot;, &quot;C:\windows\system32&quot;, $null, 0)</code></pre>
+<h3 id="s-step-2-configure-sysmon-for-dcom-detection">Step 2: Configure Sysmon for DCOM Detection</h3>
+<pre tabindex="0"><code>&lt;!-- Sysmon configuration excerpt for DCOM lateral movement detection --&gt;
+&lt;!-- Add these rules to your existing Sysmon config --&gt;
+
+&lt;Sysmon schemaversion=&quot;4.90&quot;&gt;
+  &lt;EventFiltering&gt;
+
+    &lt;!-- Event ID 1: Process Creation - Detect DCOM-spawned processes --&gt;
+    &lt;RuleGroup name=&quot;DCOM_ProcessCreate&quot; groupRelation=&quot;or&quot;&gt;
+      &lt;ProcessCreate onmatch=&quot;include&quot;&gt;
+        &lt;!-- MMC20.Application: mmc.exe spawning child processes --&gt;
+        &lt;ParentImage condition=&quot;end with&quot;&gt;mmc.exe&lt;/ParentImage&gt;
+        &lt;!-- DcomLaunch service spawning COM servers --&gt;
+        &lt;ParentCommandLine condition=&quot;contains&quot;&gt;DcomLaunch&lt;/ParentCommandLine&gt;
+        &lt;!-- dllhost.exe spawning suspicious children --&gt;
+        &lt;ParentImage condition=&quot;end with&quot;&gt;dllhost.exe&lt;/ParentImage&gt;
+        &lt;!-- explorer.exe spawning cmd/powershell (ShellWindows/ShellBrowserWindow) --&gt;
+        &lt;Rule groupRelation=&quot;and&quot;&gt;
+          &lt;ParentImage condition=&quot;end with&quot;&gt;explorer.exe&lt;/ParentImage&gt;
+          &lt;Image condition=&quot;end with&quot;&gt;cmd.exe&lt;/Image&gt;
+        &lt;/Rule&gt;
+        &lt;Rule groupRelation=&quot;and&quot;&gt;
+          &lt;ParentImage condition=&quot;end with&quot;&gt;explorer.exe&lt;/ParentImage&gt;
+          &lt;Image condition=&quot;end with&quot;&gt;powershell.exe&lt;/Image&gt;
+        &lt;/Rule&gt;
+      &lt;/ProcessCreate&gt;
+    &lt;/RuleGroup&gt;
+
+    &lt;!-- Event ID 3: Network Connection - Track DCOM RPC connections --&gt;
+    &lt;RuleGroup name=&quot;DCOM_NetworkConnect&quot; groupRelation=&quot;or&quot;&gt;
+      &lt;NetworkConnect onmatch=&quot;include&quot;&gt;
+        &lt;!-- RPC Endpoint Mapper --&gt;
+        &lt;DestinationPort condition=&quot;is&quot;&gt;135&lt;/DestinationPort&gt;
+        &lt;!-- DCOM processes making network connections --&gt;
+        &lt;Image condition=&quot;end with&quot;&gt;mmc.exe&lt;/Image&gt;
+        &lt;Image condition=&quot;end with&quot;&gt;dllhost.exe&lt;/Image&gt;
+        &lt;!-- svchost.exe DcomLaunch connections --&gt;
+        &lt;Rule groupRelation=&quot;and&quot;&gt;
+          &lt;Image condition=&quot;end with&quot;&gt;svchost.exe&lt;/Image&gt;
+          &lt;DestinationPort condition=&quot;more than&quot;&gt;49151&lt;/DestinationPort&gt;
+        &lt;/Rule&gt;
+      &lt;/NetworkConnect&gt;
+    &lt;/RuleGroup&gt;
+
+    &lt;!-- Event ID 7: Image Loaded - DCOM-related DLLs --&gt;
+    &lt;RuleGroup name=&quot;DCOM_ImageLoaded&quot; groupRelation=&quot;or&quot;&gt;
+      &lt;ImageLoad onmatch=&quot;include&quot;&gt;
+        &lt;ImageLoaded condition=&quot;end with&quot;&gt;comsvcs.dll&lt;/ImageLoaded&gt;
+        &lt;ImageLoaded condition=&quot;end with&quot;&gt;ole32.dll&lt;/ImageLoaded&gt;
+        &lt;ImageLoaded condition=&quot;end with&quot;&gt;rpcrt4.dll&lt;/ImageLoaded&gt;
+      &lt;/ImageLoad&gt;
+    &lt;/RuleGroup&gt;
+
+  &lt;/EventFiltering&gt;
+&lt;/Sysmon&gt;</code></pre>
+<pre tabindex="0"><code># Deploy or update Sysmon configuration
+# sysmon64.exe -c dcom-detection-sysmon.xml
+
+# Verify Sysmon is capturing DCOM events
+# PowerShell: Get-WinEvent -LogName &quot;Microsoft-Windows-Sysmon/Operational&quot; -MaxEvents 10 |
+#   Where-Object { $_.Id -in @(1,3) } | Format-Table TimeCreated, Id, Message -Wrap</code></pre>
+<h3 id="s-step-3-build-siem-detection-rules-for-dcom-object-abuse">Step 3: Build SIEM Detection Rules for DCOM Object Abuse</h3>
+<pre tabindex="0"><code># Sigma Rule: MMC20.Application DCOM Lateral Movement
+title: DCOM Lateral Movement via MMC20.Application
+id: 8a3b5f2e-c1d4-4a9f-b237-1e6f8d2c3a4b
+status: stable
+description: &gt;
+  Detects remote instantiation of MMC20.Application DCOM object by monitoring
+  for mmc.exe spawned by svchost.exe DcomLaunch service with subsequent child
+  process creation, indicating T1021.003 lateral movement.
+references:
+    - https://attack.mitre.org/techniques/T1021/003/
+    - https://www.cybereason.com/blog/dcom-lateral-movement-techniques
+    - https://www.mdsec.co.uk/2020/09/i-like-to-move-it-windows-lateral-movement-part-2-dcom/
+logsource:
+    category: process_creation
+    product: windows
+detection:
+    selection_parent:
+        ParentImage|endswith: '\mmc.exe'
+    selection_child:
+        Image|endswith:
+            - '\cmd.exe'
+            - '\powershell.exe'
+            - '\pwsh.exe'
+            - '\wscript.exe'
+            - '\cscript.exe'
+            - '\mshta.exe'
+            - '\rundll32.exe'
+            - '\regsvr32.exe'
+    filter_legitimate:
+        ParentCommandLine|contains:
+            - 'devmgmt.msc'
+            - 'diskmgmt.msc'
+            - 'services.msc'
+            - 'compmgmt.msc'
+    condition: selection_parent and selection_child and not filter_legitimate
+level: high
+tags:
+    - attack.lateral_movement
+    - attack.t1021.003
+falsepositives:
+    - Legitimate remote MMC administration by authorized IT staff
+    - SCCM or other management tools using DCOM for remote management</code></pre>
+<pre tabindex="0"><code># Sigma Rule: ShellWindows/ShellBrowserWindow DCOM Lateral Movement
+title: DCOM Lateral Movement via ShellWindows or ShellBrowserWindow
+id: 2f7c9d1e-a8b3-4c5f-9012-3e4d5f6a7b8c
+status: stable
+description: &gt;
+  Detects DCOM lateral movement using ShellWindows (CLSID 9BA05972) or
+  ShellBrowserWindow (CLSID C08AFD90) by monitoring for explorer.exe spawning
+  cmd.exe or powershell.exe on systems where no user is interactively logged on,
+  or where the network logon (Type 3) precedes the process creation.
+references:
+    - https://attack.mitre.org/techniques/T1021/003/
+    - https://www.elastic.co/guide/en/security/8.19/incoming-dcom-lateral-movement-with-shellbrowserwindow-or-shellwindows.html
+logsource:
+    category: process_creation
+    product: windows
+detection:
+    selection:
+        ParentImage|endswith: '\explorer.exe'
+        Image|endswith:
+            - '\cmd.exe'
+            - '\powershell.exe'
+            - '\pwsh.exe'
+            - '\mshta.exe'
+            - '\wscript.exe'
+            - '\cscript.exe'
+    filter_interactive:
+        LogonId: '0x3e7'
+    condition: selection and not filter_interactive
+level: medium
+tags:
+    - attack.lateral_movement
+    - attack.t1021.003
+falsepositives:
+    - Users launching command prompts from Explorer context menus
+    - Software installers launching child processes from explorer.exe</code></pre>
+<pre tabindex="0"><code># Sigma Rule: Sysmon Network Connection to RPC Endpoint Mapper from DCOM Process
+title: Inbound RPC Endpoint Mapper Connection
+name: inbound_rpc_connection
+id: 4d9e2f1a-b3c5-4a7f-8901-2c3d4e5f6a7b
+status: experimental
+logsource:
+    product: windows
+    service: sysmon
+detection:
+    network_connection:
+        EventID: 3
+        DestinationPort: 135
+        Initiated: 'false'
+    condition: network_connection
+level: informational
+---
+title: Process Started by a DCOM Host Process
+name: dcom_child_process
+status: experimental
+logsource:
+    product: windows
+    service: sysmon
+detection:
+    process_creation:
+        EventID: 1
+        ParentImage|endswith:
+            - '\mmc.exe'
+            - '\dllhost.exe'
+            - '\svchost.exe'
+    condition: process_creation
+level: informational
+---
+title: DCOM Process Inbound RPC Connection Followed by Process Creation
+status: experimental
+description: &gt;
+  Correlates Sysmon Event ID 3 (Network Connection) on port 135 with
+  subsequent Event ID 1 (Process Create) from DCOM parent processes
+  (mmc.exe, dllhost.exe, svchost.exe) within a short time window.
+correlation:
+    type: temporal_ordered
+    rules:
+        - inbound_rpc_connection
+        - dcom_child_process
+    group-by:
+        - Computer
+    timespan: 30s
+level: high
+tags:
+    - attack.lateral_movement
+    - attack.t1021.003</code></pre>
+<h3 id="s-step-4-deploy-splunk-and-kql-detection-queries">Step 4: Deploy Splunk and KQL Detection Queries</h3>
+<pre tabindex="0"><code># Splunk: Detect MMC20.Application DCOM Lateral Movement
+# Correlates network logon (4624 Type 3) with mmc.exe process creation
+
+index=wineventlog sourcetype=&quot;XmlWinEventLog:Microsoft-Windows-Sysmon/Operational&quot;
+EventCode=1 ParentImage=&quot;*\\mmc.exe&quot;
+(Image=&quot;*\\cmd.exe&quot; OR Image=&quot;*\\powershell.exe&quot; OR Image=&quot;*\\pwsh.exe&quot;
+ OR Image=&quot;*\\wscript.exe&quot; OR Image=&quot;*\\cscript.exe&quot; OR Image=&quot;*\\mshta.exe&quot;)
+| eval target_host=ComputerName
+| join target_host type=inner
+    [search index=wineventlog EventCode=4624 LogonType=3
+    | where AuthenticationPackageName=&quot;NTLM&quot; OR AuthenticationPackageName=&quot;Kerberos&quot;
+    | eval target_host=ComputerName
+    | rename IpAddress as source_ip, TargetUserName as logon_user
+    | fields target_host source_ip logon_user _time]
+| where abs(_time - relative_time(now(), &quot;-5m&quot;)) &lt; 300
+| table _time target_host Image ParentImage CommandLine source_ip logon_user
+| sort -_time</code></pre>
+<pre tabindex="0"><code># Splunk: Detect ShellWindows/ShellBrowserWindow DCOM Lateral Movement
+# Identifies explorer.exe spawning suspicious child processes on servers
+
+index=wineventlog sourcetype=&quot;XmlWinEventLog:Microsoft-Windows-Sysmon/Operational&quot;
+EventCode=1 ParentImage=&quot;*\\explorer.exe&quot;
+(Image=&quot;*\\cmd.exe&quot; OR Image=&quot;*\\powershell.exe&quot; OR Image=&quot;*\\pwsh.exe&quot;)
+| eval target_host=ComputerName
+| join target_host type=inner
+    [search index=wineventlog sourcetype=&quot;XmlWinEventLog:Microsoft-Windows-Sysmon/Operational&quot;
+     EventCode=3 DestinationPort=135 Initiated=&quot;false&quot;
+    | eval target_host=ComputerName
+    | rename SourceIp as dcom_source_ip
+    | fields target_host dcom_source_ip _time]
+| where abs(_time - relative_time(now(), &quot;-2m&quot;)) &lt; 120
+| stats count values(Image) as child_processes values(CommandLine) as commands
+    by target_host dcom_source_ip
+| where count &gt; 0
+| table target_host dcom_source_ip child_processes commands count</code></pre>
+<pre tabindex="0"><code># Splunk: DCOM RPC Endpoint Mapper Connection Anomaly
+# Identifies hosts receiving unusual volumes of inbound RPC connections
+
+index=wineventlog sourcetype=&quot;XmlWinEventLog:Microsoft-Windows-Sysmon/Operational&quot;
+EventCode=3 DestinationPort=135 Initiated=&quot;false&quot;
+| stats dc(SourceIp) as unique_sources count by ComputerName
+| where unique_sources &gt; 3 OR count &gt; 10
+| sort -unique_sources
+| table ComputerName unique_sources count</code></pre>
+<pre tabindex="0"><code>-- Microsoft Sentinel KQL: DCOM Lateral Movement via MMC20.Application
+
+let dcom_network = SysmonEvent
+| where EventID == 3
+| where DestinationPort == 135
+| where InitiatedConnection == false
+| project NetworkTime=TimeGenerated, TargetComputer=Computer,
+    SourceIP=SourceIp, DestPort=DestinationPort;
+
+let dcom_process = SysmonEvent
+| where EventID == 1
+| where ParentImage endswith &quot;\\mmc.exe&quot;
+    or ParentImage endswith &quot;\\dllhost.exe&quot;
+| where Image endswith &quot;\\cmd.exe&quot;
+    or Image endswith &quot;\\powershell.exe&quot;
+    or Image endswith &quot;\\pwsh.exe&quot;
+    or Image endswith &quot;\\wscript.exe&quot;
+    or Image endswith &quot;\\mshta.exe&quot;
+| project ProcessTime=TimeGenerated, TargetComputer=Computer,
+    ParentImage, Image, CommandLine, User;
+
+dcom_network
+| join kind=inner (dcom_process) on TargetComputer
+| where abs(datetime_diff('second', NetworkTime, ProcessTime)) &lt; 60
+| project NetworkTime, ProcessTime, TargetComputer, SourceIP,
+    ParentImage, Image, CommandLine, User
+| sort by NetworkTime desc</code></pre>
+<pre tabindex="0"><code>-- Microsoft Sentinel KQL: ShellWindows DCOM Lateral Movement
+
+SecurityEvent
+| where EventID == 4624 and LogonType == 3
+| where AuthenticationPackageName in (&quot;NTLM&quot;, &quot;Kerberos&quot;)
+| project LogonTime=TimeGenerated, TargetComputer=Computer,
+    SourceIP=IpAddress, LogonUser=TargetUserName
+| join kind=inner (
+    SysmonEvent
+    | where EventID == 1
+    | where ParentImage endswith &quot;\\explorer.exe&quot;
+    | where Image endswith &quot;\\cmd.exe&quot;
+        or Image endswith &quot;\\powershell.exe&quot;
+        or Image endswith &quot;\\pwsh.exe&quot;
+    | project ProcessTime=TimeGenerated, TargetComputer=Computer,
+        Image, CommandLine, User
+) on TargetComputer
+| where ProcessTime between (LogonTime .. (LogonTime + 2m))
+| project LogonTime, ProcessTime, TargetComputer, SourceIP,
+    LogonUser, Image, CommandLine
+| sort by LogonTime desc</code></pre>
+<h3 id="s-step-5-wmi-event-correlation-for-dcom-activity">Step 5: WMI Event Correlation for DCOM Activity</h3>
+<pre tabindex="0"><code># Splunk: Correlate WMI events with DCOM lateral movement
+# WMI-Activity operational log captures DCOM-triggered WMI calls
+
+index=wineventlog source=&quot;WinEventLog:Microsoft-Windows-WMI-Activity/Operational&quot;
+| where EventCode IN (5857, 5858, 5859, 5860, 5861)
+| eval event_type=case(
+    EventCode=5857, &quot;WMI Provider Loaded&quot;,
+    EventCode=5858, &quot;WMI Query Error&quot;,
+    EventCode=5859, &quot;WMI Provider Event&quot;,
+    EventCode=5860, &quot;WMI Temporary Event Registration&quot;,
+    EventCode=5861, &quot;WMI Permanent Event Registration&quot;)
+| stats count values(event_type) as wmi_events by ComputerName
+| where count &gt; 5
+| table ComputerName wmi_events count</code></pre>
+<pre tabindex="0"><code># PowerShell: Query WMI operational log for DCOM-related activity
+# Run on target systems during investigation
+
+Get-WinEvent -LogName &quot;Microsoft-Windows-WMI-Activity/Operational&quot; -MaxEvents 500 |
+    Where-Object {
+        $_.Id -in @(5857, 5858, 5860, 5861) -and
+        $_.Message -match &quot;DCOM|MMC20|ShellWindows|ShellBrowserWindow&quot;
+    } |
+    Select-Object TimeCreated, Id,
+        @{N='Detail'; E={$_.Message.Substring(0, [Math]::Min(200, $_.Message.Length))}} |
+    Format-Table -AutoSize
+
+# Query Sysmon for DCOM parent-child process chains
+Get-WinEvent -LogName &quot;Microsoft-Windows-Sysmon/Operational&quot; -FilterXPath @&quot;
+*[System[(EventID=1)]] and
+*[EventData[
+    (Data[@Name='ParentImage'] and
+     (contains(Data[@Name='ParentImage'],'mmc.exe') or
+      contains(Data[@Name='ParentImage'],'dllhost.exe')))
+]]
+&quot;@ -MaxEvents 100 |
+    Select-Object TimeCreated,
+        @{N='ParentImage'; E={$_.Properties[20].Value}},
+        @{N='Image'; E={$_.Properties[4].Value}},
+        @{N='CommandLine'; E={$_.Properties[10].Value}},
+        @{N='User'; E={$_.Properties[12].Value}} |
+    Format-Table -AutoSize</code></pre>
+<h3 id="s-step-6-network-level-dcom-detection-with-zeek">Step 6: Network-Level DCOM Detection with Zeek</h3>
+<pre tabindex="0"><code># Zeek script for detecting DCOM lateral movement at the network level
+# Monitors RPC Endpoint Mapper (port 135) and subsequent high-port connections
+
+cat &gt; /opt/zeek/share/zeek/site/custom-detections/dcom-lateral-movement.zeek &lt;&lt; 'ZEEKEOF'
+@load base/frameworks/notice
+@load base/frameworks/sumstats
+@load base/protocols/dce-rpc
+
+module DCOMLateralMovement;
+
+export {
+    redef enum Notice::Type += {
+        DCOM_Lateral_Movement_Suspected,
+        DCOM_RPC_Scan
+    };
+
+    # Threshold for unique targets receiving RPC connections from single source
+    const rpc_target_threshold: count = 3 &amp;redef;
+    const rpc_time_window: interval = 10min &amp;redef;
+}
+
+event zeek_init()
+{
+    local r1 = SumStats::Reducer(
+        $stream=&quot;dcom.rpc_targets&quot;,
+        $apply=set(SumStats::UNIQUE)
+    );
+
+    SumStats::create([
+        $name=&quot;detect-dcom-lateral&quot;,
+        $epoch=rpc_time_window,
+        $reducers=set(r1),
+        $threshold_val(key: SumStats::Key, result: SumStats::Result) = {
+            return result[&quot;dcom.rpc_targets&quot;]$unique + 0.0;
+        },
+        $threshold=rpc_target_threshold + 0.0,
+        $threshold_crossed(key: SumStats::Key, result: SumStats::Result) = {
+            NOTICE([
+                $note=DCOM_RPC_Scan,
+                $msg=fmt(&quot;Host %s connected to %d hosts on RPC/135 in %s - possible DCOM lateral movement&quot;,
+                         key$str, result[&quot;dcom.rpc_targets&quot;]$unique, rpc_time_window),
+                $identifier=key$str
+            ]);
+        }
+    ]);
+}
+
+event connection_state_remove(c: connection)
+{
+    if ( c$id$resp_p == 135/tcp &amp;&amp; c$id$resp_h in Site::local_nets )
+    {
+        SumStats::observe(&quot;dcom.rpc_targets&quot;,
+            [$str=cat(c$id$orig_h)],
+            [$str=cat(c$id$resp_h)]
+        );
+    }
+}
+ZEEKEOF
+
+# Monitor DCE-RPC operations related to DCOM objects
+cat /opt/zeek/logs/current/dce_rpc.log | \
+  zeek-cut ts id.orig_h id.resp_h endpoint operation | \
+  grep -iE &quot;IDispatch|IRemoteActivation|IRemUnknown|IObjectExporter&quot; | \
+  sort -t$'\t' -k2 | uniq -c | sort -rn
+
+# Track RPC endpoint mapper connections between internal hosts
+cat /opt/zeek/logs/current/conn.log | \
+  zeek-cut ts id.orig_h id.resp_h id.resp_p duration | \
+  awk '$4 == 135' | \
+  awk '{print $2, &quot;-&gt;&quot;, $3}' | sort | uniq -c | sort -rn | head -20</code></pre>
+<h3 id="s-step-7-dcom-attack-surface-audit-and-hardening">Step 7: DCOM Attack Surface Audit and Hardening</h3>
+<pre tabindex="0"><code># Audit DCOM configuration across the domain
+# Enumerate remotely accessible DCOM objects
+
+# List DCOM applications registered on local system
+Get-CimInstance -ClassName Win32_DCOMApplication |
+    Select-Object AppID, Name |
+    Sort-Object Name |
+    Format-Table -AutoSize
+
+# Check DCOM launch permissions for high-risk objects
+$clsids = @{
+    &quot;MMC20.Application&quot;    = &quot;{49B2791A-B1AE-4C90-9B8E-E860BA07F889}&quot;
+    &quot;ShellWindows&quot;         = &quot;{9BA05972-F6A8-11CF-A442-00A0C90A8F39}&quot;
+    &quot;ShellBrowserWindow&quot;   = &quot;{C08AFD90-F2A1-11D1-8455-00A0C91F3880}&quot;
+    &quot;Excel.Application&quot;    = &quot;{00024500-0000-0000-C000-000000000046}&quot;
+    &quot;Outlook.Application&quot;  = &quot;{0006F03A-0000-0000-C000-000000000046}&quot;
+}
+
+foreach ($name in $clsids.Keys) {
+    $clsid = $clsids[$name]
+    $regPath = &quot;HKLM:\SOFTWARE\Classes\CLSID\$clsid&quot;
+    if (Test-Path $regPath) {
+        $launchPermission = (Get-ItemProperty -Path &quot;$regPath&quot; -Name &quot;LaunchPermission&quot; -ErrorAction SilentlyContinue)
+        Write-Host &quot;[*] $name ($clsid): $(if ($launchPermission) { 'Custom permissions set' } else { 'DEFAULT permissions (potentially exploitable)' })&quot;
+    } else {
+        Write-Host &quot;[-] $name ($clsid): Not found on this system&quot;
+    }
+}
+
+# Check if DCOM is enabled (should be restricted on servers that don't need it)
+$dcomEnabled = (Get-ItemProperty -Path &quot;HKLM:\SOFTWARE\Microsoft\Ole&quot; -Name &quot;EnableDCOM&quot;).EnableDCOM
+Write-Host &quot;`n[*] DCOM Enabled: $dcomEnabled&quot;
+
+# Check remote launch and activation permissions
+$remoteLaunch = (Get-ItemProperty -Path &quot;HKLM:\SOFTWARE\Microsoft\Ole&quot; -Name &quot;DefaultLaunchPermission&quot; -ErrorAction SilentlyContinue)
+Write-Host &quot;[*] Default Launch Permission: $(if ($remoteLaunch) { 'Custom' } else { 'System Default' })&quot;</code></pre>
+<pre tabindex="0"><code># Hardening: Restrict DCOM remote access via Group Policy
+# These settings should be applied via GPO in production
+
+# Disable DCOM on systems that do not require it
+# Computer Configuration &gt; Administrative Templates &gt; System &gt; Distributed COM &gt;
+#   Application Compatibility &gt; Enable Distributed COM on this computer = Disabled
+
+# Restrict DCOM launch permissions via registry
+# Set-ItemProperty -Path &quot;HKLM:\SOFTWARE\Microsoft\Ole&quot; -Name &quot;EnableDCOM&quot; -Value &quot;N&quot;
+
+# Block RPC/DCOM at the host firewall for non-admin traffic
+# New-NetFirewallRule -DisplayName &quot;Block Inbound DCOM/RPC&quot; `
+#     -Direction Inbound -LocalPort 135 -Protocol TCP `
+#     -Action Block -RemoteAddress &quot;Any&quot; `
+#     -Group &quot;DCOM Hardening&quot;
+#
+# New-NetFirewallRule -DisplayName &quot;Allow DCOM from Admin Subnets&quot; `
+#     -Direction Inbound -LocalPort 135 -Protocol TCP `
+#     -Action Allow -RemoteAddress &quot;10.10.0.0/24&quot; `
+#     -Group &quot;DCOM Hardening&quot;
+
+# Windows Firewall: Restrict dynamic RPC port range
+# netsh int ipv4 set dynamicport tcp start=49152 num=1024</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>DCOM (T1021.003)</strong></td>
+<td>Distributed Component Object Model -- extends COM to allow remote object instantiation and method invocation over RPC, abused for lateral movement</td>
+</tr>
+<tr>
+<td><strong>MMC20.Application</strong></td>
+<td>COM object (CLSID {49B2791A-B1AE-4C90-9B8E-E860BA07F889}) controlling MMC snap-ins; <code>ExecuteShellCommand</code> method enables remote command execution</td>
+</tr>
+<tr>
+<td><strong>ShellWindows</strong></td>
+<td>COM object (CLSID {9BA05972-F6A8-11CF-A442-00A0C90A8F39}) that activates within an existing explorer.exe process, executing commands without creating a new COM server process</td>
+</tr>
+<tr>
+<td><strong>ShellBrowserWindow</strong></td>
+<td>COM object (CLSID {C08AFD90-F2A1-11D1-8455-00A0C91F3880}) similar to ShellWindows, uses <code>Document.Application.ShellExecute</code> for stealthy command execution</td>
+</tr>
+<tr>
+<td><strong>RPC Endpoint Mapper</strong></td>
+<td>Service on TCP port 135 that maps RPC interfaces to dynamic ports; all DCOM communication begins with an endpoint mapper query</td>
+</tr>
+<tr>
+<td><strong>Sysmon Event ID 1</strong></td>
+<td>Process Create event capturing parent-child process relationships, command lines, and user context -- critical for identifying DCOM-spawned processes</td>
+</tr>
+<tr>
+<td><strong>Sysmon Event ID 3</strong></td>
+<td>Network Connection event capturing source/destination IPs and ports -- used to correlate RPC connections with subsequent process creation</td>
+</tr>
+<tr>
+<td><strong>DcomLaunch</strong></td>
+<td>Windows service (svchost.exe -k DcomLaunch) that manages DCOM server process activation; parent process of COM servers spawned via remote DCOM calls</td>
+</tr>
+<tr>
+<td><strong>WMI-Activity ETW</strong></td>
+<td>Event Tracing for Windows provider that logs WMI method calls, instance creations, and queries -- provides visibility into DCOM-triggered WMI operations</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Tool</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>Sysmon</strong></td>
+<td>Endpoint telemetry for process creation (EID 1), network connections (EID 3), and image loads (EID 7) essential for DCOM detection</td>
+</tr>
+<tr>
+<td><strong>Splunk / Elastic SIEM</strong></td>
+<td>Log aggregation and correlation platform for DCOM detection rules and threat hunting queries</td>
+</tr>
+<tr>
+<td><strong>Microsoft Sentinel</strong></td>
+<td>Cloud SIEM with built-in KQL queries and analytics rules for DCOM lateral movement detection</td>
+</tr>
+<tr>
+<td><strong>Sigma</strong></td>
+<td>Vendor-agnostic detection rule format for portable DCOM detection rules</td>
+</tr>
+<tr>
+<td><strong>Zeek</strong></td>
+<td>Network security monitor for DCE-RPC protocol analysis and RPC endpoint mapper traffic monitoring</td>
+</tr>
+<tr>
+<td><strong>Atomic Red Team</strong></td>
+<td>MITRE ATT&amp;CK test framework with T1021.003 atomics for validating DCOM detection coverage</td>
+</tr>
+<tr>
+<td><strong>Impacket (dcomexec.py)</strong></td>
+<td>Python-based DCOM execution tool used by attackers and red teamers for testing DCOM lateral movement</td>
+</tr>
+<tr>
+<td><strong>CIMSession / PowerShell</strong></td>
+<td>Native Windows tooling for DCOM object instantiation used in both legitimate administration and attacks</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<h3 id="s-scenario-1-mmc20-application-lateral-movement-to-file-server">Scenario 1: MMC20.Application Lateral Movement to File Server</h3>
+<p><strong>Context</strong>: A SOC analyst receives an alert for mmc.exe spawning cmd.exe on a file server (10.10.20.50) at 03:22 UTC. No administrator activity is scheduled at this time.</p>
+<p><strong>Approach</strong>:</p>
+<ol>
+<li>Query Sysmon Event ID 1 on 10.10.20.50: confirm mmc.exe (parent: svchost.exe -k DcomLaunch) spawned cmd.exe with command line <code>/c net user /domain &gt; C:\temp\users.txt</code></li>
+<li>Query Sysmon Event ID 3 on 10.10.20.50: identify inbound TCP connection on port 135 from 10.10.5.30 at 03:22:01, followed by a high-port connection at 03:22:02</li>
+<li>Correlate Event ID 4624 on 10.10.20.50: find LogonType 3 from 10.10.5.30 at 03:22:00 with admin credentials</li>
+<li>Investigate 10.10.5.30: check for compromise indicators -- find Mimikatz artifacts in memory, evidence of credential dumping at 03:15</li>
+<li>Trace the attack chain: initial phishing compromise at 02:45, credential theft at 03:15, DCOM lateral movement at 03:22</li>
+<li>Contain: isolate 10.10.5.30 and 10.10.20.50, force password reset for compromised admin account, block inbound RPC from non-admin subnets</li>
+</ol>
+<p><strong>Pitfalls</strong>:</p>
+<ul>
+<li>Dismissing mmc.exe activity as legitimate MMC administration without checking the parent process and command line</li>
+<li>Not correlating the network logon (4624) with the process creation to identify the true source host</li>
+<li>Failing to investigate the source host for initial compromise indicators</li>
+</ul>
+<h3 id="s-scenario-2-shellwindows-stealthy-lateral-movement">Scenario 2: ShellWindows Stealthy Lateral Movement</h3>
+<p><strong>Context</strong>: During a threat hunt, an analyst queries for explorer.exe spawning cmd.exe on domain controllers and finds several instances on DC01 with no interactive logon sessions.</p>
+<p><strong>Approach</strong>:</p>
+<ol>
+<li>Verify no interactive sessions: query Event ID 4624 LogonType 2 or 10 on DC01 -- none found during the time window</li>
+<li>Query Sysmon Event ID 1: explorer.exe spawning cmd.exe with encoded PowerShell commands at 14:05, 14:12, and 14:18</li>
+<li>Decode the PowerShell: reveals reconnaissance commands (Get-ADUser, Get-ADGroup, Get-ADComputer)</li>
+<li>Query Sysmon Event ID 3: inbound RPC connections from 10.10.3.15 preceding each process creation</li>
+<li>Identify the ShellWindows pattern: no new mmc.exe or dllhost.exe process created -- commands execute through existing explorer.exe, consistent with ShellWindows/ShellBrowserWindow DCOM abuse</li>
+<li>Investigate 10.10.3.15: compromised workstation with Cobalt Strike beacon artifacts</li>
+</ol>
+<p><strong>Pitfalls</strong>:</p>
+<ul>
+<li>Missing the attack because ShellWindows does not create a separate COM server process -- requires monitoring explorer.exe child processes</li>
+<li>Not having Sysmon Event ID 3 configured to capture network connections from explorer.exe</li>
+<li>Filtering out explorer.exe as a legitimate parent process without considering the server context</li>
+</ul>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>Hunt ID: TH-DCOM-[DATE]-[SEQ]
+Alert Severity: High
+MITRE Technique: T1021.003 (Remote Services: DCOM)
+
+Source Host: [IP/Hostname of attacker's machine]
+Target Host: [IP/Hostname where DCOM executed]
+DCOM Object: [MMC20.Application | ShellWindows | ShellBrowserWindow]
+CLSID: [COM object class identifier]
+
+Process Chain:
+  Parent: [svchost.exe -k DcomLaunch | explorer.exe | mmc.exe]
+  Child:  [cmd.exe | powershell.exe | ...]
+  Command Line: [Full command executed]
+
+Network Indicators:
+  RPC Connection: [Source IP]:port -&gt; [Target IP]:135 at [timestamp]
+  DCOM Port: [Source IP]:port -&gt; [Target IP]:[high-port] at [timestamp]
+
+Authentication Context:
+  Event 4624: LogonType 3 from [Source IP] at [timestamp]
+  Account: [Domain\Username]
+  Logon ID: [Logon session identifier]
+
+Risk Assessment: [Critical/High/Medium]
+Recommended Action: [Isolate, investigate source, reset credentials, restrict DCOM]</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/threat-hunting">Threat hunting</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>hunting-for-dcom-lateral-movement</code></li>
+<li>MITRE ATT&amp;CK: T1046, T1057, T1082, T1083, T1021</li>
+<li>NIST CSF: DE.CM-01, DE.AE-02, DE.AE-07, ID.RA-05</li>
+<li>Tools: <a href="/wiki/security-tools#t-sysmon">Sysmon</a>, <a href="/wiki/security-tools#t-splunk-elastic-siem">Splunk / Elastic SIEM</a>, <a href="/wiki/security-tools#t-microsoft-sentinel">Microsoft Sentinel</a>, <a href="/wiki/security-tools#t-sigma">Sigma</a>, <a href="/wiki/security-tools#t-zeek">Zeek</a>, <a href="/wiki/security-tools#t-atomic-red-team">Atomic Red Team</a>, <a href="/wiki/security-tools#t-impacket-dcomexec-py">Impacket (dcomexec.py)</a>, <a href="/wiki/security-tools#t-cimsession-powershell">CIMSession / PowerShell</a></li>
+<li><a href="/skills/hunting-for-dcom-lateral-movement/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/hunting-for-lateral-movement-via-wmi">Hunting for Lateral Movement via WMI</a></li><li><a href="/wiki/guides/detecting-wmi-persistence">Detecting WMI Persistence</a></li><li><a href="/wiki/guides/performing-lateral-movement-detection">Performing Lateral Movement Detection</a></li><li><a href="/wiki/guides/performing-lateral-movement-with-wmiexec">Performing Lateral Movement with WMIExec</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/performing-agentless-vulnerability-scanning">Performing Agentless Vulnerability Scanning</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

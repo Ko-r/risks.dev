@@ -1,0 +1,217 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Implementing Attack Surface Management | risks.dev</title>
+<meta name="description" content="Implements external attack surface management (EASM) using Shodan, Censys, and ProjectDiscovery tools (subfinder, httpx, nuclei) for asset discovery,...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/implementing-attack-surface-management">
+<meta property="og:title" content="Implementing Attack Surface Management | risks.dev">
+<meta property="og:description" content="Implements external attack surface management (EASM) using Shodan, Censys, and ProjectDiscovery tools (subfinder, httpx, nuclei) for asset discovery,...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/implementing-attack-surface-management">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/offensive-security">Offensive security</a></nav>
+<h1>Implementing Attack Surface Management</h1>
+<p class="lead">Implements external attack surface management (EASM) using Shodan, Censys, and ProjectDiscovery tools (subfinder, httpx, nuclei) for asset discovery, subdomain enumeration, service fingerprinting, and exposure scoring. Includes a weighted risk scoring algorithm based on OWASP attack surface analysis methodology and the Relative Attack Surface Quotient (RSQ). Use when building continuous ASM programs or performing external reconnaissance for security assessments.</p>
+<p class="notice"><strong>Authorized testing only.</strong> This guide covers attack or security testing techniques. Use it only on systems you own or have written permission to test.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-instructions">Instructions</a></li><li><a href="#s-examples">Examples</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> This guide mentions helper files that aren&#39;t included here. Get them from the <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills/tree/87435c9b130524649ac81fbc06a886d074600ba5/skills/implementing-attack-surface-management" rel="nofollow noopener">original library</a>, and review any script before you run it.</p>
+</blockquote>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When building an external attack surface management (EASM) program from scratch</li>
+<li>When performing authorized external reconnaissance for penetration testing engagements</li>
+<li>When continuously monitoring organizational exposure across internet-facing assets</li>
+<li>When scoring and prioritizing external attack surface risks for remediation</li>
+<li>When integrating multiple discovery tools into an automated ASM pipeline</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Python 3.8+ with requests, shodan, censys libraries installed</li>
+<li>Shodan API key (free tier provides 100 queries/month)</li>
+<li>Censys API ID and Secret (free tier available)</li>
+<li>ProjectDiscovery tools installed: subfinder, httpx, nuclei</li>
+<li>Go 1.21+ for building ProjectDiscovery tools from source</li>
+<li>Appropriate authorization for all external scanning activities</li>
+<li>Target domains and IP ranges with written scope documentation</li>
+</ul>
+<h2 id="s-instructions">Instructions</h2>
+<h3 id="s-phase-1-subdomain-enumeration-with-multiple-sources">Phase 1: Subdomain Enumeration with Multiple Sources</h3>
+<p>Use subfinder for passive subdomain discovery leveraging dozens of data sources
+including certificate transparency logs, DNS datasets, and search engines.</p>
+<pre tabindex="0"><code># Install ProjectDiscovery tools
+go install -v github.com/projectdiscovery/subfinder/v2/cmd/subfinder@latest
+go install -v github.com/projectdiscovery/httpx/cmd/httpx@latest
+go install -v github.com/projectdiscovery/nuclei/v3/cmd/nuclei@latest
+
+# Basic subdomain enumeration
+subfinder -d example.com -o subdomains.txt
+
+# Verbose with all sources and recursive enumeration
+subfinder -d example.com -all -recursive -o subdomains_full.txt
+
+# Multi-domain enumeration from file
+subfinder -dL domains.txt -o all_subdomains.txt
+
+# Using OWASP Amass for deeper enumeration
+amass enum -d example.com -passive -o amass_subdomains.txt
+
+# Merge and deduplicate results
+cat subdomains.txt amass_subdomains.txt | sort -u &gt; combined_subdomains.txt</code></pre>
+<h3 id="s-phase-2-live-host-discovery-and-service-fingerprinting">Phase 2: Live Host Discovery and Service Fingerprinting</h3>
+<p>Probe discovered subdomains to identify live hosts, technologies, and services.</p>
+<pre tabindex="0"><code># HTTP probing with technology detection
+cat combined_subdomains.txt | httpx -sc -cl -ct -title -tech-detect \
+    -follow-redirects -json -o httpx_results.json
+
+# Detailed service fingerprinting
+cat combined_subdomains.txt | httpx -sc -cl -ct -title -tech-detect \
+    -favicon -hash sha256 -jarm -cdn -cname \
+    -follow-redirects -json -o httpx_detailed.json</code></pre>
+<h3 id="s-phase-3-shodan-asset-discovery">Phase 3: Shodan Asset Discovery</h3>
+<p>Query Shodan for exposed services, open ports, and known vulnerabilities
+associated with discovered assets.</p>
+<pre tabindex="0"><code>import shodan
+
+api = shodan.Shodan(&quot;YOUR_SHODAN_API_KEY&quot;)
+
+# Search by organization
+results = api.search(&quot;org:\&quot;Example Corp\&quot;&quot;)
+for service in results[&quot;matches&quot;]:
+    print(f&quot;{service['ip_str']}:{service['port']} - {service.get('product', 'unknown')}&quot;)
+    if service.get(&quot;vulns&quot;):
+        for cve in service[&quot;vulns&quot;]:
+            print(f&quot;  CVE: {cve}&quot;)
+
+# Search by hostname
+results = api.search(&quot;hostname:example.com&quot;)
+
+# Search by SSL certificate
+results = api.search(&quot;ssl.cert.subject.cn:example.com&quot;)
+
+# Get host details with all services
+host = api.host(&quot;93.184.216.34&quot;)
+print(f&quot;IP: {host['ip_str']}&quot;)
+print(f&quot;Ports: {host['ports']}&quot;)
+print(f&quot;Vulns: {host.get('vulns', [])}&quot;)</code></pre>
+<h3 id="s-phase-4-censys-asset-discovery">Phase 4: Censys Asset Discovery</h3>
+<p>Use Censys to discover internet-facing assets through certificate and host search.</p>
+<pre tabindex="0"><code>from censys.search import CensysHosts, CensysCerts
+
+# Host search
+hosts = CensysHosts()
+query = hosts.search(&quot;services.tls.certificates.leaf.subject.common_name: example.com&quot;)
+for page in query:
+    for host in page:
+        print(f&quot;IP: {host['ip']}&quot;)
+        for service in host.get(&quot;services&quot;, []):
+            print(f&quot;  Port: {service['port']} Protocol: {service['transport_protocol']}&quot;)
+            print(f&quot;  Service: {service.get('service_name', 'unknown')}&quot;)
+
+# Certificate transparency search
+certs = CensysCerts()
+query = certs.search(&quot;parsed.names: example.com&quot;)
+for page in query:
+    for cert in page:
+        print(f&quot;Fingerprint: {cert['fingerprint_sha256']}&quot;)
+        print(f&quot;Names: {cert.get('parsed', {}).get('names', [])}&quot;)</code></pre>
+<h3 id="s-phase-5-vulnerability-scanning-with-nuclei">Phase 5: Vulnerability Scanning with Nuclei</h3>
+<p>Run targeted vulnerability scans against discovered assets using Nuclei templates.</p>
+<pre tabindex="0"><code># Update nuclei templates
+nuclei -ut
+
+# Scan with all templates
+cat combined_subdomains.txt | httpx -silent | nuclei -o nuclei_results.txt
+
+# Scan with specific severity
+cat combined_subdomains.txt | httpx -silent | \
+    nuclei -severity critical,high -o critical_findings.txt
+
+# Scan with specific template categories
+cat combined_subdomains.txt | httpx -silent | \
+    nuclei -tags cve,misconfig,exposure -o categorized_findings.txt
+
+# Scan for exposed panels and sensitive files
+cat combined_subdomains.txt | httpx -silent | \
+    nuclei -tags panel,exposure,config -o exposed_panels.txt</code></pre>
+<h3 id="s-phase-6-exposure-scoring-algorithm">Phase 6: Exposure Scoring Algorithm</h3>
+<p>Score each asset based on OWASP attack surface analysis principles, using
+a weighted formula derived from the Relative Attack Surface Quotient (RSQ)
+and damage-potential-to-effort ratio.</p>
+<p>The scoring algorithm considers:</p>
+<ol>
+<li><strong>Open ports and services</strong> - weighted by service risk (management ports score higher)</li>
+<li><strong>Known vulnerabilities</strong> - weighted by CVSS score</li>
+<li><strong>Technology age</strong> - outdated software increases score</li>
+<li><strong>Exposure level</strong> - internet-facing vs. authenticated access</li>
+<li><strong>Data sensitivity</strong> - based on service type and content indicators</li>
+</ol>
+<pre tabindex="0"><code># Exposure Score = sum of weighted factors, normalized to 0-100
+# See agent.py for the full implementation</code></pre>
+<h2 id="s-examples">Examples</h2>
+<pre tabindex="0"><code># Run complete ASM pipeline against a target domain
+python agent.py \
+    --domain example.com \
+    --action full_scan \
+    --shodan-key YOUR_KEY \
+    --censys-id YOUR_ID \
+    --censys-secret YOUR_SECRET \
+    --output asm_report.json
+
+# Subdomain enumeration only
+python agent.py \
+    --domain example.com \
+    --action enumerate \
+    --output subdomains.json
+
+# Exposure scoring on previously discovered assets
+python agent.py \
+    --domain example.com \
+    --action score \
+    --input previous_scan.json \
+    --output scored_assets.json
+
+# Multi-domain scan from file
+python agent.py \
+    --domain-list targets.txt \
+    --action full_scan \
+    --output multi_domain_report.json</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/offensive-security">Offensive security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>implementing-attack-surface-management</code></li>
+<li>MITRE ATT&amp;CK: T1078, T1190, T1059, T1595, T1592</li>
+<li>NIST CSF: ID.RA-01, GV.OV-02, DE.AE-07</li>
+<li><a href="/skills/implementing-attack-surface-management/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/performing-subdomain-enumeration-with-subfinder">Performing Subdomain Enumeration with Subfinder</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/tracking-threat-actor-infrastructure">Tracking Threat Actor Infrastructure</a></li><li><a href="/wiki/guides/implementing-rapid7-insightvm-for-scanning">Implementing Rapid7 InsightVM for Scanning</a></li><li><a href="/wiki/guides/performing-ics-asset-discovery-with-claroty">Performing ICS Asset Discovery with Claroty</a></li><li><a href="/wiki/guides/performing-ip-reputation-analysis-with-shodan">Performing IP Reputation Analysis with Shodan</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

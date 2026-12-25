@@ -1,0 +1,352 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Analyzing Windows Registry for Artifacts | risks.dev</title>
+<meta name="description" content="Extract and analyze Windows Registry hives with tools like RegRipper and Registry Explorer to uncover user activity, installed software,...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/analyzing-windows-registry-for-artifacts">
+<meta property="og:title" content="Analyzing Windows Registry for Artifacts | risks.dev">
+<meta property="og:description" content="Extract and analyze Windows Registry hives with tools like RegRipper and Registry Explorer to uncover user activity, installed software,...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/analyzing-windows-registry-for-artifacts">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/digital-forensics">Digital forensics</a></nav>
+<h1>Analyzing Windows Registry for Artifacts</h1>
+<p class="lead">Extract and analyze Windows Registry hives with tools like RegRipper and Registry Explorer to uncover user activity, installed software, autostart/persistence entries, and evidence of system compromise. Use when investigating registry-based persistence, reconstructing user or system activity, or performing DFIR triage on a Windows image.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When investigating user activity on a Windows system during an incident</li>
+<li>For identifying autorun/persistence mechanisms used by malware</li>
+<li>When tracing installed software, USB devices, and network connections</li>
+<li>During insider threat investigations to reconstruct user actions</li>
+<li>For correlating registry timestamps with other forensic artifacts</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Forensic image or extracted registry hive files</li>
+<li>RegRipper, Registry Explorer (Eric Zimmerman), or python-registry</li>
+<li>Access to registry hive locations (SAM, SYSTEM, SOFTWARE, NTUSER.DAT, UsrClass.dat)</li>
+<li>Understanding of Windows Registry structure (hives, keys, values)</li>
+<li>SIFT Workstation or forensic analysis environment</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-extract-registry-hives-from-the-forensic-image">Step 1: Extract Registry Hives from the Forensic Image</h3>
+<pre tabindex="0"><code># Mount the forensic image read-only
+mkdir /mnt/evidence
+mount -o ro,loop,offset=$((2048*512)) /cases/case-2024-001/images/evidence.dd /mnt/evidence
+
+# Copy system registry hives
+cp /mnt/evidence/Windows/System32/config/SAM /cases/case-2024-001/registry/
+cp /mnt/evidence/Windows/System32/config/SYSTEM /cases/case-2024-001/registry/
+cp /mnt/evidence/Windows/System32/config/SOFTWARE /cases/case-2024-001/registry/
+cp /mnt/evidence/Windows/System32/config/SECURITY /cases/case-2024-001/registry/
+cp /mnt/evidence/Windows/System32/config/DEFAULT /cases/case-2024-001/registry/
+
+# Copy user-specific hives
+cp /mnt/evidence/Users/*/NTUSER.DAT /cases/case-2024-001/registry/
+cp /mnt/evidence/Users/*/AppData/Local/Microsoft/Windows/UsrClass.dat /cases/case-2024-001/registry/
+
+# Copy transaction logs (for dirty hive recovery)
+cp /mnt/evidence/Windows/System32/config/*.LOG* /cases/case-2024-001/registry/logs/
+
+# Hash all extracted hives
+sha256sum /cases/case-2024-001/registry/* &gt; /cases/case-2024-001/registry/hive_hashes.txt</code></pre>
+<h3 id="s-step-2-analyze-with-regripper-for-automated-artifact-extraction">Step 2: Analyze with RegRipper for Automated Artifact Extraction</h3>
+<pre tabindex="0"><code># Install RegRipper
+git clone https://github.com/keydet89/RegRipper3.0.git /opt/regripper
+
+# Run RegRipper against NTUSER.DAT (user profile)
+perl /opt/regripper/rip.pl -r /cases/case-2024-001/registry/NTUSER.DAT \
+   -f ntuser &gt; /cases/case-2024-001/analysis/ntuser_report.txt
+
+# Run against SYSTEM hive
+perl /opt/regripper/rip.pl -r /cases/case-2024-001/registry/SYSTEM \
+   -f system &gt; /cases/case-2024-001/analysis/system_report.txt
+
+# Run against SOFTWARE hive
+perl /opt/regripper/rip.pl -r /cases/case-2024-001/registry/SOFTWARE \
+   -f software &gt; /cases/case-2024-001/analysis/software_report.txt
+
+# Run against SAM hive (user accounts)
+perl /opt/regripper/rip.pl -r /cases/case-2024-001/registry/SAM \
+   -f sam &gt; /cases/case-2024-001/analysis/sam_report.txt
+
+# Run specific plugins
+perl /opt/regripper/rip.pl -r /cases/case-2024-001/registry/NTUSER.DAT \
+   -p userassist &gt; /cases/case-2024-001/analysis/userassist.txt
+
+perl /opt/regripper/rip.pl -r /cases/case-2024-001/registry/SYSTEM \
+   -p usbstor &gt; /cases/case-2024-001/analysis/usbstor.txt</code></pre>
+<h3 id="s-step-3-extract-persistence-and-autorun-entries">Step 3: Extract Persistence and Autorun Entries</h3>
+<pre tabindex="0"><code># Using python-registry for targeted extraction
+pip install python-registry
+
+python3 &lt;&lt; 'PYEOF'
+from Registry import Registry
+
+# Open SOFTWARE hive
+reg = Registry.Registry(&quot;/cases/case-2024-001/registry/SOFTWARE&quot;)
+
+# Check Run keys (autostart)
+autorun_paths = [
+    &quot;Microsoft\\Windows\\CurrentVersion\\Run&quot;,
+    &quot;Microsoft\\Windows\\CurrentVersion\\RunOnce&quot;,
+    &quot;Microsoft\\Windows\\CurrentVersion\\RunServices&quot;,
+    &quot;Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer\\Run&quot;,
+    &quot;Wow6432Node\\Microsoft\\Windows\\CurrentVersion\\Run&quot;
+]
+
+for path in autorun_paths:
+    try:
+        key = reg.open(path)
+        print(f&quot;\n=== {path} (Last Modified: {key.timestamp()}) ===&quot;)
+        for value in key.values():
+            print(f&quot;  {value.name()}: {value.value()}&quot;)
+    except Registry.RegistryKeyNotFoundException:
+        pass
+
+# Check installed services
+key = reg.open(&quot;Microsoft\\Windows NT\\CurrentVersion\\Svchost&quot;)
+print(f&quot;\n=== Svchost Groups ===&quot;)
+for value in key.values():
+    print(f&quot;  {value.name()}: {value.value()}&quot;)
+PYEOF
+
+# Check NTUSER.DAT for user-specific autorun
+python3 &lt;&lt; 'PYEOF'
+from Registry import Registry
+
+reg = Registry.Registry(&quot;/cases/case-2024-001/registry/NTUSER.DAT&quot;)
+
+user_autorun = [
+    &quot;Software\\Microsoft\\Windows\\CurrentVersion\\Run&quot;,
+    &quot;Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce&quot;,
+    &quot;Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run&quot;
+]
+
+for path in user_autorun:
+    try:
+        key = reg.open(path)
+        print(f&quot;\n=== {path} (Last Modified: {key.timestamp()}) ===&quot;)
+        for value in key.values():
+            print(f&quot;  {value.name()}: {value.value()}&quot;)
+    except Registry.RegistryKeyNotFoundException:
+        pass
+PYEOF</code></pre>
+<h3 id="s-step-4-analyze-user-activity-artifacts">Step 4: Analyze User Activity Artifacts</h3>
+<pre tabindex="0"><code># Extract UserAssist data (program execution history with ROT13 encoding)
+python3 &lt;&lt; 'PYEOF'
+from Registry import Registry
+import codecs, struct, datetime
+
+reg = Registry.Registry(&quot;/cases/case-2024-001/registry/NTUSER.DAT&quot;)
+
+ua_path = &quot;Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\UserAssist&quot;
+key = reg.open(ua_path)
+
+for guid_key in key.subkeys():
+    count_key = guid_key.subkey(&quot;Count&quot;)
+    print(f&quot;\n=== {guid_key.name()} ===&quot;)
+    for value in count_key.values():
+        decoded_name = codecs.decode(value.name(), 'rot_13')
+        data = value.value()
+        if len(data) &gt;= 16:
+            run_count = struct.unpack('&lt;I', data[4:8])[0]
+            focus_count = struct.unpack('&lt;I', data[8:12])[0]
+            timestamp = struct.unpack('&lt;Q', data[60:68])[0] if len(data) &gt;= 68 else 0
+            if timestamp &gt; 0:
+                ts = datetime.datetime(1601,1,1) + datetime.timedelta(microseconds=timestamp//10)
+                print(f&quot;  {decoded_name}: Runs={run_count}, Focus={focus_count}, Last={ts}&quot;)
+            else:
+                print(f&quot;  {decoded_name}: Runs={run_count}, Focus={focus_count}&quot;)
+PYEOF
+
+# Extract Recent Documents (MRU lists)
+perl /opt/regripper/rip.pl -r /cases/case-2024-001/registry/NTUSER.DAT \
+   -p recentdocs &gt; /cases/case-2024-001/analysis/recentdocs.txt
+
+# Extract typed URLs (browser)
+perl /opt/regripper/rip.pl -r /cases/case-2024-001/registry/NTUSER.DAT \
+   -p typedurls &gt; /cases/case-2024-001/analysis/typedurls.txt
+
+# Extract typed paths in Explorer
+perl /opt/regripper/rip.pl -r /cases/case-2024-001/registry/NTUSER.DAT \
+   -p typedpaths &gt; /cases/case-2024-001/analysis/typedpaths.txt</code></pre>
+<h3 id="s-step-5-extract-system-and-network-information">Step 5: Extract System and Network Information</h3>
+<pre tabindex="0"><code># Computer name and OS version from SYSTEM hive
+perl /opt/regripper/rip.pl -r /cases/case-2024-001/registry/SYSTEM \
+   -p compname &gt; /cases/case-2024-001/analysis/system_info.txt
+
+# Network interfaces and configuration
+perl /opt/regripper/rip.pl -r /cases/case-2024-001/registry/SYSTEM \
+   -p nic2 &gt;&gt; /cases/case-2024-001/analysis/system_info.txt
+
+# Wireless network history
+perl /opt/regripper/rip.pl -r /cases/case-2024-001/registry/SOFTWARE \
+   -p networklist &gt; /cases/case-2024-001/analysis/network_history.txt
+
+# Timezone configuration
+perl /opt/regripper/rip.pl -r /cases/case-2024-001/registry/SYSTEM \
+   -p timezone &gt; /cases/case-2024-001/analysis/timezone.txt
+
+# Shutdown time
+perl /opt/regripper/rip.pl -r /cases/case-2024-001/registry/SYSTEM \
+   -p shutdown &gt; /cases/case-2024-001/analysis/shutdown.txt
+
+# Installed software from Uninstall keys
+perl /opt/regripper/rip.pl -r /cases/case-2024-001/registry/SOFTWARE \
+   -p uninstall &gt; /cases/case-2024-001/analysis/installed_software.txt</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Concept</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Registry hive</td>
+<td>Binary file storing a section of the registry (SAM, SYSTEM, SOFTWARE, NTUSER.DAT)</td>
+</tr>
+<tr>
+<td>MRU (Most Recently Used)</td>
+<td>Lists tracking recently accessed files, commands, and search terms</td>
+</tr>
+<tr>
+<td>UserAssist</td>
+<td>ROT13-encoded registry entries tracking program execution with timestamps</td>
+</tr>
+<tr>
+<td>ShimCache</td>
+<td>Application compatibility cache recording executed programs</td>
+</tr>
+<tr>
+<td>AmCache</td>
+<td>Detailed execution history including SHA-1 hashes of executables</td>
+</tr>
+<tr>
+<td>BAM/DAM</td>
+<td>Background/Desktop Activity Moderator tracking program execution in Win10+</td>
+</tr>
+<tr>
+<td>Last Write Time</td>
+<td>Timestamp on registry keys indicating when they were last modified</td>
+</tr>
+<tr>
+<td>Transaction logs</td>
+<td>Journal files allowing recovery of registry state after improper shutdown</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Tool</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>RegRipper</td>
+<td>Automated registry artifact extraction with plugin architecture</td>
+</tr>
+<tr>
+<td>Registry Explorer</td>
+<td>Eric Zimmerman GUI tool for interactive registry analysis</td>
+</tr>
+<tr>
+<td>python-registry</td>
+<td>Python library for programmatic registry hive parsing</td>
+</tr>
+<tr>
+<td>RECmd</td>
+<td>Eric Zimmerman command-line registry analysis tool</td>
+</tr>
+<tr>
+<td>yarp</td>
+<td>Yet Another Registry Parser for Python-based analysis</td>
+</tr>
+<tr>
+<td>AppCompatCacheParser</td>
+<td>Dedicated ShimCache/AppCompatCache parser</td>
+</tr>
+<tr>
+<td>AmcacheParser</td>
+<td>Dedicated AmCache.hve analysis tool</td>
+</tr>
+<tr>
+<td>ShellBags Explorer</td>
+<td>Specialized tool for analyzing ShellBag artifacts</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<p><strong>Scenario 1: Malware Persistence Investigation</strong>
+Extract SOFTWARE and NTUSER.DAT hives, check all Run/RunOnce keys for unauthorized entries, examine services for suspicious additions, check scheduled tasks registry keys, correlate autorun timestamps with malware execution timeline.</p>
+<p><strong>Scenario 2: User Activity Reconstruction</strong>
+Analyze UserAssist for program execution history, examine RecentDocs for accessed files, check TypedPaths for Explorer navigation, extract ShellBags for folder access patterns, build a timeline of user activity around the incident window.</p>
+<p><strong>Scenario 3: Unauthorized Software Detection</strong>
+Parse Uninstall keys for all installed applications, compare against approved software baseline, check BAM/DAM for recently executed programs not in approved list, examine AppCompatCache for execution evidence even after uninstallation.</p>
+<p><strong>Scenario 4: USB Data Exfiltration Investigation</strong>
+Extract USBSTOR entries from SYSTEM hive for connected devices, correlate device serial numbers with MountedDevices, check NTUSER.DAT MountPoints2 for user access to removable media, examine SetupAPI logs for first-connection timestamps.</p>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>Registry Analysis Summary:
+  System: DESKTOP-ABC123 (Windows 10 Pro Build 19041)
+  Timezone: Eastern Standard Time (UTC-5)
+  Last Shutdown: 2024-01-18 23:45:12 UTC
+
+  Autorun Entries:
+    HKLM Run:     5 entries (1 suspicious: &quot;updater.exe&quot; -&gt; C:\ProgramData\svc\updater.exe)
+    HKCU Run:     3 entries (all legitimate)
+    Services:     142 entries (2 unknown: &quot;WinDefSvc&quot;, &quot;SysMonAgent&quot;)
+
+  User Activity (NTUSER.DAT):
+    UserAssist Programs:  234 entries
+    Recent Documents:     89 entries
+    Typed URLs:           45 entries
+    Typed Paths:          12 entries
+
+  USB Devices Connected:
+    - Kingston DataTraveler (Serial: 0019E06B4521) - First: 2024-01-10, Last: 2024-01-18
+    - WD My Passport (Serial: 575834314131) - First: 2024-01-15, Last: 2024-01-15
+
+  Installed Software:     127 applications
+  Suspicious Findings:    3 items flagged for review</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/digital-forensics">Digital forensics</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>analyzing-windows-registry-for-artifacts</code></li>
+<li>MITRE ATT&amp;CK: T1012, T1547.001, T1112, T1003.002, T1025</li>
+<li>NIST CSF: RS.AN-03, DE.AE-02, RS.MA-01</li>
+<li>Tools: <a href="/wiki/security-tools#t-regripper">RegRipper</a>, <a href="/wiki/security-tools#t-registry-explorer">Registry Explorer</a>, <a href="/wiki/security-tools#t-python-registry">python-registry</a>, <a href="/wiki/security-tools#t-recmd">RECmd</a>, <a href="/wiki/security-tools#t-yarp">yarp</a>, <a href="/wiki/security-tools#t-appcompatcacheparser">AppCompatCacheParser</a>, <a href="/wiki/security-tools#t-amcacheparser">AmcacheParser</a>, <a href="/wiki/security-tools#t-shellbags-explorer">ShellBags Explorer</a></li>
+<li><a href="/skills/analyzing-windows-registry-for-artifacts/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/analyzing-windows-shellbag-artifacts">Analyzing Windows Shellbag Artifacts</a></li><li><a href="/wiki/guides/analyzing-disk-image-with-autopsy">Analyzing Disk Image with Autopsy</a></li><li><a href="/wiki/guides/performing-windows-artifact-analysis-with-eric-zimmerman-tools">Performing Windows Artifact Analysis with Eric Zimmerman Tools</a></li><li><a href="/wiki/guides/analyzing-prefetch-files-for-execution-history">Analyzing Prefetch Files for Execution History</a></li><li><a href="/wiki/guides/analyzing-windows-lnk-files-for-artifacts">Analyzing Windows LNK Files for Artifacts</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

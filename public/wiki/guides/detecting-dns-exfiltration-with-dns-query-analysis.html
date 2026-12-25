@@ -1,0 +1,498 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Detecting DNS Exfiltration with DNS Query Analysis | risks.dev</title>
+<meta name="description" content="Detect data exfiltration via DNS tunneling (tools like iodine, dnscat2, dns2tcp) by analyzing query entropy, subdomain length, query volume to single...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/detecting-dns-exfiltration-with-dns-query-analysis">
+<meta property="og:title" content="Detecting DNS Exfiltration with DNS Query Analysis | risks.dev">
+<meta property="og:description" content="Detect data exfiltration via DNS tunneling (tools like iodine, dnscat2, dns2tcp) by analyzing query entropy, subdomain length, query volume to single...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/detecting-dns-exfiltration-with-dns-query-analysis">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/network-security">Network security</a></nav>
+<h1>Detecting DNS Exfiltration with DNS Query Analysis</h1>
+<p class="lead">Detect data exfiltration via DNS tunneling (tools like iodine, dnscat2, dns2tcp) by analyzing query entropy, subdomain length, query volume to single domains, TXT/CNAME/NULL record abuse, and oversized response payloads using passive DNS monitoring and statistical/ML methods. Use when hunting for covert DNS-based data exfiltration or building a passive DNS anomaly detection capability.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-core-concepts">Core Concepts</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-response-actions">Response Actions</a></li><li><a href="#s-best-practices">Best Practices</a></li><li><a href="#s-references">References</a></li></ul></details>
+<h2 id="s-overview">Overview</h2>
+<p>DNS exfiltration exploits the Domain Name System as a covert channel to extract data from compromised networks. Attackers encode stolen data into DNS query names (subdomains) or DNS response records (TXT, CNAME, NULL), bypassing traditional security controls that typically allow DNS traffic unrestricted. Tools like iodine, dnscat2, and dns2tcp enable full TCP tunneling over DNS. Detection requires analyzing DNS query patterns for anomalies including excessive query length, high entropy subdomain strings, abnormal query volumes to single domains, and oversized TXT record responses. This skill covers building a comprehensive DNS exfiltration detection capability using passive DNS analysis, statistical methods, and machine learning approaches.</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When investigating security incidents that require detecting dns exfiltration with dns query analysis</li>
+<li>When building detection rules or threat hunting queries for this domain</li>
+<li>When SOC analysts need structured procedures for this analysis type</li>
+<li>When validating security monitoring coverage for related attack techniques</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Access to DNS query logs (passive DNS capture, DNS server logs, or PCAP)</li>
+<li>Zeek, Suricata, or tcpdump for DNS traffic capture</li>
+<li>Python 3.8+ with scipy, numpy, pandas, and scikit-learn</li>
+<li>SIEM platform for alert correlation</li>
+<li>Baseline of normal DNS traffic patterns for the environment</li>
+</ul>
+<h2 id="s-core-concepts">Core Concepts</h2>
+<h3 id="s-dns-tunneling-mechanics">DNS Tunneling Mechanics</h3>
+<p>DNS exfiltration encodes data in different parts of DNS messages:</p>
+<p><strong>Outbound (Query-based exfiltration):</strong></p>
+<pre tabindex="0"><code>Encoded data as subdomain labels:
+dGhlIHNlY3JldCBkYXRh.exfil.attacker.com
+[base64-encoded data].[tunnel domain]
+
+Query types used: A, AAAA, CNAME, MX, TXT, NULL</code></pre>
+<p><strong>Inbound (Response-based command channel):</strong></p>
+<pre tabindex="0"><code>TXT records carry encoded commands/data in responses
+CNAME records chain encoded data through multiple labels
+NULL records carry arbitrary binary data</code></pre>
+<h3 id="s-detection-indicators">Detection Indicators</h3>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Indicator</th>
+<th>Normal DNS</th>
+<th>DNS Tunneling</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Subdomain length</td>
+<td>5-20 chars</td>
+<td>40-253 chars</td>
+</tr>
+<tr>
+<td>Label count</td>
+<td>2-4 labels</td>
+<td>5-10+ labels</td>
+</tr>
+<tr>
+<td>Shannon entropy</td>
+<td>2.5-3.5 bits</td>
+<td>4.0-5.5 bits</td>
+</tr>
+<tr>
+<td>Query volume (per domain)</td>
+<td>Variable</td>
+<td>100s-1000s/min</td>
+</tr>
+<tr>
+<td>TXT response size</td>
+<td>&lt; 100 bytes</td>
+<td>200-4000+ bytes</td>
+</tr>
+<tr>
+<td>Unique subdomains</td>
+<td>Low</td>
+<td>Very high</td>
+</tr>
+<tr>
+<td>Query type distribution</td>
+<td>Mostly A/AAAA</td>
+<td>Heavy TXT, NULL, CNAME</td>
+</tr>
+</tbody></table></div>
+<h3 id="s-common-tunneling-tools">Common Tunneling Tools</h3>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Tool</th>
+<th>Protocol</th>
+<th>Encoding</th>
+<th>Detection Difficulty</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>iodine</td>
+<td>IP-over-DNS</td>
+<td>Base32/Base64/Raw</td>
+<td>Medium</td>
+</tr>
+<tr>
+<td>dnscat2</td>
+<td>TCP-over-DNS</td>
+<td>Hex encoding</td>
+<td>Medium</td>
+</tr>
+<tr>
+<td>dns2tcp</td>
+<td>TCP-over-DNS</td>
+<td>Base64</td>
+<td>Medium</td>
+</tr>
+<tr>
+<td>DNSExfiltrator</td>
+<td>Custom</td>
+<td>Base64</td>
+<td>Low</td>
+</tr>
+<tr>
+<td>Cobalt Strike DNS</td>
+<td>C2 over DNS</td>
+<td>Custom encoding</td>
+<td>High</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-capture-dns-traffic">Step 1: Capture DNS Traffic</h3>
+<p><strong>Using Zeek:</strong></p>
+<pre tabindex="0"><code># Live capture
+zeek -i eth0 -C base/protocols/dns
+
+# Offline PCAP analysis
+zeek -r traffic.pcap base/protocols/dns
+
+# Output: dns.log with query, qtype, answers, TTL</code></pre>
+<p><strong>Using tcpdump:</strong></p>
+<pre tabindex="0"><code># Capture all DNS traffic
+tcpdump -i eth0 -w dns_capture.pcap port 53
+
+# Capture with size filter (large DNS packets)
+tcpdump -i eth0 -w large_dns.pcap 'port 53 and greater 512'</code></pre>
+<p><strong>Using Suricata:</strong></p>
+<pre tabindex="0"><code># In suricata.yaml, enable DNS logging
+outputs:
+  - eve-log:
+      types:
+        - dns:
+            query: yes
+            answer: yes
+            formats: [detailed]</code></pre>
+<h3 id="s-step-2-analyze-query-characteristics">Step 2: Analyze Query Characteristics</h3>
+<p>Python script for DNS exfiltration detection:</p>
+<pre tabindex="0"><code>#!/usr/bin/env python3
+&quot;&quot;&quot;DNS Exfiltration Detector - Analyzes DNS logs for tunneling indicators.&quot;&quot;&quot;
+
+import json
+import math
+import re
+import sys
+from collections import defaultdict
+from datetime import datetime, timedelta
+
+import pandas as pd
+
+
+def calculate_entropy(domain: str) -&gt; float:
+    &quot;&quot;&quot;Calculate Shannon entropy of a string.&quot;&quot;&quot;
+    if not domain:
+        return 0.0
+    freq = defaultdict(int)
+    for char in domain:
+        freq[char] += 1
+    length = len(domain)
+    entropy = -sum(
+        (count / length) * math.log2(count / length)
+        for count in freq.values()
+    )
+    return entropy
+
+
+def extract_subdomain(query: str) -&gt; str:
+    &quot;&quot;&quot;Extract subdomain portion from FQDN.&quot;&quot;&quot;
+    parts = query.rstrip('.').split('.')
+    if len(parts) &gt; 2:
+        return '.'.join(parts[:-2])
+    return ''
+
+
+def get_base_domain(query: str) -&gt; str:
+    &quot;&quot;&quot;Extract registered domain from FQDN.&quot;&quot;&quot;
+    parts = query.rstrip('.').split('.')
+    if len(parts) &gt;= 2:
+        return '.'.join(parts[-2:])
+    return query
+
+
+def is_base64_like(s: str) -&gt; bool:
+    &quot;&quot;&quot;Check if string resembles base64 encoding.&quot;&quot;&quot;
+    b64_chars = set('ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=')
+    if len(s) &lt; 10:
+        return False
+    char_ratio = sum(1 for c in s if c in b64_chars) / len(s)
+    return char_ratio &gt; 0.9 and calculate_entropy(s) &gt; 4.0
+
+
+def is_hex_encoded(s: str) -&gt; bool:
+    &quot;&quot;&quot;Check if string appears hex-encoded.&quot;&quot;&quot;
+    hex_chars = set('0123456789abcdefABCDEF')
+    if len(s) &lt; 16:
+        return False
+    clean = s.replace('.', '').replace('-', '')
+    return all(c in hex_chars for c in clean) and len(clean) % 2 == 0
+
+
+class DNSExfiltrationDetector:
+    def __init__(self):
+        self.domain_stats = defaultdict(lambda: {
+            'query_count': 0,
+            'unique_subdomains': set(),
+            'total_subdomain_length': 0,
+            'entropy_sum': 0.0,
+            'query_types': defaultdict(int),
+            'source_ips': set(),
+            'first_seen': None,
+            'last_seen': None,
+            'txt_response_sizes': [],
+        })
+
+        # Detection thresholds
+        self.thresholds = {
+            'min_query_count': 50,
+            'min_unique_subdomains': 30,
+            'avg_subdomain_length': 30,
+            'avg_entropy': 3.8,
+            'unique_ratio': 0.7,
+            'txt_query_ratio': 0.3,
+            'max_label_length': 63,
+            'max_subdomain_labels': 5,
+        }
+
+    def process_query(self, timestamp, src_ip, query, qtype, response_size=0):
+        &quot;&quot;&quot;Process a single DNS query and update statistics.&quot;&quot;&quot;
+        base_domain = get_base_domain(query)
+        subdomain = extract_subdomain(query)
+
+        stats = self.domain_stats[base_domain]
+        stats['query_count'] += 1
+        stats['unique_subdomains'].add(subdomain)
+        stats['total_subdomain_length'] += len(subdomain)
+        stats['entropy_sum'] += calculate_entropy(subdomain)
+        stats['query_types'][qtype] += 1
+        stats['source_ips'].add(src_ip)
+
+        if stats['first_seen'] is None:
+            stats['first_seen'] = timestamp
+        stats['last_seen'] = timestamp
+
+        if qtype in ('TXT', 'NULL') and response_size &gt; 0:
+            stats['txt_response_sizes'].append(response_size)
+
+    def analyze(self):
+        &quot;&quot;&quot;Analyze accumulated statistics and return suspicious domains.&quot;&quot;&quot;
+        alerts = []
+
+        for domain, stats in self.domain_stats.items():
+            if stats['query_count'] &lt; self.thresholds['min_query_count']:
+                continue
+
+            unique_count = len(stats['unique_subdomains'])
+            avg_length = stats['total_subdomain_length'] / stats['query_count']
+            avg_entropy = stats['entropy_sum'] / stats['query_count']
+            unique_ratio = unique_count / stats['query_count']
+
+            txt_queries = stats['query_types'].get('TXT', 0) + stats['query_types'].get('NULL', 0)
+            txt_ratio = txt_queries / stats['query_count']
+
+            score = 0
+            indicators = []
+
+            if avg_length &gt; self.thresholds['avg_subdomain_length']:
+                score += 25
+                indicators.append(f&quot;high_avg_subdomain_length={avg_length:.1f}&quot;)
+
+            if avg_entropy &gt; self.thresholds['avg_entropy']:
+                score += 25
+                indicators.append(f&quot;high_entropy={avg_entropy:.2f}&quot;)
+
+            if unique_ratio &gt; self.thresholds['unique_ratio']:
+                score += 20
+                indicators.append(f&quot;high_unique_ratio={unique_ratio:.2f}&quot;)
+
+            if txt_ratio &gt; self.thresholds['txt_query_ratio']:
+                score += 15
+                indicators.append(f&quot;high_txt_ratio={txt_ratio:.2f}&quot;)
+
+            if unique_count &gt; self.thresholds['min_unique_subdomains']:
+                score += 15
+                indicators.append(f&quot;unique_subdomains={unique_count}&quot;)
+
+            # Check for encoding patterns
+            encoded_count = sum(
+                1 for sd in list(stats['unique_subdomains'])[:100]
+                if is_base64_like(sd) or is_hex_encoded(sd)
+            )
+            if encoded_count &gt; 20:
+                score += 20
+                indicators.append(f&quot;encoded_subdomains={encoded_count}&quot;)
+
+            if score &gt;= 50:
+                duration = (stats['last_seen'] - stats['first_seen']).total_seconds() if stats['first_seen'] and stats['last_seen'] else 0
+                alerts.append({
+                    'domain': domain,
+                    'score': min(score, 100),
+                    'query_count': stats['query_count'],
+                    'unique_subdomains': unique_count,
+                    'avg_subdomain_length': round(avg_length, 1),
+                    'avg_entropy': round(avg_entropy, 2),
+                    'unique_ratio': round(unique_ratio, 2),
+                    'txt_ratio': round(txt_ratio, 2),
+                    'source_ips': list(stats['source_ips']),
+                    'duration_seconds': duration,
+                    'indicators': indicators,
+                })
+
+        return sorted(alerts, key=lambda x: x['score'], reverse=True)
+
+    def process_zeek_dns_log(self, log_path):
+        &quot;&quot;&quot;Process Zeek dns.log file.&quot;&quot;&quot;
+        with open(log_path, 'r') as f:
+            for line in f:
+                if line.startswith('#'):
+                    continue
+                fields = line.strip().split('\t')
+                if len(fields) &lt; 22:
+                    continue
+                try:
+                    ts = datetime.fromtimestamp(float(fields[0]))
+                    src_ip = fields[2]
+                    query = fields[9]
+                    qtype = fields[11]
+                    self.process_query(ts, src_ip, query, qtype)
+                except (ValueError, IndexError):
+                    continue
+
+    def process_eve_json(self, log_path):
+        &quot;&quot;&quot;Process Suricata EVE JSON DNS log.&quot;&quot;&quot;
+        with open(log_path, 'r') as f:
+            for line in f:
+                try:
+                    event = json.loads(line)
+                    if event.get('event_type') != 'dns':
+                        continue
+                    dns = event.get('dns', {})
+                    ts = datetime.fromisoformat(event['timestamp'].replace('Z', '+00:00'))
+                    src_ip = event.get('src_ip', '')
+                    query = dns.get('rrname', '')
+                    qtype = dns.get('rrtype', '')
+                    self.process_query(ts, src_ip, query, qtype)
+                except (json.JSONDecodeError, KeyError, ValueError):
+                    continue
+
+
+def main():
+    detector = DNSExfiltrationDetector()
+
+    log_file = sys.argv[1] if len(sys.argv) &gt; 1 else '/opt/zeek/logs/current/dns.log'
+
+    if log_file.endswith('.json'):
+        detector.process_eve_json(log_file)
+    else:
+        detector.process_zeek_dns_log(log_file)
+
+    alerts = detector.analyze()
+
+    if alerts:
+        print(f&quot;\n{'='*80}&quot;)
+        print(f&quot;DNS EXFILTRATION DETECTION RESULTS - {len(alerts)} suspicious domains found&quot;)
+        print(f&quot;{'='*80}\n&quot;)
+
+        for alert in alerts:
+            severity = &quot;CRITICAL&quot; if alert['score'] &gt;= 80 else &quot;HIGH&quot; if alert['score'] &gt;= 60 else &quot;MEDIUM&quot;
+            print(f&quot;[{severity}] Domain: {alert['domain']}&quot;)
+            print(f&quot;  Score: {alert['score']}/100&quot;)
+            print(f&quot;  Queries: {alert['query_count']}, Unique Subdomains: {alert['unique_subdomains']}&quot;)
+            print(f&quot;  Avg Subdomain Length: {alert['avg_subdomain_length']}, Avg Entropy: {alert['avg_entropy']}&quot;)
+            print(f&quot;  Source IPs: {', '.join(alert['source_ips'][:5])}&quot;)
+            print(f&quot;  Indicators: {', '.join(alert['indicators'])}&quot;)
+            print()
+    else:
+        print(&quot;No DNS exfiltration indicators detected.&quot;)
+
+
+if __name__ == '__main__':
+    main()</code></pre>
+<h3 id="s-step-3-deploy-suricata-rules-for-dns-exfiltration">Step 3: Deploy Suricata Rules for DNS Exfiltration</h3>
+<pre tabindex="0"><code># Detect long DNS queries (potential tunneling)
+alert dns $HOME_NET any -&gt; any 53 (msg:&quot;DNS Exfiltration - Excessive query length&quot;; dns.query; content:&quot;.&quot;; pcre:&quot;/^.{60,}/&quot;; threshold:type both,track by_src,count 20,seconds 60; classtype:bad-unknown; sid:3000001; rev:1;)
+
+# Detect high-entropy DNS subdomain
+alert dns $HOME_NET any -&gt; any 53 (msg:&quot;DNS Exfiltration - High entropy subdomain&quot;; dns.query; pcre:&quot;/^[a-zA-Z0-9+\/=]{30,}\./&quot;; threshold:type both,track by_src,count 10,seconds 60; classtype:bad-unknown; sid:3000002; rev:1;)
+
+# Detect large TXT record responses
+alert dns any 53 -&gt; $HOME_NET any (msg:&quot;DNS Exfiltration - Large TXT response&quot;; content:&quot;|00 10|&quot;; byte_test:2,&gt;,400,0,relative; classtype:bad-unknown; sid:3000003; rev:1;)
+
+# Detect NULL record queries (used by iodine)
+alert dns $HOME_NET any -&gt; any 53 (msg:&quot;DNS Exfiltration - NULL record query (iodine indicator)&quot;; content:&quot;|00 0a|&quot;; classtype:bad-unknown; sid:3000004; rev:1;)
+
+# Detect dnscat2 traffic pattern
+alert dns $HOME_NET any -&gt; any 53 (msg:&quot;DNS Exfiltration - dnscat2 indicator&quot;; dns.query; content:&quot;dnscat&quot;; nocase; classtype:trojan-activity; sid:3000005; rev:1;)</code></pre>
+<h3 id="s-step-4-siem-detection-rules">Step 4: SIEM Detection Rules</h3>
+<p><strong>Splunk SPL query for DNS exfiltration:</strong></p>
+<pre tabindex="0"><code>index=dns sourcetype=zeek:dns
+| eval subdomain=mvindex(split(query,&quot;.&quot;),0)
+| eval subdomain_len=len(subdomain)
+| eval label_count=mvcount(split(query,&quot;.&quot;))
+| stats count as query_count,
+        dc(subdomain) as unique_subdomains,
+        avg(subdomain_len) as avg_sub_len,
+        values(src_ip) as source_ips
+        by query_domain
+| where query_count &gt; 100 AND avg_sub_len &gt; 30 AND unique_subdomains &gt; 50
+| eval risk_score = case(
+    avg_sub_len &gt; 50 AND unique_subdomains &gt; 200, &quot;Critical&quot;,
+    avg_sub_len &gt; 40 AND unique_subdomains &gt; 100, &quot;High&quot;,
+    avg_sub_len &gt; 30 AND unique_subdomains &gt; 50, &quot;Medium&quot;,
+    true(), &quot;Low&quot;)
+| sort -query_count
+| table query_domain risk_score query_count unique_subdomains avg_sub_len source_ips</code></pre>
+<h2 id="s-response-actions">Response Actions</h2>
+<ol>
+<li><strong>Block the tunnel domain</strong> at DNS resolver and firewall level</li>
+<li><strong>Isolate the source host</strong> from the network for forensic investigation</li>
+<li><strong>Capture full PCAP</strong> of the DNS traffic for evidence preservation</li>
+<li><strong>Identify exfiltrated data</strong> by decoding captured DNS queries</li>
+<li><strong>Check for persistence</strong> mechanisms on the compromised host</li>
+<li><strong>Update blocklists</strong> with identified C2 domains and infrastructure</li>
+</ol>
+<h2 id="s-best-practices">Best Practices</h2>
+<ul>
+<li><strong>DNS Logging</strong> - Enable full DNS query and response logging at resolvers and network level</li>
+<li><strong>Internal DNS Only</strong> - Force all DNS through internal resolvers; block direct external DNS (port 53)</li>
+<li><strong>Response Policy Zones</strong> - Deploy RPZ feeds to block known tunneling domains</li>
+<li><strong>Baseline First</strong> - Establish normal DNS query patterns before setting detection thresholds</li>
+<li><strong>TXT Record Monitoring</strong> - Pay special attention to TXT and NULL record queries</li>
+<li><strong>Encrypted DNS Awareness</strong> - Monitor for DoH/DoT usage that may bypass DNS inspection</li>
+</ul>
+<h2 id="s-references">References</h2>
+<ul>
+<li><a href="https://www.splunk.com/en_us/blog/security/machine-learning-in-security-detect-dns-data-exfiltration-using-deep-learning.html" rel="nofollow noopener">Splunk DNS Exfiltration Detection with Deep Learning</a></li>
+<li><a href="https://www.akamai.com/glossary/what-is-dns-data-exfiltration" rel="nofollow noopener">Akamai DNS Data Exfiltration</a></li>
+<li><a href="https://www.giac.org/paper/gcia/1116/detecting-dns-tunneling/108367" rel="nofollow noopener">SANS Detecting DNS Tunneling</a></li>
+<li><a href="https://fidelissecurity.com/threatgeek/learn/dns-tunneling-detection/" rel="nofollow noopener">Fidelis DNS Tunneling Detection</a></li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/network-security">Network security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>detecting-dns-exfiltration-with-dns-query-analysis</code></li>
+<li>MITRE ATT&amp;CK: T1046, T1040, T1557, T1071, T1048</li>
+<li>NIST CSF: PR.IR-01, DE.CM-01, ID.AM-03, PR.DS-02</li>
+<li><a href="/skills/detecting-dns-exfiltration-with-dns-query-analysis/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/detecting-exfiltration-over-dns-with-zeek">Detecting Exfiltration over DNS with Zeek</a></li><li><a href="/wiki/guides/hunting-for-dns-tunneling-with-zeek">Hunting for DNS Tunneling with Zeek</a></li><li><a href="/wiki/guides/analyzing-network-covert-channels-in-malware">Analyzing Network Covert Channels in Malware</a></li><li><a href="/wiki/guides/building-adversary-infrastructure-tracking-system">Building Adversary Infrastructure Tracking System</a></li><li><a href="/wiki/guides/hunting-for-dns-based-persistence">Hunting for DNS-based Persistence</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

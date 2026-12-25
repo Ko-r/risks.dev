@@ -1,0 +1,300 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hunting Bootkits in the EFI System Partition | risks.dev</title>
+<meta name="description" content="Baseline the EFI System Partition and hunt malicious EFI binaries such as ESPecter, BlackLotus, Bootkitty, and Glupteba by mounting the ESP, hashing...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/hunting-bootkits-in-efi-system-partition">
+<meta property="og:title" content="Hunting Bootkits in the EFI System Partition | risks.dev">
+<meta property="og:description" content="Baseline the EFI System Partition and hunt malicious EFI binaries such as ESPecter, BlackLotus, Bootkitty, and Glupteba by mounting the ESP, hashing...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/hunting-bootkits-in-efi-system-partition">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/hardware-firmware-security">Hardware firmware security</a></nav>
+<h1>Hunting Bootkits in the EFI System Partition</h1>
+<p class="lead">Baseline the EFI System Partition and hunt malicious EFI binaries such as ESPecter, BlackLotus, Bootkitty, and Glupteba by mounting the ESP, hashing and verifying boot loaders, scanning with YARA, and flagging anomalous non-EFI files or out-of-band bootloader changes. Use during proactive threat hunts for firmware/bootkit persistence (MITRE ATT&amp;CK T1542.003) or when investigating suspected UEFI-level compromise that survives OS reinstall.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-objectives">Objectives</a></li><li><a href="#s-mitre-att-ck-mapping">MITRE ATT&amp;CK Mapping</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-tools-and-resources">Tools and Resources</a></li><li><a href="#s-known-bootkit-indicators">Known Bootkit Indicators</a></li><li><a href="#s-validation-criteria">Validation Criteria</a></li></ul></details>
+<h2 id="s-overview">Overview</h2>
+<p>The EFI System Partition (ESP) is a small FAT32-formatted partition that the platform firmware reads at power-on to locate and execute the operating system&#39;s boot loader. Because it executes <em>before</em> the operating system, kernel, and any EDR agent, the ESP is one of the most coveted persistence locations for advanced adversaries. UEFI bootkits that live on the ESP survive OS reinstallation, disk reformatting of the OS partition, and most endpoint defenses.</p>
+<p>This skill follows the detection research published by <strong>Eclypsium</strong> (&quot;Enhanced Threat Detection: Bootloaders, Bootkits, and Secure Boot&quot;, and the <em>Bootkitty</em> and <em>Glupteba</em> analyses) and aligns with the ESP-hunting methodology Rapid7 documented for Velociraptor (<code>Windows.Forensics.UEFI</code>, <code>Windows.Detection.Yara.UEFI</code>). The threat context is concrete and current:</p>
+<ul>
+<li><strong>ESPecter</strong> (ESET, 2021) — a UEFI bootkit that persists on the ESP as a patched Windows Boot Manager (<code>bootmgfw.efi</code>) plus malicious kernel-mode drivers. It marked the move of UEFI threats <em>from SPI flash to the ESP</em>, where they are far easier to deploy.</li>
+<li><strong>BlackLotus</strong> (2023) — the first in-the-wild UEFI bootkit able to bypass Secure Boot on fully patched Windows 11 by exploiting CVE-2022-21894 (&quot;baton drop&quot;) and staging a vulnerable signed <code>bootmgfw.efi</code> on the ESP.</li>
+<li><strong>Bootkitty</strong> (2024) — the first UEFI bootkit targeting Linux, dropped onto the ESP.</li>
+<li><strong>Glupteba</strong> — commodity malware whose UEFI variant replaces software on the EFI partition.</li>
+</ul>
+<p>The core detection insight from Eclypsium and Rapid7 is that the bootloader normally changes <strong>only</strong> during a vendor or OS update; an out-of-band change to ESP binaries, an unsigned or untrusted-signed boot loader, or any file in the ESP root that is <em>not</em> under the <code>EFI/</code> directory is a high-fidelity indicator of compromise. This skill builds that baseline and hunts deviations from it.</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>During proactive threat hunts for firmware/bootkit persistence (MITRE ATT&amp;CK T1542.003 — Pre-OS Boot: Bootkit)</li>
+<li>After an incident where an adversary achieved SYSTEM/root and may have established below-OS persistence</li>
+<li>When validating Secure Boot posture across a fleet and confirming boot-chain integrity</li>
+<li>As a periodic integrity check, comparing the current ESP contents against a trusted golden baseline</li>
+<li>When triaging hosts that show measured-boot (TPM PCR) mismatches</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Administrative/root access to the target host (mounting and reading the ESP requires elevation)</li>
+<li>Linux analysis tooling — install on Debian/Ubuntu:<pre tabindex="0"><code>sudo apt-get update
+sudo apt-get install -y sbsigntool pesign efitools efibootmgr binwalk yara
+pip install pefile</code></pre>
+</li>
+<li><code>UEFITool</code> for inspecting firmware/binaries (download from <a href="https://github.com/LongSoft/UEFITool/releases" rel="nofollow noopener">https://github.com/LongSoft/UEFITool/releases</a>)</li>
+<li>A trusted <strong>golden baseline</strong> of EFI binary hashes for the OS/vendor versions in scope (build it once on a known-clean, freshly imaged host)</li>
+<li>For Windows targets: WinPE or a forensic boot environment, or Velociraptor with the <code>Windows.Forensics.UEFI</code> artifact</li>
+</ul>
+<h2 id="s-objectives">Objectives</h2>
+<ul>
+<li>Mount and enumerate the ESP read-only without altering evidence</li>
+<li>Inventory every EFI binary and compute cryptographic hashes</li>
+<li>Verify Secure Boot signatures on each boot loader against trusted keys</li>
+<li>Compare contents against a golden baseline to surface out-of-band changes</li>
+<li>YARA-scan ESP binaries for known bootkit signatures</li>
+<li>Flag anomalies: files outside <code>EFI/</code>, unsigned loaders, modified <code>bootmgfw.efi</code>/<code>grubx64.efi</code>, and tampered boot entries</li>
+<li>Confirm measured-boot (TPM PCR 0/2/4) integrity where TPM is present</li>
+</ul>
+<h2 id="s-mitre-att-ck-mapping">MITRE ATT&amp;CK Mapping</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>ID</th>
+<th>Name</th>
+<th>Relevance</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>T1542.003</td>
+<td>Pre-OS Boot: Bootkit</td>
+<td>Adversaries place malicious boot loaders on the ESP to execute before the OS and EDR, achieving stealthy, resilient persistence. This skill hunts exactly that artifact.</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-identify-and-mount-the-esp-read-only">Step 1: Identify and mount the ESP read-only</h3>
+<p>The ESP is a FAT32 partition, usually flagged <code>EF00</code> (GPT) or <code>esp,boot</code>. Locate it and mount read-only to preserve evidence.</p>
+<pre tabindex="0"><code># Identify the ESP (type code EF00 / &quot;EFI System&quot;)
+sudo lsblk -o NAME,FSTYPE,PARTTYPENAME,MOUNTPOINT
+sudo fdisk -l | grep -i &quot;EFI System&quot;
+
+# Mount the ESP read-only (replace /dev/sda1 with the identified partition)
+sudo mkdir -p /mnt/esp
+sudo mount -o ro,umask=077 /dev/sda1 /mnt/esp
+
+# Confirm the canonical layout: EFI/ should be the only top-level dir
+ls -la /mnt/esp</code></pre>
+<h3 id="s-step-2-detect-anomalous-top-level-entries-high-fidelity-hunt">Step 2: Detect anomalous top-level entries (high-fidelity hunt)</h3>
+<p>Per Rapid7/Velociraptor guidance, the ESP root should contain <strong>only</strong> the <code>EFI/</code> directory (and possibly a vendor <code>System Volume Information</code>). Anything else is suspicious.</p>
+<pre tabindex="0"><code># Any path in the ESP root NOT under EFI/ is a red flag
+find /mnt/esp -maxdepth 1 -mindepth 1 ! -name 'EFI' ! -iname 'System Volume Information'
+
+# Hunt for boot binaries dropped outside expected vendor folders
+find /mnt/esp -type f \( -iname '*.efi' -o -iname '*.sys' -o -iname '*.dll' \) -printf '%p\t%s bytes\t%TY-%Tm-%Td\n'</code></pre>
+<h3 id="s-step-3-inventory-and-hash-every-efi-binary">Step 3: Inventory and hash every EFI binary</h3>
+<p>Compute SHA-256 of all boot binaries for baseline comparison and threat-intel lookup.</p>
+<pre tabindex="0"><code># Recursively hash all EFI/PE binaries on the ESP
+find /mnt/esp -type f \( -iname '*.efi' -o -iname '*.sys' \) -print0 \
+  | xargs -0 sha256sum | tee /tmp/esp_hashes.txt
+
+# Quick triage on the primary loaders
+sha256sum /mnt/esp/EFI/Microsoft/Boot/bootmgfw.efi 2&gt;/dev/null
+sha256sum /mnt/esp/EFI/Boot/bootx64.efi 2&gt;/dev/null
+sha256sum /mnt/esp/EFI/*/grubx64.efi /mnt/esp/EFI/*/shimx64.efi 2&gt;/dev/null</code></pre>
+<p>Submit unknown hashes to VirusTotal / the LOLDrivers and Binarly catalogs to identify known-vulnerable or malicious loaders (e.g., the BlackLotus-abused <code>bootmgfw.efi</code> builds).</p>
+<h3 id="s-step-4-verify-secure-boot-signatures-on-each-loader">Step 4: Verify Secure Boot signatures on each loader</h3>
+<p>A legitimate loader is signed by Microsoft UEFI CA (Windows/shim) or the distro vendor. Use <code>sbverify</code> to list/verify signatures and <code>pesign</code> for the certificate chain.</p>
+<pre tabindex="0"><code># List embedded signatures on a loader
+sbverify --list /mnt/esp/EFI/Microsoft/Boot/bootmgfw.efi
+
+# Verify against the platform's db certificate (export it first)
+sudo efi-readvar -v db -o /tmp/db.esl   # dump Secure Boot db
+sbverify --cert /path/to/MicrosoftUEFICA.pem /mnt/esp/EFI/Boot/bootx64.efi
+
+# Inspect the PE certificate chain
+pesign -S -i /mnt/esp/EFI/Microsoft/Boot/bootmgfw.efi</code></pre>
+<p>An <strong>unsigned</strong> loader, a loader signed by an unexpected/self-signed certificate, or a known-vulnerable signed binary staged by an attacker (BlackLotus technique) is a confirmed finding.</p>
+<h3 id="s-step-5-compare-against-the-golden-baseline">Step 5: Compare against the golden baseline</h3>
+<p>Diff the live ESP hash inventory against a trusted baseline captured from a clean image of the same OS/vendor build.</p>
+<pre tabindex="0"><code># Sort both inventories on the hash column and diff
+awk '{print $1}' /tmp/esp_hashes.txt | sort &gt; /tmp/live.sha256
+sort baseline_esp_hashes.sha256 &gt; /tmp/base.sha256
+
+# Hashes present live but absent from the baseline = unexpected/new binaries
+comm -23 /tmp/live.sha256 /tmp/base.sha256</code></pre>
+<p>Because the bootloader changes only during legitimate updates, any new hash that does not correspond to a known patch is an actionable lead.</p>
+<h3 id="s-step-6-yara-scan-esp-binaries-for-bootkit-signatures">Step 6: YARA-scan ESP binaries for bootkit signatures</h3>
+<p>Run YARA rules for known bootkits (ESPecter, BlackLotus, Bootkitty, CosmicStrand) across the ESP — the same approach as Velociraptor&#39;s <code>Windows.Detection.Yara.UEFI</code>.</p>
+<pre tabindex="0"><code># Scan all ESP files recursively with a bootkit ruleset
+yara -r -w bootkit_rules.yar /mnt/esp/
+
+# Example: scan only the binaries collected in Step 3
+yara -r bootkit_rules.yar /mnt/esp/EFI/</code></pre>
+<p>Source rules from the YARA-Rules project, Eclypsium/Binarly publications, and ESET&#39;s bootkit reports.</p>
+<h3 id="s-step-7-inspect-and-validate-uefi-boot-entries">Step 7: Inspect and validate UEFI boot entries</h3>
+<p>ESPecter-class bootkits manipulate the boot order/entries. Enumerate NVRAM boot variables and confirm each points to an expected, signed loader.</p>
+<pre tabindex="0"><code># List boot entries and the current order (Bootkitty/ESPecter tamper here)
+sudo efibootmgr -v
+
+# Confirm Secure Boot is enabled and look for revoked hashes in dbx
+mokutil --sb-state
+sudo efi-readvar -v dbx -o /tmp/dbx.esl</code></pre>
+<p>A boot entry referencing a file outside <code>\EFI\</code> or a loader whose hash appears in <code>dbx</code> (revoked) but is still present indicates tampering.</p>
+<h3 id="s-step-8-validate-measured-boot-against-tpm-pcrs-where-available">Step 8: Validate measured boot against TPM PCRs (where available)</h3>
+<p>Measured boot records the boot-chain components into TPM PCRs (notably PCR 0, 2, 4). A bootkit that alters loaders changes these measurements.</p>
+<pre tabindex="0"><code># Read PCRs that cover firmware and the boot loader
+sudo tpm2_pcrread sha256:0,2,4,7
+
+# Parse the TCG event log to see what was measured into each PCR
+sudo tpm2_eventlog /sys/kernel/security/tpm0/binary_bios_measurements</code></pre>
+<p>Compare measured values against the host&#39;s known-good attestation baseline; an unexplained PCR 4 change correlates with a modified boot loader.</p>
+<h3 id="s-step-9-document-findings-and-preserve-evidence">Step 9: Document findings and preserve evidence</h3>
+<pre tabindex="0"><code># Make a forensic image of the ESP for offline analysis before remediation
+sudo dd if=/dev/sda1 of=/evidence/esp_$(hostname)_$(date +%F).img bs=4M conv=noerror,sync
+sha256sum /evidence/esp_*.img &gt; /evidence/esp_image.sha256
+sudo umount /mnt/esp</code></pre>
+<p>Record every anomalous binary (path, hash, signature status, baseline diff result, YARA match) in the case file before any cleanup.</p>
+<h2 id="s-tools-and-resources">Tools and Resources</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Tool</th>
+<th>Purpose</th>
+<th>Source</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>sbsigntool (<code>sbverify</code>)</td>
+<td>List/verify Secure Boot signatures on EFI binaries</td>
+<td><a href="https://git.kernel.org/pub/scm/linux/kernel/git/jejb/sbsigntools.git" rel="nofollow noopener">https://git.kernel.org/pub/scm/linux/kernel/git/jejb/sbsigntools.git</a></td>
+</tr>
+<tr>
+<td>pesign</td>
+<td>Inspect PE/COFF signatures and certificate chains</td>
+<td><a href="https://github.com/rhboot/pesign" rel="nofollow noopener">https://github.com/rhboot/pesign</a></td>
+</tr>
+<tr>
+<td>efitools (<code>efi-readvar</code>)</td>
+<td>Dump Secure Boot variables (db/dbx/KEK/PK)</td>
+<td><a href="https://git.kernel.org/pub/scm/linux/kernel/git/jejb/efitools.git" rel="nofollow noopener">https://git.kernel.org/pub/scm/linux/kernel/git/jejb/efitools.git</a></td>
+</tr>
+<tr>
+<td>efibootmgr / mokutil</td>
+<td>Enumerate boot entries and Secure Boot state</td>
+<td><a href="https://github.com/rhboot/efibootmgr" rel="nofollow noopener">https://github.com/rhboot/efibootmgr</a></td>
+</tr>
+<tr>
+<td>UEFITool</td>
+<td>Parse and inspect UEFI binaries/firmware</td>
+<td><a href="https://github.com/LongSoft/UEFITool" rel="nofollow noopener">https://github.com/LongSoft/UEFITool</a></td>
+</tr>
+<tr>
+<td>YARA</td>
+<td>Signature-scan ESP binaries for bootkits</td>
+<td><a href="https://github.com/VirusTotal/yara" rel="nofollow noopener">https://github.com/VirusTotal/yara</a></td>
+</tr>
+<tr>
+<td>tpm2-tools</td>
+<td>Read PCRs and TCG event log for measured boot</td>
+<td><a href="https://github.com/tpm2-software/tpm2-tools" rel="nofollow noopener">https://github.com/tpm2-software/tpm2-tools</a></td>
+</tr>
+<tr>
+<td>Velociraptor <code>Windows.Forensics.UEFI</code></td>
+<td>Scale ESP hunting across a fleet</td>
+<td><a href="https://docs.velociraptor.app/" rel="nofollow noopener">https://docs.velociraptor.app/</a></td>
+</tr>
+<tr>
+<td>Eclypsium bootkit research</td>
+<td>Threat context and detection methodology</td>
+<td><a href="https://eclypsium.com/blog/threat-detection-bootloaders-bootkits-secureboot/" rel="nofollow noopener">https://eclypsium.com/blog/threat-detection-bootloaders-bootkits-secureboot/</a></td>
+</tr>
+<tr>
+<td>Rapid7 UEFI hunting blog</td>
+<td>ESP hunting with Velociraptor artifacts</td>
+<td><a href="https://www.rapid7.com/blog/post/2024/02/29/how-to-hunt-for-uefi-malware-using-velociraptor/" rel="nofollow noopener">https://www.rapid7.com/blog/post/2024/02/29/how-to-hunt-for-uefi-malware-using-velociraptor/</a></td>
+</tr>
+</tbody></table></div>
+<h2 id="s-known-bootkit-indicators">Known Bootkit Indicators</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Bootkit</th>
+<th>ESP Artifact / Behavior</th>
+<th>Reference</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>ESPecter</td>
+<td>Patched <code>bootmgfw.efi</code> + kernel drivers on ESP</td>
+<td>ESET WeLiveSecurity 2021</td>
+</tr>
+<tr>
+<td>BlackLotus</td>
+<td>Vulnerable signed <code>bootmgfw.efi</code> staged to bypass Secure Boot (CVE-2022-21894)</td>
+<td>ESET 2023</td>
+</tr>
+<tr>
+<td>Bootkitty</td>
+<td>Malicious EFI loader on ESP targeting Linux</td>
+<td>ESET / Eclypsium 2024</td>
+</tr>
+<tr>
+<td>Glupteba (UEFI)</td>
+<td>Replaces software on the EFI partition</td>
+<td>Eclypsium</td>
+</tr>
+<tr>
+<td>CosmicStrand</td>
+<td>UEFI firmware implant hooking the boot chain</td>
+<td>Eclypsium / Kaspersky</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-validation-criteria">Validation Criteria</h2>
+<ul>
+<li><input disabled="" type="checkbox"> ESP located and mounted read-only without modifying evidence</li>
+<li><input disabled="" type="checkbox"> Top-level ESP contents enumerated; any non-<code>EFI/</code> entries flagged</li>
+<li><input disabled="" type="checkbox"> All EFI binaries inventoried with SHA-256 hashes</li>
+<li><input disabled="" type="checkbox"> Secure Boot signatures verified on every boot loader</li>
+<li><input disabled="" type="checkbox"> Live inventory diffed against a trusted golden baseline</li>
+<li><input disabled="" type="checkbox"> YARA bootkit ruleset run across the ESP with no unexplained matches</li>
+<li><input disabled="" type="checkbox"> Boot entries (<code>efibootmgr</code>) validated; no references outside <code>\EFI\</code></li>
+<li><input disabled="" type="checkbox"> Secure Boot confirmed enabled; no present binary matches a <code>dbx</code>-revoked hash</li>
+<li><input disabled="" type="checkbox"> TPM PCR 0/2/4 measurements compared to baseline (where TPM present)</li>
+<li><input disabled="" type="checkbox"> Forensic ESP image preserved and all findings documented</li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/hardware-firmware-security">Hardware firmware security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>hunting-bootkits-in-efi-system-partition</code></li>
+<li>MITRE ATT&amp;CK: T1542.003</li>
+<li>NIST CSF: DE.CM-01</li>
+<li>Tools: <a href="/wiki/security-tools#t-sbsigntool-sbverify">sbsigntool (sbverify)</a>, <a href="/wiki/security-tools#t-pesign">pesign</a>, <a href="/wiki/security-tools#t-efitools-efi-readvar">efitools (efi-readvar)</a>, <a href="/wiki/security-tools#t-efibootmgr-mokutil">efibootmgr / mokutil</a>, <a href="/wiki/security-tools#t-uefitool">UEFITool</a>, <a href="/wiki/security-tools#t-yara">YARA</a>, <a href="/wiki/security-tools#t-tpm2-tools">tpm2-tools</a>, <a href="/wiki/security-tools#t-velociraptor-windows-forensics-uefi">Velociraptor Windows.Forensics.UEFI</a>, <a href="/wiki/security-tools#t-eclypsium-bootkit-research">Eclypsium bootkit research</a>, <a href="/wiki/security-tools#t-rapid7-uefi-hunting-blog">Rapid7 UEFI hunting blog</a></li>
+<li><a href="/skills/hunting-bootkits-in-efi-system-partition/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/analyzing-uefi-bootkit-persistence">Analyzing UEFI Bootkit Persistence</a></li><li><a href="/wiki/guides/detecting-secure-boot-bypass">Detecting Secure Boot Bypass</a></li><li><a href="/wiki/guides/validating-tpm-measured-boot-attestation">Validating TPM Measured Boot and Attestation</a></li><li><a href="/wiki/guides/auditing-uefi-firmware-with-chipsec">Auditing UEFI Firmware with CHIPSEC</a></li><li><a href="/wiki/guides/analyzing-bootkit-and-rootkit-samples">Analyzing Bootkit and Rootkit Samples</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

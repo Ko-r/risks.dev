@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Building Super Timelines with Plaso | risks.dev</title>
+<meta name="description" content="Generate forensic super-timelines with Plaso's log2timeline.py, pinfo.py, psort.py, and psteal.py CLI tools (fusing file-system MACB, registry, EVTX,...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/building-super-timelines-with-plaso">
+<meta property="og:title" content="Building Super Timelines with Plaso | risks.dev">
+<meta property="og:description" content="Generate forensic super-timelines with Plaso's log2timeline.py, pinfo.py, psort.py, and psteal.py CLI tools (fusing file-system MACB, registry, EVTX,...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/building-super-timelines-with-plaso">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/digital-forensics">Digital forensics</a></nav>
+<h1>Building Super Timelines with Plaso</h1>
+<p class="lead">Generate forensic super-timelines with Plaso's log2timeline.py, pinfo.py, psort.py, and psteal.py CLI tools (fusing file-system MACB, registry, EVTX, browser history, prefetch, LNK, and more), then triage and filter the results in Timesketch. Use when reconstructing the full sequence of events on a compromised or forensically imaged host during a DFIR investigation.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-objectives">Objectives</a></li><li><a href="#s-mitre-att-ck-mapping">MITRE ATT&amp;CK Mapping</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-tools-and-resources">Tools and Resources</a></li><li><a href="#s-key-commands">Key Commands</a></li><li><a href="#s-validation-criteria">Validation Criteria</a></li></ul></details>
+<blockquote>
+<p><strong>Authorized Use Only:</strong> Build timelines only from evidence you are authorized to analyze. Work from forensic images/copies and preserve chain of custody.</p>
+</blockquote>
+<h2 id="s-overview">Overview</h2>
+<p>Plaso (Plaso Langar Að Safna Öllu) is the open-source engine behind <strong>log2timeline</strong>, the standard for building forensic <em>super timelines</em> — a single chronological, normalized view fusing hundreds of artifact types (file-system MACB times, registry, EVTX, browser history, prefetch, LNK, $UsnJrnl, syslog, and more) into one timeline. Plaso has three core CLI tools:</p>
+<ul>
+<li><strong>log2timeline.py</strong> — extracts events from a source (disk image, mount point, directory, or device) into a <code>.plaso</code> storage file using its large parser/plugin set.</li>
+<li><strong>pinfo.py</strong> — reports on the contents and processing metadata of a <code>.plaso</code> file.</li>
+<li><strong>psort.py</strong> — post-processes, filters, deduplicates, time-zones, and exports the storage file to an output format (CSV, JSON-line, Elasticsearch, Timesketch, etc.).</li>
+<li><strong>psteal.py</strong> — convenience wrapper that runs extraction + export in one step.</li>
+</ul>
+<p>The resulting timeline is enormous, so analysts triage it in <strong>Timesketch</strong> — a collaborative, web-based timeline analysis platform that ingests <code>.plaso</code> files (or CSV/JSONL) and supports filtering, tagging, starring, saved searches, and automated analyzers.</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>Reconstructing the full sequence of events on a compromised host during incident response.</li>
+<li>Correlating activity across many artifact sources on a single normalized timeline.</li>
+<li>Investigating anti-forensic behavior such as timestomping or log clearing (which stands out against MACB and journal evidence).</li>
+<li>Feeding a curated timeline into Timesketch for team triage.</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Install Plaso (Docker is the supported, reproducible method):<pre tabindex="0"><code>docker pull log2timeline/plaso
+# Run a tool, mounting your evidence/output directory
+docker run -v /cases:/data log2timeline/plaso log2timeline.py --version</code></pre>
+Alternatively on Ubuntu via the GIFT PPA:<pre tabindex="0"><code>sudo add-apt-repository ppa:gift/stable
+sudo apt-get update &amp;&amp; sudo apt-get install -y plaso-tools</code></pre>
+</li>
+<li>A Timesketch instance (docker-compose deployment from <a href="https://github.com/google/timesketch" rel="nofollow noopener">https://github.com/google/timesketch</a>) for triage.</li>
+<li>A forensic image (E01/raw) or mounted file system.</li>
+</ul>
+<h2 id="s-objectives">Objectives</h2>
+<ul>
+<li>Extract events from an image into a <code>.plaso</code> storage file.</li>
+<li>Inspect the storage file with pinfo.</li>
+<li>Filter and export a focused super timeline with psort.</li>
+<li>Import the timeline into Timesketch and triage it.</li>
+</ul>
+<h2 id="s-mitre-att-ck-mapping">MITRE ATT&amp;CK Mapping</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>ID</th>
+<th>Official Technique Name</th>
+<th>Relevance to this skill</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>T1070</td>
+<td>Indicator Removal</td>
+<td>Super timelines reveal indicator-removal behavior (log clearing, file deletion, timestomping) by exposing inconsistencies between MACB timestamps, the USN journal, and event logs.</td>
+</tr>
+</tbody></table></div>
+<p>Plaso is a defensive forensics engine; the mapping reflects the anti-forensic adversary behavior super timelines are well suited to detect.</p>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-1-extract-events-into-a-storage-file">1. Extract events into a storage file</h3>
+<p><code>log2timeline.py</code> writes a <code>.plaso</code> file from a source. <code>--storage-file</code> names the output; the source can be an <code>.E01</code>, raw image, mount point, or directory.</p>
+<pre tabindex="0"><code>log2timeline.py --storage-file timeline.plaso /cases/greendale/image.E01</code></pre>
+<p>Scope parsers for speed/relevance with <code>--parsers</code> (presets like <code>win7</code>, <code>webhist</code>, or explicit parser names):</p>
+<pre tabindex="0"><code>log2timeline.py --parsers &quot;win7,!filestat&quot; --storage-file timeline.plaso /cases/image.E01</code></pre>
+<h3 id="s-2-inspect-the-storage-file">2. Inspect the storage file</h3>
+<p><code>pinfo.py</code> reports source, parsers used, event counts, and any warnings.</p>
+<pre tabindex="0"><code>pinfo.py timeline.plaso</code></pre>
+<h3 id="s-3-export-a-filtered-super-timeline-csv">3. Export a filtered super timeline (CSV)</h3>
+<p><code>psort.py</code> selects an output module with <code>-o</code>, writes with <code>-w</code>, normalizes the timezone with <code>--output-time-zone</code>, and accepts an event filter expression to scope a date range.</p>
+<pre tabindex="0"><code>psort.py --output-time-zone 'UTC' \
+  -o l2tcsv \
+  -w supertimeline.csv \
+  timeline.plaso \
+  &quot;date &gt; datetime('2026-01-01T00:00:00') AND date &lt; datetime('2026-01-27T00:00:00')&quot;</code></pre>
+<p>For Timesketch-friendly JSON lines, use the <code>json_line</code> output module:</p>
+<pre tabindex="0"><code>psort.py --output-time-zone 'UTC' -o json_line -w supertimeline.jsonl timeline.plaso</code></pre>
+<h3 id="s-4-one-step-extraction-export-with-psteal">4. One-step extraction + export with psteal</h3>
+<p><code>psteal.py</code> runs extraction and CSV export together for quick triage.</p>
+<pre tabindex="0"><code>psteal.py --source /cases/greendale/image.E01 -o l2tcsv -w supertimeline.csv</code></pre>
+<h3 id="s-5-import-into-timesketch">5. Import into Timesketch</h3>
+<p>Use the official <code>timesketch_importer</code> CLI to upload the <code>.plaso</code> (or CSV/JSONL) into a sketch. Timesketch chunks/reassembles and indexes the file.</p>
+<pre tabindex="0"><code>timesketch_importer \
+  --host http://127.0.0.1:5000 \
+  --username admin \
+  --timeline_name &quot;greendale-host01&quot; \
+  --sketch_id 1 \
+  timeline.plaso</code></pre>
+<h3 id="s-6-triage-in-timesketch">6. Triage in Timesketch</h3>
+<p>In the sketch UI:</p>
+<ul>
+<li>Filter to a suspicious window or <code>data_type</code> (e.g. <code>windows:evtx:record</code>, <code>fs:stat</code>).</li>
+<li>Star/tag events of interest and add comments for collaboration.</li>
+<li>Save searches and run analyzers (e.g. browser timeframe, similarity, sigma) over the timeline.</li>
+<li>Build a narrative from corroborating events across artifact sources.</li>
+</ul>
+<h3 id="s-7-hunt-for-anti-forensics">7. Hunt for anti-forensics</h3>
+<p>Look for MACB timestamps that disagree with $UsnJrnl entries (timestomping), gaps or <code>EventLog cleared</code> (1102) records, and deleted-then-recreated files — all visible on the unified timeline.</p>
+<h2 id="s-tools-and-resources">Tools and Resources</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Resource</th>
+<th>Purpose</th>
+<th>Link</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Plaso (log2timeline)</td>
+<td>Timeline engine + tools</td>
+<td><a href="https://github.com/log2timeline/plaso" rel="nofollow noopener">https://github.com/log2timeline/plaso</a></td>
+</tr>
+<tr>
+<td>Plaso documentation</td>
+<td>Tool usage and parsers</td>
+<td><a href="https://plaso.readthedocs.io/" rel="nofollow noopener">https://plaso.readthedocs.io/</a></td>
+</tr>
+<tr>
+<td>Timesketch</td>
+<td>Timeline analysis platform</td>
+<td><a href="https://github.com/google/timesketch" rel="nofollow noopener">https://github.com/google/timesketch</a></td>
+</tr>
+<tr>
+<td>Timesketch docs</td>
+<td>Deployment, importer, analyzers</td>
+<td><a href="https://timesketch.org/" rel="nofollow noopener">https://timesketch.org/</a></td>
+</tr>
+<tr>
+<td>Plaso Docker image</td>
+<td>Reproducible runtime</td>
+<td><a href="https://hub.docker.com/r/log2timeline/plaso" rel="nofollow noopener">https://hub.docker.com/r/log2timeline/plaso</a></td>
+</tr>
+</tbody></table></div>
+<h2 id="s-key-commands">Key Commands</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Command</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>log2timeline.py --storage-file out.plaso &lt;source&gt;</code></td>
+<td>Extract events</td>
+</tr>
+<tr>
+<td><code>log2timeline.py --parsers &lt;preset&gt; ...</code></td>
+<td>Scope parsers</td>
+</tr>
+<tr>
+<td><code>pinfo.py out.plaso</code></td>
+<td>Inspect storage file</td>
+</tr>
+<tr>
+<td><code>psort.py -o l2tcsv -w out.csv out.plaso &quot;&lt;filter&gt;&quot;</code></td>
+<td>Filter + export CSV</td>
+</tr>
+<tr>
+<td><code>psort.py -o json_line -w out.jsonl out.plaso</code></td>
+<td>Export JSONL</td>
+</tr>
+<tr>
+<td><code>psteal.py --source &lt;img&gt; -o l2tcsv -w out.csv</code></td>
+<td>Extract + export in one step</td>
+</tr>
+<tr>
+<td><code>timesketch_importer --host ... &lt;file&gt;</code></td>
+<td>Import into Timesketch</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-validation-criteria">Validation Criteria</h2>
+<ul>
+<li><input disabled="" type="checkbox"> <code>.plaso</code> storage file produced from the source image</li>
+<li><input disabled="" type="checkbox"> pinfo confirms expected parsers ran and event counts are non-zero</li>
+<li><input disabled="" type="checkbox"> Super timeline exported with UTC normalization and a scoped filter</li>
+<li><input disabled="" type="checkbox"> Timeline imported into a Timesketch sketch and indexed</li>
+<li><input disabled="" type="checkbox"> Suspicious window triaged with tags/stars/saved searches</li>
+<li><input disabled="" type="checkbox"> Anti-forensic indicators (timestomping, log clearing) checked</li>
+<li><input disabled="" type="checkbox"> Findings documented with corroborating cross-source events</li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/digital-forensics">Digital forensics</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>building-super-timelines-with-plaso</code></li>
+<li>MITRE ATT&amp;CK: T1070</li>
+<li>NIST CSF: RS.AN-03</li>
+<li>Tools: <a href="/wiki/security-tools#t-plaso-log2timeline">Plaso (log2timeline)</a>, <a href="/wiki/security-tools#t-plaso-documentation">Plaso documentation</a>, <a href="/wiki/security-tools#t-timesketch">Timesketch</a>, <a href="/wiki/security-tools#t-timesketch-docs">Timesketch docs</a>, <a href="/wiki/security-tools#t-plaso-docker-image">Plaso Docker image</a></li>
+<li><a href="/skills/building-super-timelines-with-plaso/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/performing-timeline-reconstruction-with-plaso">Performing Timeline Reconstruction with Plaso</a></li><li><a href="/wiki/guides/building-incident-timeline-with-timesketch">Building Incident Timeline with Timesketch</a></li><li><a href="/wiki/guides/triaging-windows-with-kape">Triaging Windows with KAPE</a></li><li><a href="/wiki/guides/fleet-hunting-with-velociraptor">Fleet Hunting with Velociraptor</a></li><li><a href="/wiki/guides/parsing-artifacts-with-eric-zimmerman-tools">Parsing Artifacts with Eric Zimmerman Tools</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

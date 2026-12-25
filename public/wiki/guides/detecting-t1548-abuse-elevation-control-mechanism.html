@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Detecting T1548 Abuse Elevation Control Mechanism | risks.dev</title>
+<meta name="description" content="Detect abuse of elevation control mechanisms (T1548), including Windows UAC bypass via auto-elevating binaries like fodhelper.exe and Linux...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/detecting-t1548-abuse-elevation-control-mechanism">
+<meta property="og:title" content="Detecting T1548 Abuse Elevation Control Mechanism | risks.dev">
+<meta property="og:description" content="Detect abuse of elevation control mechanisms (T1548), including Windows UAC bypass via auto-elevating binaries like fodhelper.exe and Linux...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/detecting-t1548-abuse-elevation-control-mechanism">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/threat-hunting">Threat hunting</a></nav>
+<h1>Detecting T1548 Abuse Elevation Control Mechanism</h1>
+<p class="lead">Detect abuse of elevation control mechanisms (T1548), including Windows UAC bypass via auto-elevating binaries like fodhelper.exe and Linux sudo/setuid/setgid exploitation, by monitoring registry changes, integrity-level transitions, and parent-child process relationships via Sysmon and Windows Security events. Use when hunting privilege-escalation activity or validating elevation-abuse detection coverage.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-detection-queries">Detection Queries</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When hunting for privilege escalation via UAC bypass in Windows environments</li>
+<li>After threat intelligence indicates use of UAC bypass exploits by active threat groups</li>
+<li>When investigating how attackers achieved administrative access without triggering UAC prompts</li>
+<li>During security assessments to validate UAC bypass detection coverage</li>
+<li>When monitoring for setuid/setgid abuse on Linux systems</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Sysmon Event ID 1 with command-line and parent process logging</li>
+<li>Windows Security Event ID 4688 with process tracking</li>
+<li>Registry auditing for UAC-related keys (HKCU\Software\Classes)</li>
+<li>Sysmon Event ID 12/13 (Registry key/value modification)</li>
+<li>EDR with elevation monitoring capabilities</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<ol>
+<li><strong>Monitor UAC Registry Modifications</strong>: Many UAC bypasses modify registry keys under <code>HKCU\Software\Classes\ms-settings\shell\open\command</code> or <code>HKCU\Software\Classes\mscfile\shell\open\command</code>. Track Sysmon Events 12/13 for these changes.</li>
+<li><strong>Detect Auto-Elevating Process Abuse</strong>: Certain Windows binaries auto-elevate without UAC prompts (fodhelper.exe, computerdefaults.exe, eventvwr.exe). Hunt for these being launched by non-standard parent processes.</li>
+<li><strong>Track Process Integrity Level Changes</strong>: Monitor for processes escalating from medium to high integrity level without corresponding UAC consent events.</li>
+<li><strong>Hunt for Elevated Process Spawning</strong>: Detect when auto-elevating processes spawn unexpected children (cmd.exe, powershell.exe) -- indicating UAC bypass exploitation.</li>
+<li><strong>Monitor Linux Elevation Abuse</strong>: Track sudo misconfiguration exploitation, setuid binary abuse, and capability manipulation.</li>
+<li><strong>Correlate with Privilege Escalation Chain</strong>: Map elevation abuse to the broader attack chain, identifying what was done with escalated privileges.</li>
+</ol>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Concept</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>T1548.002</td>
+<td>Bypass User Account Control</td>
+</tr>
+<tr>
+<td>T1548.001</td>
+<td>Setuid and Setgid (Linux)</td>
+</tr>
+<tr>
+<td>T1548.003</td>
+<td>Sudo and Sudo Caching</td>
+</tr>
+<tr>
+<td>T1548.004</td>
+<td>Elevated Execution with Prompt (macOS)</td>
+</tr>
+<tr>
+<td>UAC Auto-Elevation</td>
+<td>Windows binaries that elevate without prompt</td>
+</tr>
+<tr>
+<td>fodhelper.exe</td>
+<td>Common UAC bypass vector via registry hijack</td>
+</tr>
+<tr>
+<td>eventvwr.exe</td>
+<td>MSC file handler UAC bypass</td>
+</tr>
+<tr>
+<td>Integrity Level</td>
+<td>Windows process trust level (Low/Medium/High/System)</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-detection-queries">Detection Queries</h2>
+<h3 id="s-splunk-uac-bypass-via-registry-modification">Splunk -- UAC Bypass via Registry Modification</h3>
+<pre tabindex="0"><code>index=sysmon (EventCode=12 OR EventCode=13)
+| where match(TargetObject, &quot;(?i)HKCU\\\\Software\\\\Classes\\\\(ms-settings|mscfile|exefile|Folder)\\\\shell\\\\open\\\\command&quot;)
+| table _time Computer User EventCode TargetObject Details Image</code></pre>
+<h3 id="s-splunk-auto-elevating-process-abuse">Splunk -- Auto-Elevating Process Abuse</h3>
+<pre tabindex="0"><code>index=sysmon EventCode=1
+| where match(Image, &quot;(?i)(fodhelper|computerdefaults|eventvwr|sdclt|slui|cmstp)\.exe$&quot;)
+| where NOT match(ParentImage, &quot;(?i)(explorer|svchost|services)\.exe$&quot;)
+| table _time Computer User Image CommandLine ParentImage ParentCommandLine</code></pre>
+<h3 id="s-kql-uac-bypass-detection">KQL -- UAC Bypass Detection</h3>
+<pre tabindex="0"><code>DeviceRegistryEvents
+| where Timestamp &gt; ago(7d)
+| where RegistryKey has_any (&quot;ms-settings\\shell\\open\\command&quot;, &quot;mscfile\\shell\\open\\command&quot;)
+| where ActionType == &quot;RegistryValueSet&quot;
+| project Timestamp, DeviceName, RegistryKey, RegistryValueData, InitiatingProcessFileName</code></pre>
+<h3 id="s-sigma-rule">Sigma Rule</h3>
+<pre tabindex="0"><code>title: UAC Bypass via Registry Modification
+status: stable
+logsource:
+    product: windows
+    category: registry_set
+detection:
+    selection:
+        TargetObject|contains:
+            - '\ms-settings\shell\open\command'
+            - '\mscfile\shell\open\command'
+            - '\exefile\shell\open\command'
+    condition: selection
+level: high
+tags:
+    - attack.privilege_escalation
+    - attack.t1548.002</code></pre>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<ol>
+<li><strong>fodhelper.exe Registry Hijack</strong>: Attacker sets <code>HKCU\Software\Classes\ms-settings\shell\open\command</code> to a malicious executable, then launches fodhelper.exe which auto-elevates and executes the hijacked command.</li>
+<li><strong>eventvwr.exe MSC Bypass</strong>: Modifying <code>HKCU\Software\Classes\mscfile\shell\open\command</code> to intercept Event Viewer&#39;s auto-elevation behavior.</li>
+<li><strong>sdclt.exe Bypass</strong>: Leveraging the Windows Backup utility&#39;s auto-elevation to execute arbitrary commands.</li>
+<li><strong>CMSTP.exe INF Bypass</strong>: Using Connection Manager Profile Installer with a malicious INF file to bypass UAC via <code>/s /ni</code> flags.</li>
+<li><strong>DLL Hijacking in Auto-Elevate</strong>: Placing malicious DLLs in search paths of auto-elevating executables.</li>
+</ol>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>Hunt ID: TH-UAC-[DATE]-[SEQ]
+Host: [Hostname]
+Bypass Method: [Registry hijack/DLL hijack/Token manipulation]
+Auto-Elevate Binary: [fodhelper.exe/eventvwr.exe/etc.]
+Registry Key Modified: [Full registry path]
+Payload Executed: [Command or binary path]
+User Context: [Account]
+Risk Level: [Critical/High/Medium]
+ATT&amp;CK Technique: [T1548.00x]</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/threat-hunting">Threat hunting</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>detecting-t1548-abuse-elevation-control-mechanism</code></li>
+<li>MITRE ATT&amp;CK: T1548.002, T1548.001, T1548.003, T1548.004</li>
+<li>NIST CSF: DE.CM-01, DE.AE-02, DE.AE-07, ID.RA-05</li>
+<li><a href="/skills/detecting-t1548-abuse-elevation-control-mechanism/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/detecting-privilege-escalation-attempts">Detecting Privilege Escalation Attempts</a></li><li><a href="/wiki/guides/detecting-malicious-scheduled-tasks-with-sysmon">Detecting Malicious Scheduled Tasks with Sysmon</a></li><li><a href="/wiki/guides/configuring-windows-defender-advanced-settings">Configuring Windows Defender Advanced Settings</a></li><li><a href="/wiki/guides/configuring-windows-event-logging-for-detection">Configuring Windows Event Logging for Detection</a></li><li><a href="/wiki/guides/detecting-credential-dumping-techniques">Detecting Credential Dumping Techniques</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

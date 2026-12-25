@@ -1,0 +1,331 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Auditing GCP IAM Permissions | risks.dev</title>
+<meta name="description" content="Auditing Google Cloud Platform IAM permissions to identify overly permissive bindings, primitive role usage, service account key proliferation, and...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/auditing-gcp-iam-permissions">
+<meta property="og:title" content="Auditing GCP IAM Permissions | risks.dev">
+<meta property="og:description" content="Auditing Google Cloud Platform IAM permissions to identify overly permissive bindings, primitive role usage, service account key proliferation, and...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/auditing-gcp-iam-permissions">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/cloud-security">Cloud security</a></nav>
+<h1>Auditing GCP IAM Permissions</h1>
+<p class="lead">Auditing Google Cloud Platform IAM permissions to identify overly permissive bindings, primitive role usage, service account key proliferation, and cross-project access risks using gcloud CLI, Policy Analyzer, and IAM Recommender.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When performing security assessments of GCP organization or project IAM configurations</li>
+<li>When identifying service accounts with excessive permissions or unused access</li>
+<li>When compliance requirements mandate review of access controls and role assignments</li>
+<li>When investigating potential lateral movement through IAM misconfigurations</li>
+<li>When reducing the blast radius of compromised credentials by scoping down permissions</li>
+</ul>
+<p><strong>Do not use</strong> for VPC firewall rule auditing (use network security tools), for GKE RBAC auditing (use Kubernetes-specific RBAC tools), or for real-time threat detection on IAM actions (use SCC Event Threat Detection).</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>GCP organization or project with <code>roles/iam.securityReviewer</code> and <code>roles/cloudAsset.viewer</code></li>
+<li>gcloud CLI authenticated with appropriate permissions</li>
+<li>Cloud Asset API enabled (<code>gcloud services enable cloudasset.googleapis.com</code>)</li>
+<li>IAM Recommender API enabled (<code>gcloud services enable recommender.googleapis.com</code>)</li>
+<li>Policy Analyzer API enabled (<code>gcloud services enable policyanalyzer.googleapis.com</code>)</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-enumerate-iam-bindings-across-the-organization">Step 1: Enumerate IAM Bindings Across the Organization</h3>
+<p>List all IAM bindings at organization, folder, and project levels to understand the full access landscape.</p>
+<pre tabindex="0"><code># Organization-level IAM bindings
+gcloud organizations get-iam-policy ORG_ID \
+  --format=json &gt; org-iam-policy.json
+
+# Search all IAM policies across the organization
+gcloud asset search-all-iam-policies \
+  --scope=organizations/ORG_ID \
+  --format=&quot;table(resource, policy.bindings.role, policy.bindings.members)&quot; \
+  --limit=500
+
+# Find all users and service accounts with Owner role
+gcloud asset search-all-iam-policies \
+  --scope=organizations/ORG_ID \
+  --query=&quot;policy:roles/owner&quot; \
+  --format=&quot;table(resource, policy.bindings.members)&quot;
+
+# Find all bindings using primitive roles (Owner, Editor, Viewer)
+gcloud asset search-all-iam-policies \
+  --scope=organizations/ORG_ID \
+  --query=&quot;policy:roles/owner OR policy:roles/editor&quot; \
+  --format=json | python3 -c &quot;
+import json, sys
+data = json.load(sys.stdin)
+for result in data:
+    resource = result.get('resource', '')
+    for binding in result.get('policy', {}).get('bindings', []):
+        role = binding.get('role', '')
+        if role in ['roles/owner', 'roles/editor']:
+            for member in binding.get('members', []):
+                print(f'{resource} | {role} | {member}')
+&quot;</code></pre>
+<h3 id="s-step-2-audit-service-accounts-and-their-keys">Step 2: Audit Service Accounts and Their Keys</h3>
+<p>Identify service accounts with excessive permissions, user-managed keys, and unused accounts.</p>
+<pre tabindex="0"><code># List all service accounts in a project
+gcloud iam service-accounts list \
+  --project=PROJECT_ID \
+  --format=&quot;table(email, displayName, disabled)&quot;
+
+# Check for user-managed keys (should be minimized)
+for sa in $(gcloud iam service-accounts list --project=PROJECT_ID --format=&quot;value(email)&quot;); do
+  keys=$(gcloud iam service-accounts keys list \
+    --iam-account=&quot;$sa&quot; \
+    --managed-by=user \
+    --format=&quot;table(name.basename(),validAfterTime,validBeforeTime)&quot;)
+  if [ -n &quot;$keys&quot; ]; then
+    echo &quot;=== $sa ===&quot;
+    echo &quot;$keys&quot;
+  fi
+done
+
+# Find service accounts with admin roles across all projects
+gcloud asset search-all-iam-policies \
+  --scope=organizations/ORG_ID \
+  --query=&quot;policy.bindings.members:serviceAccount AND (policy:roles/owner OR policy:roles/editor OR policy:admin)&quot; \
+  --format=&quot;table(resource, policy.bindings.role, policy.bindings.members)&quot;
+
+# Check service account IAM policies (who can impersonate)
+for sa in $(gcloud iam service-accounts list --project=PROJECT_ID --format=&quot;value(email)&quot;); do
+  echo &quot;=== $sa ===&quot;
+  gcloud iam service-accounts get-iam-policy &quot;$sa&quot; --format=json 2&gt;/dev/null
+done</code></pre>
+<h3 id="s-step-3-use-iam-recommender-to-identify-excess-permissions">Step 3: Use IAM Recommender to Identify Excess Permissions</h3>
+<p>Leverage GCP&#39;s IAM Recommender to find roles that grant more access than actually used.</p>
+<pre tabindex="0"><code># List IAM role recommendations for a project
+gcloud recommender recommendations list \
+  --project=PROJECT_ID \
+  --recommender=google.iam.policy.Recommender \
+  --location=global \
+  --format=&quot;table(name, description, priority, stateInfo.state)&quot;
+
+# Get detailed recommendation
+gcloud recommender recommendations describe RECOMMENDATION_ID \
+  --project=PROJECT_ID \
+  --recommender=google.iam.policy.Recommender \
+  --location=global \
+  --format=json
+
+# List insights about IAM usage
+gcloud recommender insights list \
+  --project=PROJECT_ID \
+  --insight-type=google.iam.policy.Insight \
+  --location=global \
+  --format=&quot;table(name, description, severity, category)&quot;
+
+# Apply a recommendation (after review)
+gcloud recommender recommendations mark-claimed RECOMMENDATION_ID \
+  --project=PROJECT_ID \
+  --recommender=google.iam.policy.Recommender \
+  --location=global \
+  --etag=ETAG</code></pre>
+<h3 id="s-step-4-analyze-effective-permissions-with-policy-analyzer">Step 4: Analyze Effective Permissions with Policy Analyzer</h3>
+<p>Use Policy Analyzer to determine effective access for specific principals or resources.</p>
+<pre tabindex="0"><code># Check who has access to a specific resource
+gcloud asset analyze-iam-policy \
+  --organization=ORG_ID \
+  --full-resource-name=&quot;//storage.googleapis.com/projects/_/buckets/sensitive-data-bucket&quot; \
+  --format=&quot;table(identityList.identities, accessControlLists.accesses.role)&quot;
+
+# Check what resources a specific user can access
+gcloud asset analyze-iam-policy \
+  --organization=ORG_ID \
+  --identity=&quot;user:developer@company.com&quot; \
+  --format=&quot;table(accessControlLists.resources.fullResourceName, accessControlLists.accesses.role)&quot;
+
+# Check who can perform a specific action
+gcloud asset analyze-iam-policy \
+  --organization=ORG_ID \
+  --full-resource-name=&quot;//cloudresourcemanager.googleapis.com/projects/PROJECT_ID&quot; \
+  --permissions=&quot;iam.serviceAccounts.actAs,iam.serviceAccountKeys.create&quot; \
+  --format=&quot;table(identityList.identities, accessControlLists.accesses.permission)&quot;
+
+# Find all principals with allUsers or allAuthenticatedUsers access
+gcloud asset search-all-iam-policies \
+  --scope=organizations/ORG_ID \
+  --query=&quot;policy:allUsers OR policy:allAuthenticatedUsers&quot; \
+  --format=&quot;table(resource, policy.bindings.role, policy.bindings.members)&quot;</code></pre>
+<h3 id="s-step-5-check-for-domain-wide-delegation-and-impersonation-risks">Step 5: Check for Domain-Wide Delegation and Impersonation Risks</h3>
+<p>Identify service accounts with domain-wide delegation and impersonation capabilities.</p>
+<pre tabindex="0"><code># Check for service accounts with domain-wide delegation
+# (Requires Admin SDK access to list delegated accounts)
+gcloud iam service-accounts list --project=PROJECT_ID --format=json | python3 -c &quot;
+import json, sys
+accounts = json.load(sys.stdin)
+for sa in accounts:
+    email = sa.get('email', '')
+    # Check if the SA has domain-wide delegation enabled
+    # This requires Admin SDK API access
+    print(f'SA: {email} - Check admin.google.com for delegation status')
+&quot;
+
+# Find service accounts that other identities can impersonate
+for sa in $(gcloud iam service-accounts list --project=PROJECT_ID --format=&quot;value(email)&quot;); do
+  policy=$(gcloud iam service-accounts get-iam-policy &quot;$sa&quot; --format=json 2&gt;/dev/null)
+  if echo &quot;$policy&quot; | python3 -c &quot;
+import json, sys
+p = json.load(sys.stdin)
+for b in p.get('bindings', []):
+    if b['role'] in ['roles/iam.serviceAccountTokenCreator', 'roles/iam.serviceAccountUser']:
+        print(f'  {b[\&quot;role\&quot;]}: {b[\&quot;members\&quot;]}')
+&quot; 2&gt;/dev/null; then
+    echo &quot;=== Impersonation risk: $sa ===&quot;
+  fi
+done</code></pre>
+<h3 id="s-step-6-generate-audit-report-and-apply-remediation">Step 6: Generate Audit Report and Apply Remediation</h3>
+<p>Compile findings and implement recommended permission reductions.</p>
+<pre tabindex="0"><code># Remove primitive role and replace with predefined role
+gcloud projects remove-iam-policy-binding PROJECT_ID \
+  --member=&quot;user:developer@company.com&quot; \
+  --role=&quot;roles/editor&quot;
+
+gcloud projects add-iam-policy-binding PROJECT_ID \
+  --member=&quot;user:developer@company.com&quot; \
+  --role=&quot;roles/compute.viewer&quot;
+
+gcloud projects add-iam-policy-binding PROJECT_ID \
+  --member=&quot;user:developer@company.com&quot; \
+  --role=&quot;roles/storage.objectViewer&quot;
+
+# Delete unused service account keys
+gcloud iam service-accounts keys delete KEY_ID \
+  --iam-account=SA_EMAIL
+
+# Disable unused service accounts
+gcloud iam service-accounts disable SA_EMAIL --project=PROJECT_ID</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Primitive Role</td>
+<td>Legacy GCP roles (Owner, Editor, Viewer) that grant broad permissions across all services, not recommended for production</td>
+</tr>
+<tr>
+<td>Predefined Role</td>
+<td>GCP-managed role scoped to specific services and actions, providing more granular access than primitive roles</td>
+</tr>
+<tr>
+<td>IAM Recommender</td>
+<td>GCP ML-based service that analyzes actual permission usage and suggests role reductions to achieve least privilege</td>
+</tr>
+<tr>
+<td>Policy Analyzer</td>
+<td>Tool for analyzing effective IAM access across the organization hierarchy, answering who-can-access-what queries</td>
+</tr>
+<tr>
+<td>Service Account Key</td>
+<td>User-managed credential for service account authentication, a security risk as keys can be exported and do not auto-expire</td>
+</tr>
+<tr>
+<td>Domain-Wide Delegation</td>
+<td>Grants a service account the ability to impersonate any user in the Google Workspace domain, a significant privilege escalation risk</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>gcloud CLI</strong>: Primary tool for querying and managing GCP IAM policies, service accounts, and role bindings</li>
+<li><strong>IAM Recommender</strong>: ML-based recommendation engine for reducing excessive permissions based on actual usage</li>
+<li><strong>Policy Analyzer</strong>: Organization-wide effective access analysis tool for understanding who can access what</li>
+<li><strong>Cloud Asset Inventory</strong>: Cross-project search for IAM policies and resource metadata</li>
+<li><strong>ScoutSuite</strong>: Multi-cloud auditing tool with GCP IAM-specific checks for role assignments and service accounts</li>
+</ul>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<h3 id="s-scenario-reducing-primitive-role-usage-across-a-gcp-organization">Scenario: Reducing Primitive Role Usage Across a GCP Organization</h3>
+<p><strong>Context</strong>: An audit reveals that 60% of IAM bindings across the organization use primitive roles (Owner/Editor). The security team needs to migrate to predefined roles without disrupting developer workflows.</p>
+<p><strong>Approach</strong>:</p>
+<ol>
+<li>Run <code>gcloud asset search-all-iam-policies</code> to inventory all primitive role bindings</li>
+<li>Use IAM Recommender to get ML-based suggestions for replacement predefined roles</li>
+<li>For each binding, use Policy Analyzer to understand what the principal actually accesses</li>
+<li>Create a mapping document: primitive role -&gt; specific predefined roles needed</li>
+<li>Apply predefined roles alongside primitive roles for a testing period</li>
+<li>Monitor for access denied errors using Cloud Audit Logs</li>
+<li>Remove primitive roles after confirming no access issues over 2 weeks</li>
+</ol>
+<p><strong>Pitfalls</strong>: Primitive roles include permissions across all GCP services, so replacing them requires multiple predefined roles. The Recommender may suggest overly restrictive roles if the observation period does not capture all use cases. Custom roles can fill gaps where no predefined role matches the exact permission set needed.</p>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>GCP IAM Permissions Audit Report
+===================================
+Organization: acme-org (ORG_ID: 123456789)
+Projects Audited: 25
+Audit Date: 2026-02-23
+
+IAM BINDING SUMMARY:
+  Total bindings:                    342
+  Using primitive roles:             205 (60%)
+  Using predefined roles:            112 (33%)
+  Using custom roles:                 25 (7%)
+
+CRITICAL FINDINGS:
+[IAM-001] Service Account with Owner Role
+  SA: admin-sa@prod-project.iam.gserviceaccount.com
+  Role: roles/owner on project prod-project
+  User-Managed Keys: 3 (oldest: 14 months)
+  Remediation: Replace with specific predefined roles, delete old keys
+
+[IAM-002] allAuthenticatedUsers Binding
+  Resource: gs://public-data-bucket
+  Role: roles/storage.objectViewer
+  Risk: Any Google account holder can read bucket contents
+  Remediation: Restrict to specific user groups or service accounts
+
+SERVICE ACCOUNT HEALTH:
+  Total service accounts:            67
+  With user-managed keys:            23
+  Keys older than 90 days:           18
+  Unused accounts (90+ days):        12
+  With domain-wide delegation:        2
+
+RECOMMENDER SUGGESTIONS:
+  Total recommendations:             45
+  Priority HIGH:                     12
+  Estimated permissions reduced:     2,847 individual permissions</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/cloud-security">Cloud security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>auditing-gcp-iam-permissions</code></li>
+<li>MITRE ATT&amp;CK: T1078.004, T1098.003, T1528, T1548.005, T1580</li>
+<li>NIST CSF: PR.IR-01, ID.AM-08, GV.SC-06, DE.CM-01</li>
+<li>Tools: <a href="/wiki/security-tools#t-gcloud-cli">gcloud CLI</a>, <a href="/wiki/security-tools#t-iam-recommender">IAM Recommender</a>, <a href="/wiki/security-tools#t-policy-analyzer">Policy Analyzer</a>, <a href="/wiki/security-tools#t-cloud-asset-inventory">Cloud Asset Inventory</a>, <a href="/wiki/security-tools#t-scoutsuite">ScoutSuite</a></li>
+<li><a href="/skills/auditing-gcp-iam-permissions/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/implementing-rbac-hardening-for-kubernetes">Implementing RBAC Hardening for Kubernetes</a></li><li><a href="/wiki/guides/performing-service-account-audit">Performing Service Account Audit</a></li><li><a href="/wiki/guides/detecting-service-account-abuse">Detecting Service Account Abuse</a></li><li><a href="/wiki/guides/exploiting-kerberoasting-with-impacket">Exploiting Kerberoasting with Impacket</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/performing-service-account-credential-rotation">Performing Service Account Credential Rotation</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

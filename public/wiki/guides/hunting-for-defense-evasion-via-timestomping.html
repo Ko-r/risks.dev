@@ -1,0 +1,343 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hunting for Defense Evasion via Timestomping | risks.dev</title>
+<meta name="description" content="Detect NTFS timestamp manipulation (MITRE T1070.006) by comparing $STANDARD_INFORMATION vs $FILE_NAME timestamps in the MFT. Uses analyzeMFT and Python...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/hunting-for-defense-evasion-via-timestomping">
+<meta property="og:title" content="Hunting for Defense Evasion via Timestomping | risks.dev">
+<meta property="og:description" content="Detect NTFS timestamp manipulation (MITRE T1070.006) by comparing $STANDARD_INFORMATION vs $FILE_NAME timestamps in the MFT. Uses analyzeMFT and Python...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/hunting-for-defense-evasion-via-timestomping">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/threat-hunting">Threat hunting</a></nav>
+<h1>Hunting for Defense Evasion via Timestomping</h1>
+<p class="lead">Detect NTFS timestamp manipulation (MITRE T1070.006) by comparing $STANDARD_INFORMATION vs $FILE_NAME timestamps in the MFT. Uses analyzeMFT and Python to identify files with anomalous temporal patterns indicating anti-forensic timestomping activity.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-verification">Verification</a></li></ul></details>
+<p>Detect timestamp manipulation by analyzing NTFS MFT entries for
+discrepancies between $STANDARD_INFORMATION and $FILE_NAME attributes.</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>Investigating suspected anti-forensic activity where an adversary may have altered file timestamps to blend malware into legitimate directories</li>
+<li>Threat hunting for defense evasion (MITRE ATT&amp;CK T1070.006) across compromised Windows systems</li>
+<li>Validating timeline integrity during forensic examinations of disk images or live acquisitions</li>
+<li>Triaging suspicious files that appear to have creation dates older than the OS installation or inconsistent with known deployment timelines</li>
+<li>Detecting tools like Timestomp (Metasploit), NTimeStomp, SetMACE, or PowerShell Set-ItemProperty used to alter timestamps</li>
+<li>Building automated detection pipelines that flag temporal anomalies in MFT data for SOC analysts</li>
+</ul>
+<p><strong>Do not use</strong> as the sole detection method; advanced adversaries can manipulate both $STANDARD_INFORMATION and $FILE_NAME timestamps (though the latter requires raw disk access and is much harder). Combine with USN Journal, $LogFile, and ShimCache/Amcache analysis for corroboration.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Raw $MFT file extracted from a Windows system (via FTK Imager, KAPE, or live extraction)</li>
+<li><code>MFTECmd</code> (Eric Zimmerman tool) or <code>analyzeMFT</code> for MFT parsing</li>
+<li>Python 3.8+ with <code>pandas</code> for analysis</li>
+<li>Optional: <code>mft</code> Python library (<code>pip install mft</code>) for programmatic MFT parsing</li>
+<li>Optional: KAPE (Kroll Artifact Parser and Extractor) for automated artifact collection</li>
+<li>Timeline Explorer or Excel for visual analysis of parsed MFT output</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-extract-the-mft-from-a-live-system-or-disk-image">Step 1: Extract the $MFT from a Live System or Disk Image</h3>
+<pre tabindex="0"><code># Method 1: Using KAPE to collect MFT and related artifacts
+.\kape.exe --tsource C: --tdest D:\Evidence\MFT_Collection --target !SANS_Triage
+
+# Method 2: Using FTK Imager CLI to extract $MFT
+ftkimager.exe \\.\C: D:\Evidence\mft_raw.bin --e01 --include $MFT
+
+# Method 3: Raw copy using RawCopy (handles locked NTFS system files)
+RawCopy.exe /FileNamePath:C:0 /OutputPath:D:\Evidence\ /OutputName:$MFT</code></pre>
+<pre tabindex="0"><code># Method 4: On a mounted forensic image in Linux
+sudo mount -o ro,norecovery /dev/sdb1 /mnt/evidence
+sudo icat -o 2048 /dev/sdb 0 &gt; /mnt/output/$MFT
+
+# Method 5: Using sleuthkit to extract MFT from disk image
+icat -o 2048 evidence.E01 0 &gt; extracted_MFT</code></pre>
+<h3 id="s-step-2-parse-the-mft-with-mftecmd">Step 2: Parse the MFT with MFTECmd</h3>
+<p>Use Eric Zimmerman&#39;s MFTECmd to produce a CSV with both $STANDARD_INFORMATION and $FILE_NAME timestamps:</p>
+<pre tabindex="0"><code># Parse MFT to CSV with all timestamp columns
+MFTECmd.exe -f &quot;D:\Evidence\$MFT&quot; --csv D:\Evidence\Parsed\ --csvf mft_parsed.csv
+
+# The output CSV contains these critical columns:
+# Created0x10         - $STANDARD_INFORMATION Created timestamp
+# LastModified0x10    - $STANDARD_INFORMATION Modified timestamp
+# LastAccess0x10      - $STANDARD_INFORMATION Accessed timestamp
+# LastRecordChange0x10 - $STANDARD_INFORMATION Entry Modified timestamp
+# Created0x30         - $FILE_NAME Created timestamp
+# LastModified0x30    - $FILE_NAME Modified timestamp
+# LastAccess0x30      - $FILE_NAME Accessed timestamp
+# LastRecordChange0x30 - $FILE_NAME Entry Modified timestamp</code></pre>
+<h3 id="s-step-3-detect-timestomping-via-si-vs-fn-comparison">Step 3: Detect Timestomping via SI vs FN Comparison</h3>
+<p>The core detection: $STANDARD_INFORMATION timestamps are easily modified by user-mode tools, but $FILE_NAME timestamps are updated only by the NTFS driver (kernel-mode). When SI timestamps are OLDER than FN timestamps, timestomping is likely:</p>
+<pre tabindex="0"><code>import pandas as pd
+from datetime import datetime, timedelta
+
+def load_mft_data(csv_path):
+    &quot;&quot;&quot;Load MFTECmd parsed CSV output.&quot;&quot;&quot;
+    df = pd.read_csv(csv_path, low_memory=False)
+
+    # Parse timestamp columns
+    timestamp_cols = [
+        &quot;Created0x10&quot;, &quot;LastModified0x10&quot;, &quot;LastAccess0x10&quot;, &quot;LastRecordChange0x10&quot;,
+        &quot;Created0x30&quot;, &quot;LastModified0x30&quot;, &quot;LastAccess0x30&quot;, &quot;LastRecordChange0x30&quot;
+    ]
+
+    for col in timestamp_cols:
+        if col in df.columns:
+            df[col] = pd.to_datetime(df[col], errors=&quot;coerce&quot;)
+
+    return df
+
+def detect_timestomping(df):
+    &quot;&quot;&quot;Detect timestamp manipulation by comparing SI and FN attributes.
+
+    Key indicators:
+    1. SI Created &lt; FN Created (SI timestamp pushed back in time)
+    2. SI timestamps have nanoseconds = 0000000 (tool artifact)
+    3. SI Created &lt; FN Entry Modified (impossible under normal NTFS behavior)
+    4. Large gap between SI and FN timestamps
+    &quot;&quot;&quot;
+    results = []
+
+    for idx, row in df.iterrows():
+        si_created = row.get(&quot;Created0x10&quot;)
+        fn_created = row.get(&quot;Created0x30&quot;)
+        si_modified = row.get(&quot;LastModified0x10&quot;)
+        fn_modified = row.get(&quot;LastModified0x30&quot;)
+        si_entry = row.get(&quot;LastRecordChange0x10&quot;)
+        fn_entry = row.get(&quot;LastRecordChange0x30&quot;)
+
+        if pd.isna(si_created) or pd.isna(fn_created):
+            continue
+
+        filepath = row.get(&quot;FileName&quot;, &quot;unknown&quot;)
+        parent_path = row.get(&quot;ParentPath&quot;, &quot;&quot;)
+        full_path = f&quot;{parent_path}\\{filepath}&quot; if parent_path else filepath
+        indicators = []
+
+        # Detection 1: SI Created is BEFORE FN Created
+        # Under normal NTFS operations, SI Created &gt;= FN Created
+        if si_created &lt; fn_created:
+            delta = fn_created - si_created
+            indicators.append({
+                &quot;check&quot;: &quot;SI_Created &lt; FN_Created&quot;,
+                &quot;si_value&quot;: str(si_created),
+                &quot;fn_value&quot;: str(fn_created),
+                &quot;delta&quot;: str(delta),
+                &quot;confidence&quot;: &quot;high&quot;
+            })
+
+        # Detection 2: SI Modified is BEFORE FN Created
+        # A file cannot be modified before it was created
+        if pd.notna(si_modified) and si_modified &lt; fn_created:
+            indicators.append({
+                &quot;check&quot;: &quot;SI_Modified &lt; FN_Created&quot;,
+                &quot;si_value&quot;: str(si_modified),
+                &quot;fn_value&quot;: str(fn_created),
+                &quot;confidence&quot;: &quot;high&quot;
+            })
+
+        # Detection 3: Nanosecond precision check
+        # Many timestomping tools set timestamps with zero nanoseconds
+        if pd.notna(si_created):
+            si_created_str = str(si_created)
+            if &quot;.000000&quot; in si_created_str or si_created_str.endswith(&quot;00:00:00&quot;):
+                # Check if FN has normal nanosecond precision
+                fn_str = str(fn_created)
+                if &quot;.000000&quot; not in fn_str:
+                    indicators.append({
+                        &quot;check&quot;: &quot;SI_nanoseconds_zeroed&quot;,
+                        &quot;si_value&quot;: si_created_str,
+                        &quot;fn_value&quot;: fn_str,
+                        &quot;confidence&quot;: &quot;medium&quot;
+                    })
+
+        # Detection 4: Large time gap between SI and FN
+        # Normal gap is seconds to minutes, not years
+        if abs((si_created - fn_created).days) &gt; 365:
+            indicators.append({
+                &quot;check&quot;: &quot;SI_FN_gap_exceeds_1_year&quot;,
+                &quot;si_value&quot;: str(si_created),
+                &quot;fn_value&quot;: str(fn_created),
+                &quot;delta_days&quot;: abs((si_created - fn_created).days),
+                &quot;confidence&quot;: &quot;high&quot;
+            })
+
+        # Detection 5: SI Entry Modified much later than SI Created
+        # Indicates the SI attribute was rewritten
+        if pd.notna(si_entry) and pd.notna(si_created):
+            entry_delta = si_entry - si_created
+            if entry_delta.days &gt; 365 * 5:  # Entry modified years after creation
+                indicators.append({
+                    &quot;check&quot;: &quot;SI_entry_modified_years_after_creation&quot;,
+                    &quot;si_created&quot;: str(si_created),
+                    &quot;si_entry_modified&quot;: str(si_entry),
+                    &quot;confidence&quot;: &quot;medium&quot;
+                })
+
+        if indicators:
+            results.append({
+                &quot;file_path&quot;: full_path,
+                &quot;entry_number&quot;: row.get(&quot;EntryNumber&quot;, &quot;&quot;),
+                &quot;in_use&quot;: row.get(&quot;InUse&quot;, True),
+                &quot;si_created&quot;: str(si_created),
+                &quot;fn_created&quot;: str(fn_created),
+                &quot;indicators&quot;: indicators,
+                &quot;highest_confidence&quot;: max(i[&quot;confidence&quot;] for i in indicators),
+            })
+
+    return results
+
+# Run detection
+df = load_mft_data(&quot;D:\\Evidence\\Parsed\\mft_parsed.csv&quot;)
+stomped_files = detect_timestomping(df)
+
+print(f&quot;\nTimestomping Detection Results&quot;)
+print(f&quot;{'='*60}&quot;)
+print(f&quot;Total MFT entries analyzed: {len(df)}&quot;)
+print(f&quot;Suspicious entries found: {len(stomped_files)}&quot;)
+print()
+
+for entry in sorted(stomped_files, key=lambda x: x[&quot;highest_confidence&quot;], reverse=True):
+    print(f&quot;[{entry['highest_confidence'].upper()}] {entry['file_path']}&quot;)
+    print(f&quot;  SI Created: {entry['si_created']}&quot;)
+    print(f&quot;  FN Created: {entry['fn_created']}&quot;)
+    for ind in entry[&quot;indicators&quot;]:
+        print(f&quot;  Check: {ind['check']} (confidence: {ind['confidence']})&quot;)
+    print()</code></pre>
+<h3 id="s-step-4-corroborate-with-usn-journal-analysis">Step 4: Corroborate with USN Journal Analysis</h3>
+<p>The USN Journal records metadata change events that persist even after timestomping:</p>
+<pre tabindex="0"><code>def correlate_with_usn_journal(stomped_files, usn_csv_path):
+    &quot;&quot;&quot;Cross-reference timestomped files with USN Journal entries.
+
+    The USN Journal records a BASIC_INFO_CHANGE reason when timestamps
+    are modified, providing corroborating evidence of timestomping.
+    &quot;&quot;&quot;
+    usn_df = pd.read_csv(usn_csv_path, low_memory=False)
+    usn_df[&quot;UpdateTimestamp&quot;] = pd.to_datetime(usn_df[&quot;UpdateTimestamp&quot;], errors=&quot;coerce&quot;)
+
+    corroborated = []
+    for entry in stomped_files:
+        filename = entry[&quot;file_path&quot;].split(&quot;\\&quot;)[-1]
+
+        # Find USN entries for this file with BASIC_INFO_CHANGE
+        usn_matches = usn_df[
+            (usn_df[&quot;Name&quot;] == filename) &amp;
+            (usn_df[&quot;UpdateReasons&quot;].str.contains(&quot;BASIC_INFO_CHANGE&quot;, na=False))
+        ]
+
+        if not usn_matches.empty:
+            entry[&quot;usn_corroboration&quot;] = True
+            entry[&quot;usn_change_times&quot;] = usn_matches[&quot;UpdateTimestamp&quot;].tolist()
+            entry[&quot;highest_confidence&quot;] = &quot;critical&quot;
+            corroborated.append(entry)
+            print(f&quot;[CORROBORATED] {filename} - USN Journal confirms &quot;
+                  f&quot;BASIC_INFO_CHANGE at {usn_matches['UpdateTimestamp'].iloc[0]}&quot;)
+
+    return corroborated
+
+# Parse USN Journal (use MFTECmd or ANJP)
+# MFTECmd.exe -f &quot;$J&quot; --csv D:\Evidence\Parsed\ --csvf usn_parsed.csv</code></pre>
+<h3 id="s-step-5-check-shimcache-and-amcache-for-timeline-validation">Step 5: Check ShimCache and Amcache for Timeline Validation</h3>
+<pre tabindex="0"><code>def check_shimcache_timeline(stomped_files, shimcache_csv):
+    &quot;&quot;&quot;Validate timestamps against ShimCache (AppCompatCache) entries.
+
+    ShimCache records the last modification time of executables
+    independently of NTFS timestamps, providing another corroboration point.
+    &quot;&quot;&quot;
+    shim_df = pd.read_csv(shimcache_csv, low_memory=False)
+    shim_df[&quot;LastModifiedTimeUTC&quot;] = pd.to_datetime(
+        shim_df[&quot;LastModifiedTimeUTC&quot;], errors=&quot;coerce&quot;
+    )
+
+    for entry in stomped_files:
+        filepath = entry[&quot;file_path&quot;]
+        shim_match = shim_df[
+            shim_df[&quot;Path&quot;].str.lower() == filepath.lower()
+        ]
+
+        if not shim_match.empty:
+            shim_time = shim_match[&quot;LastModifiedTimeUTC&quot;].iloc[0]
+            si_modified = pd.to_datetime(entry.get(&quot;si_created&quot;))
+
+            if pd.notna(shim_time) and pd.notna(si_modified):
+                delta = abs((shim_time - si_modified).days)
+                if delta &gt; 30:
+                    entry[&quot;shimcache_mismatch&quot;] = True
+                    entry[&quot;shimcache_time&quot;] = str(shim_time)
+                    print(f&quot;[SHIMCACHE MISMATCH] {filepath}&quot;)
+                    print(f&quot;  SI timestamp: {si_modified}&quot;)
+                    print(f&quot;  ShimCache timestamp: {shim_time}&quot;)
+                    print(f&quot;  Delta: {delta} days&quot;)
+
+    return stomped_files</code></pre>
+<h3 id="s-step-6-generate-a-timestomping-detection-report">Step 6: Generate a Timestomping Detection Report</h3>
+<pre tabindex="0"><code>import json
+
+def generate_report(stomped_files, output_path):
+    &quot;&quot;&quot;Generate a structured JSON report of all timestomping detections.&quot;&quot;&quot;
+    report = {
+        &quot;report_title&quot;: &quot;Timestomping Detection Analysis&quot;,
+        &quot;generated_at&quot;: datetime.utcnow().isoformat() + &quot;Z&quot;,
+        &quot;mitre_technique&quot;: &quot;T1070.006 - Indicator Removal: Timestomp&quot;,
+        &quot;total_suspicious_files&quot;: len(stomped_files),
+        &quot;critical_findings&quot;: len([f for f in stomped_files if f[&quot;highest_confidence&quot;] == &quot;critical&quot;]),
+        &quot;high_findings&quot;: len([f for f in stomped_files if f[&quot;highest_confidence&quot;] == &quot;high&quot;]),
+        &quot;medium_findings&quot;: len([f for f in stomped_files if f[&quot;highest_confidence&quot;] == &quot;medium&quot;]),
+        &quot;findings&quot;: stomped_files,
+    }
+
+    with open(output_path, &quot;w&quot;) as f:
+        json.dump(report, f, indent=2, default=str)
+    print(f&quot;Report written to {output_path}&quot;)
+    print(f&quot;  Critical: {report['critical_findings']}&quot;)
+    print(f&quot;  High: {report['high_findings']}&quot;)
+    print(f&quot;  Medium: {report['medium_findings']}&quot;)
+
+generate_report(stomped_files, &quot;D:\\Evidence\\timestomping_report.json&quot;)</code></pre>
+<h2 id="s-verification">Verification</h2>
+<ul>
+<li>Confirm MFTECmd parses the $MFT without errors and produces both 0x10 (SI) and 0x30 (FN) timestamp columns</li>
+<li>Create a test file and use a timestomping tool (e.g., NTimeStomp) in a lab to verify the detection logic catches the manipulation</li>
+<li>Validate that the nanosecond-zeroed check does not produce excessive false positives on files created by installers that legitimately set timestamps</li>
+<li>Cross-reference flagged files with the USN Journal to confirm BASIC_INFO_CHANGE events exist at the expected times</li>
+<li>Verify ShimCache and Amcache timestamps provide independent corroboration of timeline inconsistencies</li>
+<li>Test against known-clean system images to establish a false-positive baseline (some backup/imaging software legitimately resets timestamps)</li>
+<li>Confirm the detection pipeline correctly handles deleted MFT entries (InUse=false) which may contain evidence of timestomped files that were later removed</li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/threat-hunting">Threat hunting</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>hunting-for-defense-evasion-via-timestomping</code></li>
+<li>MITRE ATT&amp;CK: T1046, T1057, T1082, T1083, T1027</li>
+<li>NIST CSF: DE.CM-01, DE.AE-02, DE.AE-07, ID.RA-05</li>
+<li><a href="/skills/hunting-for-defense-evasion-via-timestomping/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/detecting-dll-sideloading-attacks">Detecting DLL Sideloading Attacks</a></li><li><a href="/wiki/guides/detecting-t1055-process-injection-with-sysmon">Detecting T1055 Process Injection with Sysmon</a></li><li><a href="/wiki/guides/hunting-for-living-off-the-land-binaries">Hunting for Living-off-the-Land Binaries (LOLBins)</a></li><li><a href="/wiki/guides/hunting-for-lolbins-execution-in-endpoint-logs">Hunting for LOLBins Execution in Endpoint Logs</a></li><li><a href="/wiki/guides/detecting-credential-dumping-techniques">Detecting Credential Dumping Techniques</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

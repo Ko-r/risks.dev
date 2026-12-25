@@ -1,0 +1,336 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Performing Active Directory Compromise Investigation | risks.dev</title>
+<meta name="description" content="Investigate Active Directory compromise by analyzing authentication logs, replication metadata, Group Policy changes, and Kerberos ticket anomalies to...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/performing-active-directory-compromise-investigation">
+<meta property="og:title" content="Performing Active Directory Compromise Investigation | risks.dev">
+<meta property="og:description" content="Investigate Active Directory compromise by analyzing authentication logs, replication metadata, Group Policy changes, and Kerberos ticket anomalies to...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/performing-active-directory-compromise-investigation">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/incident-response">Incident response</a></nav>
+<h1>Performing Active Directory Compromise Investigation</h1>
+<p class="lead">Investigate Active Directory compromise by analyzing authentication logs, replication metadata, Group Policy changes, and Kerberos ticket anomalies to identify attacker persistence and lateral movement paths.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-key-investigation-areas">Key Investigation Areas</a></li><li><a href="#s-investigation-methodology">Investigation Methodology</a></li><li><a href="#s-critical-event-ids-for-ad-investigation">Critical Event IDs for AD Investigation</a></li><li><a href="#s-tools-for-ad-investigation">Tools for AD Investigation</a></li><li><a href="#s-mitre-att-ck-mapping">MITRE ATT&amp;CK Mapping</a></li><li><a href="#s-references">References</a></li></ul></details>
+<h2 id="s-overview">Overview</h2>
+<p>Active Directory (AD) compromise investigation is a critical incident response capability that focuses on identifying how attackers gained access to domain services, what persistence mechanisms they established, and the scope of credential compromise. Since 88% of breaches involve compromised credentials (Verizon 2025 DBIR), AD is the primary target for enterprise-wide attacks. Investigators must analyze NTDS.dit database integrity, Kerberos ticket-granting activity, Group Policy modifications, replication metadata, and privileged group membership changes to reconstruct the attack chain and determine full compromise scope.</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When conducting security assessments that involve performing active directory compromise investigation</li>
+<li>When following incident response procedures for related security events</li>
+<li>When performing scheduled security testing or auditing activities</li>
+<li>When validating security controls through hands-on testing</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Familiarity with incident response concepts and tools</li>
+<li>Access to a test or lab environment for safe execution</li>
+<li>Python 3.8+ with required dependencies installed</li>
+<li>Appropriate authorization for any testing activities</li>
+</ul>
+<h2 id="s-key-investigation-areas">Key Investigation Areas</h2>
+<h3 id="s-1-ntds-dit-database-analysis">1. NTDS.dit Database Analysis</h3>
+<p>The NTDS.dit file is the core Active Directory credential database containing all password hashes for domain accounts. Attackers commonly exfiltrate this file using tools like ntdsutil, secretsdump.py, or DCSync attacks via Mimikatz.</p>
+<p><strong>Detection indicators:</strong></p>
+<ul>
+<li>Event ID 4662: Access to directory service objects with replication permissions</li>
+<li>Event ID 4742: Computer account modifications on domain controllers</li>
+<li>Volume Shadow Copy creation on domain controllers (Event ID 8222)</li>
+<li>Unusual ntdsutil.exe or vssadmin.exe execution</li>
+<li>Replication traffic from non-DC sources (DCSync detection)</li>
+</ul>
+<h3 id="s-2-kerberos-attack-detection">2. Kerberos Attack Detection</h3>
+<p><strong>Golden Ticket indicators:</strong></p>
+<ul>
+<li>TGT tickets with abnormally long lifetimes (default is 10 hours)</li>
+<li>Event ID 4769 with encryption type 0x17 (RC4) instead of AES</li>
+<li>TGT issued without corresponding Event ID 4768 (AS-REQ)</li>
+<li>Kerberos tickets referencing non-existent or disabled accounts</li>
+</ul>
+<p><strong>Silver Ticket indicators:</strong></p>
+<ul>
+<li>Service tickets without corresponding TGT requests</li>
+<li>Event ID 4769 with unusual service names</li>
+<li>Tickets with forged PAC data</li>
+</ul>
+<p><strong>Kerberoasting indicators:</strong></p>
+<ul>
+<li>High volume of Event ID 4769 for service accounts</li>
+<li>RC4 encryption requests for accounts that support AES</li>
+<li>Requests from workstations not normally accessing those services</li>
+</ul>
+<h3 id="s-3-group-policy-abuse">3. Group Policy Abuse</h3>
+<ul>
+<li>GPO modifications granting new privileges (Event ID 5136)</li>
+<li>Scheduled task deployment via GPO</li>
+<li>Software installation policies added to domain</li>
+<li>Login script modifications</li>
+<li>Registry-based policy changes for persistence</li>
+</ul>
+<h3 id="s-4-privileged-group-enumeration">4. Privileged Group Enumeration</h3>
+<p>Track modifications to these critical groups:</p>
+<ul>
+<li>Domain Admins, Enterprise Admins, Schema Admins</li>
+<li>Account Operators, Backup Operators</li>
+<li>DnsAdmins (can execute arbitrary DLLs on DCs)</li>
+<li>Group Policy Creator Owners</li>
+<li>Protected Users group membership changes</li>
+</ul>
+<h3 id="s-5-trust-relationship-analysis">5. Trust Relationship Analysis</h3>
+<ul>
+<li>New forest/domain trusts created (Event ID 4706)</li>
+<li>SID History injection for privilege escalation</li>
+<li>Trust ticket forgery indicators</li>
+<li>Cross-domain authentication anomalies</li>
+</ul>
+<h2 id="s-investigation-methodology">Investigation Methodology</h2>
+<h3 id="s-phase-1-scoping-and-evidence-collection">Phase 1: Scoping and Evidence Collection</h3>
+<pre tabindex="0"><code>1. Identify potentially compromised domain controllers
+2. Collect Security, System, Directory Service event logs
+3. Extract AD replication metadata using repadmin
+4. Capture ntdsutil snapshots for offline analysis
+5. Collect DNS server logs and zone transfer records
+6. Export Group Policy Object configurations
+7. Document current privileged group memberships</code></pre>
+<h3 id="s-phase-2-authentication-log-analysis">Phase 2: Authentication Log Analysis</h3>
+<pre tabindex="0"><code>1. Parse Event ID 4624/4625 for logon patterns
+2. Identify pass-the-hash indicators (Event ID 4624 Type 3 with NTLM)
+3. Analyze Event ID 4768/4769/4771 for Kerberos anomalies
+4. Review Event ID 4776 for NTLM authentication failures
+5. Cross-reference logon events with known compromised accounts
+6. Map lateral movement paths through authentication chains</code></pre>
+<h3 id="s-phase-3-persistence-and-backdoor-detection">Phase 3: Persistence and Backdoor Detection</h3>
+<pre tabindex="0"><code>1. Enumerate AdminSDHolder ACL modifications
+2. Check for SID History abuse on accounts
+3. Verify krbtgt account password age
+4. Audit DSRM password configuration
+5. Check for skeleton key malware indicators
+6. Review AD Certificate Services for rogue certificates
+7. Validate DNS records for poisoning</code></pre>
+<h3 id="s-phase-4-remediation-planning">Phase 4: Remediation Planning</h3>
+<pre tabindex="0"><code>1. Double-rotate krbtgt password (wait replication between rotations)
+2. Reset all compromised account passwords
+3. Remove unauthorized privileged group members
+4. Revoke rogue certificates if AD CS compromised
+5. Rebuild domain controllers from clean media if needed
+6. Implement tiered administration model
+7. Enable Protected Users group for privileged accounts</code></pre>
+<h2 id="s-critical-event-ids-for-ad-investigation">Critical Event IDs for AD Investigation</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Event ID</th>
+<th>Source</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>4624</td>
+<td>Security</td>
+<td>Successful logon</td>
+</tr>
+<tr>
+<td>4625</td>
+<td>Security</td>
+<td>Failed logon</td>
+</tr>
+<tr>
+<td>4648</td>
+<td>Security</td>
+<td>Explicit credential logon</td>
+</tr>
+<tr>
+<td>4662</td>
+<td>Security</td>
+<td>Operation on AD object</td>
+</tr>
+<tr>
+<td>4768</td>
+<td>Security</td>
+<td>Kerberos TGT requested</td>
+</tr>
+<tr>
+<td>4769</td>
+<td>Security</td>
+<td>Kerberos service ticket requested</td>
+</tr>
+<tr>
+<td>4771</td>
+<td>Security</td>
+<td>Kerberos pre-authentication failed</td>
+</tr>
+<tr>
+<td>4776</td>
+<td>Security</td>
+<td>NTLM credential validation</td>
+</tr>
+<tr>
+<td>5136</td>
+<td>Security</td>
+<td>Directory object modified</td>
+</tr>
+<tr>
+<td>5137</td>
+<td>Security</td>
+<td>Directory object created</td>
+</tr>
+<tr>
+<td>4706</td>
+<td>Security</td>
+<td>Trust created</td>
+</tr>
+<tr>
+<td>4707</td>
+<td>Security</td>
+<td>Trust removed</td>
+</tr>
+<tr>
+<td>4742</td>
+<td>Security</td>
+<td>Computer account changed</td>
+</tr>
+<tr>
+<td>8222</td>
+<td>System</td>
+<td>Shadow copy created</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-for-ad-investigation">Tools for AD Investigation</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Tool</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>BloodHound</strong></td>
+<td>Attack path mapping and privilege escalation analysis</td>
+</tr>
+<tr>
+<td><strong>Pingcastle</strong></td>
+<td>AD security assessment and risk scoring</td>
+</tr>
+<tr>
+<td><strong>Purple Knight</strong></td>
+<td>AD vulnerability scanning by Semperis</td>
+</tr>
+<tr>
+<td><strong>ADRecon</strong></td>
+<td>Active Directory data gathering</td>
+</tr>
+<tr>
+<td><strong>Mimikatz</strong></td>
+<td>Credential extraction and Kerberos analysis</td>
+</tr>
+<tr>
+<td><strong>Impacket</strong></td>
+<td>DCSync detection and NTLM relay analysis</td>
+</tr>
+<tr>
+<td><strong>Velociraptor</strong></td>
+<td>Remote forensic artifact collection</td>
+</tr>
+<tr>
+<td><strong>Timeline Explorer</strong></td>
+<td>Event log timeline analysis</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-mitre-att-ck-mapping">MITRE ATT&amp;CK Mapping</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Technique</th>
+<th>ID</th>
+<th>Relevance</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>DCSync</td>
+<td>T1003.006</td>
+<td>NTDS.dit credential extraction</td>
+</tr>
+<tr>
+<td>Golden Ticket</td>
+<td>T1558.001</td>
+<td>Kerberos TGT forgery</td>
+</tr>
+<tr>
+<td>Silver Ticket</td>
+<td>T1558.002</td>
+<td>Service ticket forgery</td>
+</tr>
+<tr>
+<td>Kerberoasting</td>
+<td>T1558.003</td>
+<td>Service account hash extraction</td>
+</tr>
+<tr>
+<td>Pass-the-Hash</td>
+<td>T1550.002</td>
+<td>NTLM hash reuse</td>
+</tr>
+<tr>
+<td>Group Policy Modification</td>
+<td>T1484.001</td>
+<td>Persistence via GPO</td>
+</tr>
+<tr>
+<td>Account Manipulation</td>
+<td>T1098</td>
+<td>Privileged group changes</td>
+</tr>
+<tr>
+<td>SID-History Injection</td>
+<td>T1134.005</td>
+<td>Privilege escalation</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-references">References</h2>
+<ul>
+<li><a href="https://www.cisa.gov/resources-tools/resources/detecting-and-mitigating-active-directory-compromises" rel="nofollow noopener">CISA: Detecting and Mitigating Active Directory Compromises</a></li>
+<li><a href="https://techcommunity.microsoft.com/blog/microsoftsecurityexperts/total-identity-compromise-microsoft-incident-response-lessons-on-securing-active/3753391" rel="nofollow noopener">Microsoft: Total Identity Compromise IR Lessons</a></li>
+<li><a href="https://www.semperis.com/blog/10-ad-risks-caught-by-identity-forensics-and-incident-response/" rel="nofollow noopener">Semperis: Top 10 Active Directory Risks</a></li>
+<li><a href="https://fidelissecurity.com/threatgeek/active-directory-security/respond-after-an-active-directory-compromise/" rel="nofollow noopener">Fidelis: Active Directory Compromise Response</a></li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/incident-response">Incident response</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>performing-active-directory-compromise-investigation</code></li>
+<li>MITRE ATT&amp;CK: T1486, T1490, T1070, T1078, T1021</li>
+<li>NIST CSF: RS.MA-01, RS.MA-02, RS.AN-03, RC.RP-01</li>
+<li>Tools: <a href="/wiki/security-tools#t-bloodhound">BloodHound</a>, <a href="/wiki/security-tools#t-pingcastle">PingCastle</a>, <a href="/wiki/security-tools#t-purple-knight">Purple Knight</a>, <a href="/wiki/security-tools#t-adrecon">ADRecon</a>, <a href="/wiki/security-tools#t-mimikatz">Mimikatz</a>, <a href="/wiki/security-tools#t-impacket">Impacket</a>, <a href="/wiki/security-tools#t-velociraptor">Velociraptor</a>, <a href="/wiki/security-tools#t-timeline-explorer">Timeline Explorer</a></li>
+<li><a href="/skills/performing-active-directory-compromise-investigation/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/detecting-golden-ticket-attacks-in-kerberos-logs">Detecting Golden Ticket Attacks in Kerberos Logs</a></li><li><a href="/wiki/guides/detecting-golden-ticket-forgery">Detecting Golden Ticket Forgery</a></li><li><a href="/wiki/guides/conducting-domain-persistence-with-dcsync">Conducting Domain Persistence with DCSync</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/exploiting-constrained-delegation-abuse">Exploiting Constrained Delegation Abuse</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/conducting-pass-the-ticket-attack">Conducting Pass-the-Ticket Attack</a> <span class="badge">Authorized testing</span></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

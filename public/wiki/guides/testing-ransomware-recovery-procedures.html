@@ -1,0 +1,265 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Testing Ransomware Recovery Procedures | risks.dev</title>
+<meta name="description" content="Tests and validates ransomware recovery procedures - backup restore operations (e.g. with Restic), RTO/RPO target verification, recovery sequencing,...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/testing-ransomware-recovery-procedures">
+<meta property="og:title" content="Testing Ransomware Recovery Procedures | risks.dev">
+<meta property="og:description" content="Tests and validates ransomware recovery procedures - backup restore operations (e.g. with Restic), RTO/RPO target verification, recovery sequencing,...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/testing-ransomware-recovery-procedures">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/incident-response">Incident response</a></nav>
+<h1>Testing Ransomware Recovery Procedures</h1>
+<p class="lead">Tests and validates ransomware recovery procedures - backup restore operations (e.g. with Restic), RTO/RPO target verification, recovery sequencing, and clean-restore validation - to confirm organizational resilience against destructive ransomware attacks. Use when validating that recovery plans work under realistic conditions, measuring RTO/RPO against business requirements, or testing restore integrity after simulated encryption.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-pitfalls">Common Pitfalls</a></li><li><a href="#s-references">References</a></li></ul></details>
+<h2 id="s-when-to-use">When to Use</h2>
+<p>Use this skill when:</p>
+<ul>
+<li>Validating that ransomware recovery plans actually work under realistic conditions</li>
+<li>Measuring RTO (Recovery Time Objective) and RPO (Recovery Point Objective) against business requirements</li>
+<li>Testing backup restore operations to confirm data integrity and completeness after simulated encryption</li>
+<li>Conducting tabletop exercises or live recovery drills for ransomware scenarios</li>
+<li>Auditing disaster recovery readiness as part of compliance or cyber insurance requirements</li>
+</ul>
+<p><strong>Do not use</strong> for active incident response during a live ransomware attack. Use dedicated IR playbooks instead.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Isolated recovery test environment (air-gapped or network-segmented lab)</li>
+<li>Access to backup infrastructure (Veeam, Commvault, Rubrik, AWS Backup, Azure Backup)</li>
+<li>Documented RTO/RPO targets per application tier from business impact analysis</li>
+<li>Backup copies available for restore testing (production replicas or test snapshots)</li>
+<li>Recovery runbooks with step-by-step procedures for each critical system</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-define-recovery-test-scope">Step 1: Define Recovery Test Scope</h3>
+<p>Identify critical systems and their tiered recovery targets:</p>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Tier</th>
+<th>System Type</th>
+<th>RTO Target</th>
+<th>RPO Target</th>
+<th>Example</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Tier 1</td>
+<td>Mission-critical</td>
+<td>&lt; 1 hour</td>
+<td>&lt; 15 min</td>
+<td>Active Directory, core database</td>
+</tr>
+<tr>
+<td>Tier 2</td>
+<td>Business-critical</td>
+<td>&lt; 4 hours</td>
+<td>&lt; 1 hour</td>
+<td>ERP, email, CRM</td>
+</tr>
+<tr>
+<td>Tier 3</td>
+<td>Business-operational</td>
+<td>&lt; 24 hours</td>
+<td>&lt; 4 hours</td>
+<td>File shares, internal apps</td>
+</tr>
+<tr>
+<td>Tier 4</td>
+<td>Non-critical</td>
+<td>&lt; 72 hours</td>
+<td>&lt; 24 hours</td>
+<td>Dev/test, analytics</td>
+</tr>
+</tbody></table></div>
+<h3 id="s-step-2-prepare-test-environment">Step 2: Prepare Test Environment</h3>
+<pre tabindex="0"><code># Verify isolated recovery network is segmented
+# No routes to production should exist
+ip route show | grep -v &quot;192.168.100.0/24&quot;  # recovery VLAN only
+
+# Verify backup catalog is accessible
+restic snapshots --repo s3:s3.amazonaws.com/backup-bucket --password-file /etc/restic/pw
+# Or for Veeam:
+# Get-VBRBackup | Where-Object {$_.JobType -eq &quot;Backup&quot;} | Select Name, LastPointCreationTime</code></pre>
+<h3 id="s-step-3-execute-restore-and-measure-rto">Step 3: Execute Restore and Measure RTO</h3>
+<p>For each tiered system, measure the full recovery timeline:</p>
+<ol>
+<li><strong>Detection to Decision</strong> - Time from simulated alert to restore decision</li>
+<li><strong>Backup Locate</strong> - Time to identify and select the correct clean restore point</li>
+<li><strong>Restore Execution</strong> - Time to restore data/VM/application from backup</li>
+<li><strong>Validation</strong> - Time to verify data integrity and application functionality</li>
+<li><strong>Service Restoration</strong> - Time until the system is fully operational</li>
+</ol>
+<pre tabindex="0"><code>Recovery Timeline Measurement:
+  T0: Incident declared (simulated ransomware detection)
+  T1: Recovery team assembled and backup identified
+  T2: Restore initiated from clean backup
+  T3: Restore completed, integrity checks passed
+  T4: Application validated and service restored
+
+  Actual RTO = T4 - T0
+  Actual RPO = T0 - backup_timestamp</code></pre>
+<h3 id="s-step-4-validate-data-integrity-post-restore">Step 4: Validate Data Integrity Post-Restore</h3>
+<pre tabindex="0"><code># Compare file counts between backup manifest and restored data
+find /restored/data -type f | wc -l
+# Compare against pre-backup manifest
+
+# Verify database consistency after restore
+pg_isready -h localhost -p 5432
+psql -c &quot;SELECT count(*) FROM critical_table;&quot; -d restored_db
+
+# Hash verification of critical files
+sha256sum /restored/data/critical_config.xml
+# Compare against known-good hash from backup manifest</code></pre>
+<h3 id="s-step-5-test-credential-rotation-and-security-hardening">Step 5: Test Credential Rotation and Security Hardening</h3>
+<p>After restore, validate that security controls are re-established:</p>
+<ol>
+<li>Rotate all service account passwords and API keys</li>
+<li>Verify MFA is enabled on all administrative accounts</li>
+<li>Confirm EDR/AV agents are running and reporting to management console</li>
+<li>Validate firewall rules block known C2 indicators</li>
+<li>Check that restored systems have latest security patches</li>
+</ol>
+<h3 id="s-step-6-document-results-and-calculate-gap">Step 6: Document Results and Calculate Gap</h3>
+<pre tabindex="0"><code>Recovery Test Report:
+  System: [Name]
+  Tier: [1-4]
+  RTO Target: [target]    Actual RTO: [measured]    Gap: [delta]
+  RPO Target: [target]    Actual RPO: [measured]    Gap: [delta]
+  Data Integrity: [PASS/FAIL]
+  Application Validation: [PASS/FAIL]
+  Security Controls Restored: [PASS/FAIL]
+
+  Status: [MEETS TARGET / EXCEEDS TARGET / FAILS TARGET]
+  Remediation Required: [description if FAILS]</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>RTO</strong></td>
+<td>Recovery Time Objective: maximum acceptable downtime for a system after a disaster</td>
+</tr>
+<tr>
+<td><strong>RPO</strong></td>
+<td>Recovery Point Objective: maximum acceptable data loss measured in time</td>
+</tr>
+<tr>
+<td><strong>WRT</strong></td>
+<td>Work Recovery Time: time to verify system integrity after restore completes</td>
+</tr>
+<tr>
+<td><strong>MTD</strong></td>
+<td>Maximum Tolerable Downtime: absolute limit before unacceptable business impact</td>
+</tr>
+<tr>
+<td><strong>Clean Restore Point</strong></td>
+<td>A backup verified to be free of ransomware artifacts or encryption</td>
+</tr>
+<tr>
+<td><strong>Recovery Sequencing</strong></td>
+<td>The order in which interdependent systems must be restored</td>
+</tr>
+<tr>
+<td><strong>Air-Gapped Backup</strong></td>
+<td>Backup stored on media physically disconnected from the network</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Tool</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Veeam Backup &amp; Replication</td>
+<td>VM and physical server backup and restore</td>
+</tr>
+<tr>
+<td>Commvault</td>
+<td>Enterprise data protection and recovery orchestration</td>
+</tr>
+<tr>
+<td>Rubrik</td>
+<td>Cloud-native backup with ransomware recovery SLA</td>
+</tr>
+<tr>
+<td>AWS Backup</td>
+<td>Centralized backup for AWS services</td>
+</tr>
+<tr>
+<td>Azure Backup</td>
+<td>Microsoft cloud backup with immutable vault</td>
+</tr>
+<tr>
+<td>Restic</td>
+<td>Open-source encrypted backup tool</td>
+</tr>
+<tr>
+<td>Velero</td>
+<td>Kubernetes cluster backup and restore</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-common-pitfalls">Common Pitfalls</h2>
+<ul>
+<li><strong>Not testing restores regularly</strong>: Backups that are never tested often fail when needed. Test quarterly at minimum.</li>
+<li><strong>Ignoring recovery sequencing</strong>: Restoring an application before its database dependency causes cascading failures.</li>
+<li><strong>Skipping credential rotation</strong>: Restored systems may contain compromised credentials that allow re-infection.</li>
+<li><strong>Using production network for testing</strong>: Recovery tests on production networks risk spreading simulated or real infections.</li>
+<li><strong>Measuring RTO without WRT</strong>: Restore completion is not recovery completion. Include validation and hardening time.</li>
+<li><strong>No immutable backups</strong>: If ransomware can encrypt or delete backups, recovery is impossible. Use air-gapped or immutable storage.</li>
+</ul>
+<h2 id="s-references">References</h2>
+<ul>
+<li>NIST SP 800-184: Guide for Cybersecurity Event Recovery</li>
+<li>CISA Ransomware Guide: <a href="https://www.cisa.gov/stopransomware" rel="nofollow noopener">https://www.cisa.gov/stopransomware</a></li>
+<li>Veeam RTO/RPO Best Practices: <a href="https://www.veeam.com/blog/recovery-time-recovery-point-objectives.html" rel="nofollow noopener">https://www.veeam.com/blog/recovery-time-recovery-point-objectives.html</a></li>
+<li>NIST CSF 2.0 RC.RP (Recovery Planning)</li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/incident-response">Incident response</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>testing-ransomware-recovery-procedures</code></li>
+<li>MITRE ATT&amp;CK: T1486, T1490, T1070, T1078, T1489</li>
+<li>NIST CSF: RS.MA-01, RS.MA-02, RS.AN-03, RC.RP-01</li>
+<li>Tools: <a href="/wiki/security-tools#t-veeam-backup-replication">Veeam Backup &amp; Replication</a>, <a href="/wiki/security-tools#t-commvault">Commvault</a>, <a href="/wiki/security-tools#t-rubrik">Rubrik</a>, <a href="/wiki/security-tools#t-aws-backup">AWS Backup</a>, <a href="/wiki/security-tools#t-azure-backup">Azure Backup</a>, <a href="/wiki/security-tools#t-restic">restic</a>, <a href="/wiki/security-tools#t-velero">Velero</a></li>
+<li><a href="/skills/testing-ransomware-recovery-procedures/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/validating-backup-integrity-for-recovery">Validating Backup Integrity for Recovery</a></li><li><a href="/wiki/guides/implementing-ransomware-backup-strategy">Implementing Ransomware Backup Strategy</a></li><li><a href="/wiki/guides/recovering-from-ransomware-attack">Recovering from Ransomware Attack</a></li><li><a href="/wiki/guides/implementing-immutable-backup-with-restic">Implementing Immutable Backup with Restic</a></li><li><a href="/wiki/guides/performing-kubernetes-etcd-security-assessment">Performing Kubernetes etcd Security Assessment</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

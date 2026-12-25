@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Auditing Foundry Smart Contract Security | risks.dev</title>
+<meta name="description" content="Pre-deployment security audit of Solidity smart contracts in a Foundry project. Combines static analysis (Slither, Aderyn), symbolic execution...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/auditing-foundry-smart-contract-security">
+<meta property="og:title" content="Auditing Foundry Smart Contract Security | risks.dev">
+<meta property="og:description" content="Pre-deployment security audit of Solidity smart contracts in a Foundry project. Combines static analysis (Slither, Aderyn), symbolic execution...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/auditing-foundry-smart-contract-security">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/blockchain-security">Blockchain security</a></nav>
+<h1>Auditing Foundry Smart Contract Security</h1>
+<p class="lead">Pre-deployment security audit of Solidity smart contracts in a Foundry project. Combines static analysis (Slither, Aderyn), symbolic execution (Mythril), and property-based testing (forge fuzz + invariant tests with handlers) to catch reentrancy, access-control, oracle/price manipulation, and arithmetic bugs BEFORE deploying to an EVM chain. Also enforces key hygiene (no plaintext private keys, encrypted cast keystore) and a secure deploy workflow. Use when writing, reviewing, testing, or deploying Solidity/Foundry contracts, building a dApp, or working with forge/cast/anvil, MetaMask, or Web3/DeFi code.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-steps">Steps</a></li><li><a href="#s-expected-output">Expected Output</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 19, 2026: marked Aderyn as retired, because its makers withdrew it; installs now use fixed versions and check downloads before running them. It mentions helper files that aren&#39;t included here. Get them from the <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills/tree/87435c9b130524649ac81fbc06a886d074600ba5/skills/auditing-foundry-smart-contract-security" rel="nofollow noopener">original library</a>, and review any script before you run it.</p>
+</blockquote>
+<h2 id="s-overview">Overview</h2>
+<p>Deployed smart contracts are <strong>immutable</strong> and custody <strong>real funds</strong>, so a bug
+shipped to mainnet cannot be patched — it can only be exploited. Most catastrophic
+DeFi losses come from a small set of recurring classes: reentrancy, broken access
+control, oracle/price manipulation, and unchecked arithmetic or external calls.</p>
+<p>This skill runs a <strong>defense-in-depth, pre-deployment audit</strong> of a Foundry project,
+layering four independent techniques that each catch what the others miss:</p>
+<ol>
+<li><strong>Static analysis</strong> — <code>slither</code> (90+ detectors) and <code>aderyn</code> (Cyfrin, Rust) scan
+the AST/IR in seconds for known anti-patterns.</li>
+<li><strong>Symbolic execution</strong> — <code>mythril</code> (optional, slow) explores execution paths and
+SMT-solves for deep arithmetic/reentrancy bugs.</li>
+<li><strong>Property-based testing</strong> — <code>forge test</code> with <strong>fuzzing</strong> (<code>testFuzz_*</code>) and
+<strong>invariant tests</strong> (<code>invariant_*</code> + handler contracts with ghost variables)
+proves protocol-level properties hold across millions of random sequences.</li>
+<li><strong>Manual review + key hygiene</strong> — a structured checklist (see
+<code>references/vulnerability-checklist.md</code>) and a secrets/keystore audit so no
+private key ever lives in plaintext and deployment goes through an encrypted
+<code>cast</code> keystore (see <code>references/secure-deployment-and-keys.md</code>).</li>
+</ol>
+<p>The skill is <strong>dev-side and pre-deployment</strong> — it is run by the engineer building
+the contract, not by a SOC after an incident. Findings gate the deploy: any
+high/critical static finding, failing test, leaked key, or low coverage = <strong>FAIL</strong>.</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>Before deploying any Solidity contract to a testnet or mainnet EVM chain.</li>
+<li>When writing or reviewing a Foundry project (<code>foundry.toml</code>, <code>src/</code>, <code>test/</code>, <code>script/</code>).</li>
+<li>When a contract handles value: tokens (ERC-20/721/1155), vaults, staking, AMMs, bridges, governance.</li>
+<li>When adding fuzz or invariant tests, or when coverage of value-moving functions is unknown.</li>
+<li>When wiring deployment scripts — to verify keys are in an encrypted keystore, not <code>.env</code> plaintext.</li>
+<li>When integrating a price oracle, external call, <code>delegatecall</code>, or upgradeable proxy.</li>
+<li>When triaging a Slither/Aderyn report and needing to separate real bugs from false positives.</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li><strong>Foundry</strong> installed (<code>forge</code>, <code>cast</code>, <code>anvil</code>). Download a fixed release, and only install it if the SHA-256 matches. To use a newer release, change the version and the SHA-256 together, using the maker&#39;s release page.<pre tabindex="0"><code>curl -fsSLO https://github.com/foundry-rs/foundry/releases/download/v1.11.0/foundry_v1.11.0_linux_amd64.tar.gz
+echo &quot;efd0d8fedb6d8d07c33a66ce3743fe146b63d5f7f673f3e5b77538a0e9088b99  foundry_v1.11.0_linux_amd64.tar.gz&quot; | sha256sum -c - &amp;&amp; \
+  sudo tar -xzf foundry_v1.11.0_linux_amd64.tar.gz -C /usr/local/bin</code></pre>
+</li>
+<li><strong>Slither</strong> + solc: <code>pip install slither-analyzer</code> and <code>solc-select install &lt;ver&gt; &amp;&amp; solc-select use &lt;ver&gt;</code></li>
+<li><strong>Aderyn</strong> (retired: its makers no longer offer or support an installer, so use it only if you already have it)</li>
+<li><strong>Mythril</strong> (optional, slow symbolic exec): <code>pip install mythril</code></li>
+<li><strong>gitleaks</strong> (key-leak scan): see the companion <a href="/wiki/guides/implementing-secret-scanning-with-gitleaks">implementing-secret-scanning-with-gitleaks</a> skill</li>
+<li>A Foundry project that <strong>compiles</strong> (<code>forge build</code> succeeds) — analyzers need build artifacts.</li>
+<li>Solidity ^0.8.x is assumed (built-in overflow checks); pre-0.8 contracts need extra SafeMath review.</li>
+</ul>
+<blockquote>
+<p>Install the Python tools in a virtualenv (recommended on externally-managed distros). Never run
+analysis against untrusted contract source on a machine with funded wallets unlocked.</p>
+</blockquote>
+<h2 id="s-steps">Steps</h2>
+<h3 id="s-step-1-build-and-sanity-check-the-project">Step 1: Build and sanity-check the project</h3>
+<pre tabindex="0"><code>forge build                    # analyzers require fresh artifacts
+forge fmt --check              # style gate (optional)
+cat foundry.toml               # note solc version, optimizer, remappings, evm_version</code></pre>
+<h3 id="s-step-2-static-analysis-fast-run-every-time">Step 2: Static analysis (fast, run every time)</h3>
+<pre tabindex="0"><code># Slither — full project (uses foundry.toml + remappings automatically)
+slither . --json slither-report.json
+
+# Aderyn (retired): skip this unless you already have it
+aderyn . -o aderyn-report.json</code></pre>
+<p>Or run the bundled orchestrator that runs both, deduplicates, and gates the result:</p>
+<pre tabindex="0"><code>python3 scripts/agent.py --project . --output audit-report.json</code></pre>
+<h3 id="s-step-3-symbolic-execution-on-critical-contracts-optional-slow">Step 3: Symbolic execution on critical contracts (optional, slow)</h3>
+<pre tabindex="0"><code># Only on the highest-value contract(s) — Mythril is path-explosive
+myth analyze src/Vault.sol --solc-json mythril.config.json --execution-timeout 300 -o json
+# or: python3 scripts/agent.py --project . --mythril src/Vault.sol</code></pre>
+<h3 id="s-step-4-property-based-testing-fuzz-invariants">Step 4: Property-based testing — fuzz + invariants</h3>
+<pre tabindex="0"><code>forge test -vvv                                  # unit + fuzz tests
+forge coverage --report summary                  # coverage of value-moving code
+forge test --match-test invariant_ -vvv          # invariant suite (handler-based)</code></pre>
+<p>Every value-moving contract should have <strong>invariant tests with a handler</strong> (bounded
+inputs, ghost variables, <code>targetContract(handler)</code>) — not just unit tests. See
+<code>references/api-reference.md</code> for the handler pattern, and write a
+<code>test_RevertWhen_*</code> (with <code>vm.expectRevert</code>) for each access-control guard.</p>
+<h3 id="s-step-5-manual-review-against-the-checklist">Step 5: Manual review against the checklist</h3>
+<p>Walk <code>references/vulnerability-checklist.md</code> for every contract: reentrancy
+(checks-effects-interactions / <code>nonReentrant</code>), access control, oracle manipulation,
+<code>delegatecall</code>/proxy storage layout, unchecked return values, <code>tx.origin</code>, weak
+randomness, DoS, front-running/MEV, and ERC-specific pitfalls (approve race,
+fee-on-transfer, rebasing).</p>
+<h3 id="s-step-6-key-hygiene-secure-deploy">Step 6: Key hygiene &amp; secure deploy</h3>
+<pre tabindex="0"><code>gitleaks detect --no-banner            # no private keys / mnemonics / .env committed
+git ls-files | grep -E '\.env$|keystore' &amp;&amp; echo &quot;WARN: secrets tracked by git&quot;
+
+# Import the deploy key ONCE into an encrypted keystore — never a plaintext PRIVATE_KEY env
+cast wallet import deployer --interactive
+
+# Deploy via the keystore account (testnet first), simulate before --broadcast
+forge script script/Deploy.s.sol --account deployer --rpc-url &lt;testnet&gt; --broadcast --verify</code></pre>
+<p>See <code>references/secure-deployment-and-keys.md</code> for the full hardening rules
+(MetaMask hygiene, hardware wallet for mainnet, RPC trust, post-deploy verification).</p>
+<h3 id="s-step-7-triage-and-report">Step 7: Triage and report</h3>
+<p>Combine Slither + Aderyn + Mythril + test results, deduplicate by (file, line),
+drop confirmed false positives, rank by exploitability × financial impact, and map
+each to its SWC id. The orchestrator emits <code>audit-report.json</code> with a PASS/FAIL gate.</p>
+<h2 id="s-expected-output">Expected Output</h2>
+<p>A JSON audit report listing findings with <strong>SWC identifiers</strong>, severity, tool source,
+affected contract/function/line, and remediation; plus the test/coverage summary and a
+single <strong>PASS / FAIL</strong> deploy gate. FAIL on any high/critical static finding, failing
+test, leaked secret, or coverage below the configured threshold on value-moving code.</p>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/blockchain-security">Blockchain security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>auditing-foundry-smart-contract-security</code></li>
+<li>MITRE ATT&amp;CK: T1190, T1059</li>
+<li><a href="/skills/auditing-foundry-smart-contract-security/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/analyzing-ethereum-smart-contract-vulnerabilities">Analyzing Ethereum Smart Contract Vulnerabilities</a></li><li><a href="/wiki/guides/performing-cryptographic-audit-of-application">Performing Cryptographic Audit of Application</a></li><li><a href="/wiki/guides/performing-privileged-account-access-review">Performing Privileged Account Access Review</a></li><li><a href="/wiki/guides/performing-service-account-audit">Performing Service Account Audit</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

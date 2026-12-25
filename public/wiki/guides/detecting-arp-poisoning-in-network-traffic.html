@@ -1,0 +1,442 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Detecting ARP Poisoning in Network Traffic | risks.dev</title>
+<meta name="description" content="Detect Layer 2 ARP poisoning/spoofing by deploying ARPWatch, Dynamic ARP Inspection (DAI), Wireshark packet analysis, and custom Python monitoring...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/detecting-arp-poisoning-in-network-traffic">
+<meta property="og:title" content="Detecting ARP Poisoning in Network Traffic | risks.dev">
+<meta property="og:description" content="Detect Layer 2 ARP poisoning/spoofing by deploying ARPWatch, Dynamic ARP Inspection (DAI), Wireshark packet analysis, and custom Python monitoring...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/detecting-arp-poisoning-in-network-traffic">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/network-security">Network security</a></nav>
+<h1>Detecting ARP Poisoning in Network Traffic</h1>
+<p class="lead">Detect Layer 2 ARP poisoning/spoofing by deploying ARPWatch, Dynamic ARP Inspection (DAI), Wireshark packet analysis, and custom Python monitoring scripts that flag gratuitous ARP floods, IP-to-MAC mapping changes, and duplicate IP addresses. Use when investigating suspected man-in-the-middle interception or session hijacking on a local network segment, or when building layer-2 anomaly detection for a SOC.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-core-concepts">Core Concepts</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-prevention-measures">Prevention Measures</a></li><li><a href="#s-best-practices">Best Practices</a></li><li><a href="#s-references">References</a></li></ul></details>
+<h2 id="s-overview">Overview</h2>
+<p>ARP poisoning (ARP spoofing) is a Layer 2 attack where an adversary sends falsified ARP messages to associate their MAC address with the IP address of a legitimate host, enabling man-in-the-middle (MitM) interception, session hijacking, or denial of service. Since ARP has no built-in authentication mechanism, any device on a broadcast domain can forge ARP replies. Detection requires monitoring ARP traffic for anomalies such as gratuitous ARP floods, IP-to-MAC mapping changes, and duplicate IP addresses. This skill covers deploying multiple detection layers including ARPWatch, Dynamic ARP Inspection (DAI), Wireshark-based analysis, and custom Python monitoring tools.</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When investigating security incidents that require detecting arp poisoning in network traffic</li>
+<li>When building detection rules or threat hunting queries for this domain</li>
+<li>When SOC analysts need structured procedures for this analysis type</li>
+<li>When validating security monitoring coverage for related attack techniques</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Access to the target network segment (broadcast domain)</li>
+<li>Linux host for ARPWatch and custom monitoring tools</li>
+<li>Managed switches supporting Dynamic ARP Inspection (Cisco Catalyst, Aruba, Juniper EX)</li>
+<li>Wireshark or tcpdump for packet capture</li>
+<li>DHCP snooping configured (prerequisite for DAI)</li>
+<li>Network monitoring infrastructure (SIEM, syslog server)</li>
+</ul>
+<h2 id="s-core-concepts">Core Concepts</h2>
+<h3 id="s-arp-protocol-fundamentals">ARP Protocol Fundamentals</h3>
+<p>ARP maps IP addresses to MAC addresses on a local network segment. The protocol operates statelessly with no authentication:</p>
+<pre tabindex="0"><code>Normal ARP Process:
+1. Host A broadcasts: &quot;Who has 10.0.1.1? Tell 10.0.1.100&quot;
+2. Router replies: &quot;10.0.1.1 is at AA:BB:CC:DD:EE:01&quot;
+3. Host A caches the mapping
+
+ARP Poisoning Attack:
+1. Attacker sends unsolicited ARP reply to Host A:
+   &quot;10.0.1.1 is at EV:IL:MA:CA:DD:RR&quot; (attacker's MAC)
+2. Host A updates cache, sends traffic to attacker
+3. Attacker forwards to real gateway (MitM position)</code></pre>
+<h3 id="s-attack-indicators">Attack Indicators</h3>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Indicator</th>
+<th>Description</th>
+<th>Severity</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>MAC flip-flopping</td>
+<td>Same IP mapped to different MACs rapidly</td>
+<td>High</td>
+</tr>
+<tr>
+<td>Gratuitous ARP flood</td>
+<td>Unsolicited ARP replies targeting multiple hosts</td>
+<td>High</td>
+</tr>
+<tr>
+<td>Duplicate IP address</td>
+<td>Two different MACs claiming same IP</td>
+<td>Critical</td>
+</tr>
+<tr>
+<td>Unusual ARP volume</td>
+<td>Spike in ARP packets per second</td>
+<td>Medium</td>
+</tr>
+<tr>
+<td>ARP from non-DHCP source</td>
+<td>Static IP claims from unknown devices</td>
+<td>Medium</td>
+</tr>
+<tr>
+<td>Gateway MAC change</td>
+<td>Default gateway MAC address changed</td>
+<td>Critical</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-deploy-arpwatch-for-continuous-monitoring">Step 1: Deploy ARPWatch for Continuous Monitoring</h3>
+<pre tabindex="0"><code># Install ARPWatch
+sudo apt-get install -y arpwatch
+
+# Configure ARPWatch
+sudo vi /etc/default/arpwatch
+# INTERFACES=&quot;eth0&quot;
+# ARGS=&quot;-N -p -i eth0 -f /var/lib/arpwatch/arp.dat&quot;
+
+# Start monitoring
+sudo systemctl enable arpwatch
+sudo systemctl start arpwatch
+
+# View current ARP database
+cat /var/lib/arpwatch/arp.dat
+
+# Monitor logs for changes
+tail -f /var/log/syslog | grep arpwatch</code></pre>
+<p>ARPWatch alert types:</p>
+<ul>
+<li><strong>new station</strong> - Previously unseen MAC address</li>
+<li><strong>changed ethernet address</strong> - IP mapped to different MAC (potential poisoning)</li>
+<li><strong>flip flop</strong> - MAC alternating between two addresses (active attack)</li>
+<li><strong>reused old ethernet address</strong> - Previously seen mapping returned</li>
+</ul>
+<h3 id="s-step-2-configure-dynamic-arp-inspection-dai-on-switches">Step 2: Configure Dynamic ARP Inspection (DAI) on Switches</h3>
+<p><strong>Cisco Catalyst configuration:</strong></p>
+<pre tabindex="0"><code>! Enable DHCP snooping (prerequisite for DAI)
+ip dhcp snooping
+ip dhcp snooping vlan 10,20,30
+
+! Configure trusted ports (uplinks, DHCP servers)
+interface GigabitEthernet1/0/1
+ description Uplink to Distribution
+ ip dhcp snooping trust
+
+interface GigabitEthernet1/0/48
+ description DHCP Server
+ ip dhcp snooping trust
+
+! Enable Dynamic ARP Inspection
+ip arp inspection vlan 10,20,30
+
+! Configure trusted ports for DAI
+interface GigabitEthernet1/0/1
+ ip arp inspection trust
+
+! Set rate limits to prevent ARP flood DoS
+interface range GigabitEthernet1/0/2-47
+ ip arp inspection limit rate 15
+
+! Enable additional validation checks
+ip arp inspection validate src-mac dst-mac ip
+
+! Configure ARP ACL for static IP devices (servers, printers)
+arp access-list STATIC-ARP-ENTRIES
+ permit ip host 10.0.10.100 mac host 0011.2233.4455
+ permit ip host 10.0.10.101 mac host 0011.2233.4456
+
+ip arp inspection filter STATIC-ARP-ENTRIES vlan 10
+
+! Verify DAI status
+show ip arp inspection vlan 10
+show ip arp inspection statistics
+show ip dhcp snooping binding</code></pre>
+<h3 id="s-step-3-wireshark-detection-filters">Step 3: Wireshark Detection Filters</h3>
+<pre tabindex="0"><code># Detect gratuitous ARP (sender and target IP are the same)
+arp.src.proto_ipv4 == arp.dst.proto_ipv4
+
+# Detect ARP replies (focus on unsolicited)
+arp.opcode == 2
+
+# Detect duplicate IP address claims
+arp.duplicate-address-detected
+
+# Detect ARP packets from specific attacker MAC
+eth.src == ev:il:ma:ca:dd:rr
+
+# Detect ARP storms (high volume)
+# Use Statistics &gt; I/O Graphs &gt; Display filter: arp
+
+# Detect gateway impersonation
+arp.src.proto_ipv4 == 10.0.1.1 &amp;&amp; arp.src.hw_mac != aa:bb:cc:dd:ee:01</code></pre>
+<h3 id="s-step-4-custom-python-arp-monitor">Step 4: Custom Python ARP Monitor</h3>
+<pre tabindex="0"><code>#!/usr/bin/env python3
+&quot;&quot;&quot;
+Real-time ARP poisoning detection using packet capture.
+Monitors ARP traffic for spoofing indicators and alerts on anomalies.
+&quot;&quot;&quot;
+
+import subprocess
+import sys
+import json
+import time
+from collections import defaultdict
+from datetime import datetime
+
+try:
+    from scapy.all import sniff, ARP, Ether, get_if_hwaddr, conf
+    SCAPY_AVAILABLE = True
+except ImportError:
+    SCAPY_AVAILABLE = False
+
+
+class ARPPoisonDetector:
+    def __init__(self, interface: str, gateway_ip: str, gateway_mac: str):
+        self.interface = interface
+        self.gateway_ip = gateway_ip
+        self.gateway_mac = gateway_mac.lower()
+        self.arp_table = {}  # IP -&gt; MAC mapping
+        self.arp_history = defaultdict(list)  # IP -&gt; list of (MAC, timestamp)
+        self.alerts = []
+        self.arp_count = defaultdict(int)  # Source MAC -&gt; count per interval
+        self.last_reset = time.time()
+        self.arp_rate_threshold = 50  # ARP packets per 10 seconds
+
+    def alert(self, severity: str, message: str, details: dict):
+        &quot;&quot;&quot;Generate alert for detected anomaly.&quot;&quot;&quot;
+        alert_data = {
+            'timestamp': datetime.now().isoformat(),
+            'severity': severity,
+            'message': message,
+            'details': details,
+        }
+        self.alerts.append(alert_data)
+        print(f&quot;\n[{severity}] {datetime.now().strftime('%H:%M:%S')} - {message}&quot;)
+        for key, value in details.items():
+            print(f&quot;  {key}: {value}&quot;)
+
+    def check_gateway_spoofing(self, src_ip: str, src_mac: str):
+        &quot;&quot;&quot;Check if someone is spoofing the gateway.&quot;&quot;&quot;
+        if src_ip == self.gateway_ip and src_mac != self.gateway_mac:
+            self.alert('CRITICAL', 'Gateway ARP Spoofing Detected', {
+                'gateway_ip': self.gateway_ip,
+                'expected_mac': self.gateway_mac,
+                'spoofed_mac': src_mac,
+                'action': 'Potential MitM attack on default gateway',
+            })
+            return True
+        return False
+
+    def check_mac_change(self, src_ip: str, src_mac: str):
+        &quot;&quot;&quot;Check if IP-to-MAC mapping has changed.&quot;&quot;&quot;
+        if src_ip in self.arp_table:
+            known_mac = self.arp_table[src_ip]
+            if known_mac != src_mac:
+                self.alert('HIGH', 'ARP Cache Poisoning Attempt', {
+                    'ip_address': src_ip,
+                    'previous_mac': known_mac,
+                    'new_mac': src_mac,
+                    'action': 'IP-to-MAC mapping changed unexpectedly',
+                })
+                return True
+        return False
+
+    def check_flip_flop(self, src_ip: str, src_mac: str):
+        &quot;&quot;&quot;Check for MAC address flip-flopping (active attack indicator).&quot;&quot;&quot;
+        self.arp_history[src_ip].append((src_mac, time.time()))
+
+        # Keep only last 60 seconds of history
+        cutoff = time.time() - 60
+        self.arp_history[src_ip] = [
+            (mac, ts) for mac, ts in self.arp_history[src_ip]
+            if ts &gt; cutoff
+        ]
+
+        unique_macs = set(mac for mac, ts in self.arp_history[src_ip])
+        if len(unique_macs) &gt; 2:
+            self.alert('CRITICAL', 'ARP Flip-Flop Detected (Active Attack)', {
+                'ip_address': src_ip,
+                'mac_addresses': list(unique_macs),
+                'changes_in_60s': len(self.arp_history[src_ip]),
+            })
+            return True
+        return False
+
+    def check_arp_rate(self, src_mac: str):
+        &quot;&quot;&quot;Check for ARP flood (DoS or scanning).&quot;&quot;&quot;
+        self.arp_count[src_mac] += 1
+
+        # Reset counters every 10 seconds
+        if time.time() - self.last_reset &gt; 10:
+            for mac, count in self.arp_count.items():
+                if count &gt; self.arp_rate_threshold:
+                    self.alert('MEDIUM', 'ARP Flood Detected', {
+                        'source_mac': mac,
+                        'arp_packets_10s': count,
+                        'threshold': self.arp_rate_threshold,
+                    })
+            self.arp_count.clear()
+            self.last_reset = time.time()
+
+    def process_packet(self, packet):
+        &quot;&quot;&quot;Process captured ARP packet.&quot;&quot;&quot;
+        if not packet.haslayer(ARP):
+            return
+
+        arp = packet[ARP]
+
+        # Only process ARP replies (opcode 2) and requests (opcode 1)
+        if arp.op not in (1, 2):
+            return
+
+        src_ip = arp.psrc
+        src_mac = arp.hwsrc.lower()
+
+        # Run detection checks
+        self.check_gateway_spoofing(src_ip, src_mac)
+        self.check_mac_change(src_ip, src_mac)
+        self.check_flip_flop(src_ip, src_mac)
+        self.check_arp_rate(src_mac)
+
+        # Update ARP table
+        self.arp_table[src_ip] = src_mac
+
+    def start_monitoring(self):
+        &quot;&quot;&quot;Start real-time ARP monitoring.&quot;&quot;&quot;
+        print(f&quot;[*] Starting ARP Poison Detection on {self.interface}&quot;)
+        print(f&quot;[*] Gateway: {self.gateway_ip} ({self.gateway_mac})&quot;)
+        print(f&quot;[*] Monitoring... (Ctrl+C to stop)\n&quot;)
+
+        if SCAPY_AVAILABLE:
+            sniff(
+                iface=self.interface,
+                filter=&quot;arp&quot;,
+                prn=self.process_packet,
+                store=False,
+            )
+        else:
+            print(&quot;[-] Scapy not available. Install with: pip install scapy&quot;)
+            print(&quot;[*] Falling back to tcpdump-based monitoring...&quot;)
+            self._monitor_with_tcpdump()
+
+    def _monitor_with_tcpdump(self):
+        &quot;&quot;&quot;Fallback monitoring using tcpdump.&quot;&quot;&quot;
+        cmd = ['tcpdump', '-i', self.interface, '-l', '-n', 'arp']
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, text=True)
+        try:
+            for line in proc.stdout:
+                parts = line.strip().split()
+                if 'is-at' in parts:
+                    try:
+                        ip_idx = parts.index('is-at') - 1
+                        mac_idx = parts.index('is-at') + 1
+                        src_ip = parts[ip_idx]
+                        src_mac = parts[mac_idx].lower()
+                        self.check_gateway_spoofing(src_ip, src_mac)
+                        self.check_mac_change(src_ip, src_mac)
+                        self.arp_table[src_ip] = src_mac
+                    except (IndexError, ValueError):
+                        continue
+        except KeyboardInterrupt:
+            proc.terminate()
+
+    def generate_report(self) -&gt; dict:
+        &quot;&quot;&quot;Generate summary report of detected anomalies.&quot;&quot;&quot;
+        return {
+            'monitoring_interface': self.interface,
+            'gateway': {'ip': self.gateway_ip, 'mac': self.gateway_mac},
+            'total_alerts': len(self.alerts),
+            'arp_table_size': len(self.arp_table),
+            'alerts': self.alerts,
+        }
+
+
+if __name__ == '__main__':
+    if len(sys.argv) &lt; 4:
+        print(&quot;Usage: python process.py &lt;interface&gt; &lt;gateway_ip&gt; &lt;gateway_mac&gt;&quot;)
+        print(&quot;Example: python process.py eth0 10.0.1.1 aa:bb:cc:dd:ee:01&quot;)
+        sys.exit(1)
+
+    detector = ARPPoisonDetector(
+        interface=sys.argv[1],
+        gateway_ip=sys.argv[2],
+        gateway_mac=sys.argv[3],
+    )
+
+    try:
+        detector.start_monitoring()
+    except KeyboardInterrupt:
+        print(&quot;\n\n[*] Monitoring stopped.&quot;)
+        report = detector.generate_report()
+        print(f&quot;[*] Total alerts generated: {report['total_alerts']}&quot;)
+        print(f&quot;[*] ARP table entries: {report['arp_table_size']}&quot;)</code></pre>
+<h2 id="s-prevention-measures">Prevention Measures</h2>
+<h3 id="s-layer-2-controls">Layer 2 Controls</h3>
+<ol>
+<li><strong>Dynamic ARP Inspection (DAI)</strong> - Validates ARP packets against DHCP snooping binding table</li>
+<li><strong>DHCP Snooping</strong> - Builds trusted IP-MAC-port binding database</li>
+<li><strong>Port Security</strong> - Limits MAC addresses per port</li>
+<li><strong>Private VLANs</strong> - Restricts communication between hosts in the same VLAN</li>
+</ol>
+<h3 id="s-network-controls">Network Controls</h3>
+<ol>
+<li><strong>Static ARP Entries</strong> - For critical infrastructure (gateways, DNS, DHCP)</li>
+<li><strong>Network Segmentation</strong> - Reduce broadcast domain size with VLANs</li>
+<li><strong>802.1X Authentication</strong> - Authenticate devices before network access</li>
+<li><strong>Encrypted Protocols</strong> - Use SSH, HTTPS, TLS to protect data even if intercepted</li>
+</ol>
+<h2 id="s-best-practices">Best Practices</h2>
+<ul>
+<li><strong>Defense in Depth</strong> - Combine DAI, ARPWatch, and custom monitoring for comprehensive coverage</li>
+<li><strong>DHCP Snooping First</strong> - Always enable DHCP snooping before DAI (DAI depends on snooping database)</li>
+<li><strong>Static ARP for Gateways</strong> - Configure static ARP entries on critical servers for the default gateway</li>
+<li><strong>Monitor Gratuitous ARP</strong> - Pay special attention to unsolicited ARP replies</li>
+<li><strong>Small Broadcast Domains</strong> - Use VLANs to limit the scope of ARP-based attacks</li>
+<li><strong>Regular Audits</strong> - Periodically compare ARP tables across devices to identify anomalies</li>
+</ul>
+<h2 id="s-references">References</h2>
+<ul>
+<li><a href="https://csrc.nist.gov/publications/detail/sp/800-54/final" rel="nofollow noopener">NIST SP 800-54 - Border Gateway Protocol Security</a></li>
+<li><a href="https://www.cisco.com/c/en/us/td/docs/switches/lan/catalyst9300/software/release/16-12/configuration_guide/sec/b_1612_sec_9300_cg/configuring_dynamic_arp_inspection.html" rel="nofollow noopener">Cisco DAI Configuration Guide</a></li>
+<li><a href="https://www.comparitech.com/blog/information-security/arp-poisoning-spoofing-detect-prevent/" rel="nofollow noopener">Comparitech ARP Poisoning Guide</a></li>
+<li><a href="https://www.okta.com/identity-101/arp-poisoning/" rel="nofollow noopener">Okta ARP Poisoning Techniques</a></li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/network-security">Network security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>detecting-arp-poisoning-in-network-traffic</code></li>
+<li>MITRE ATT&amp;CK: T1557.002, T1557, T1040, T1200</li>
+<li>NIST CSF: PR.IR-01, DE.CM-01, ID.AM-03, PR.DS-02</li>
+<li><a href="/skills/detecting-arp-poisoning-in-network-traffic/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/performing-arp-spoofing-attack-simulation">Performing ARP Spoofing Attack Simulation</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/performing-ssl-tls-inspection-configuration">Performing SSL/TLS Inspection Configuration</a></li><li><a href="/wiki/guides/conducting-man-in-the-middle-attack-simulation">Conducting Man-in-the-Middle Attack Simulation</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/analyzing-network-traffic-with-wireshark">Analyzing Network Traffic with Wireshark</a></li><li><a href="/wiki/guides/configuring-network-segmentation-with-vlans">Configuring Network Segmentation with VLANs</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

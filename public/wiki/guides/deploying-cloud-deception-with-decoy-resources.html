@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Deploying Cloud Deception with Decoy Resources | risks.dev</title>
+<meta name="description" content="Deploy cloud-native deception across AWS, Azure, and GCP using decoy (honey) resources whose only purpose is to generate a high-fidelity alert the...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/deploying-cloud-deception-with-decoy-resources">
+<meta property="og:title" content="Deploying Cloud Deception with Decoy Resources | risks.dev">
+<meta property="og:description" content="Deploy cloud-native deception across AWS, Azure, and GCP using decoy (honey) resources whose only purpose is to generate a high-fidelity alert the...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/deploying-cloud-deception-with-decoy-resources">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/deception-technology">Deception technology</a></nav>
+<h1>Deploying Cloud Deception with Decoy Resources</h1>
+<p class="lead">Deploy cloud-native deception across AWS, Azure, and GCP using decoy (honey) resources whose only purpose is to generate a high-fidelity alert the instant an attacker touches them: canary IAM access keys, permission-less decoy users/roles/service principals, honey object-storage buckets, and decoy secrets in Secrets Manager / Key Vault / Secret Manager. Wires detection through CloudTrail + EventBridge, Azure Sentinel honeytoken watchlists + Defender, and GCP Cloud Audit Logs, so any use of a decoy is routed to the SOC with near-zero false positives. Use when protecting cloud accounts and data stores, when an org has only on-prem honeypots and needs cloud coverage, when seeding fake AWS keys to catch credential theft and code-leak exposure, or when detecting cloud reconnaissance and lateral movement. Keywords: cloud deception, canary token AWS, honey S3 bucket, decoy IAM credentials, CloudTrail alert, GuardDuty, Sentinel honeytoken, decoy secret, honey service account, cloud honeypot, breach detection.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> This guide mentions helper files that aren&#39;t included here. Get them from the <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills/tree/87435c9b130524649ac81fbc06a886d074600ba5/skills/deploying-cloud-deception-with-decoy-resources" rel="nofollow noopener">original library</a>, and review any script before you run it.</p>
+</blockquote>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When cloud accounts (AWS/Azure/GCP) hold crown-jewel data or infrastructure and you need a tripwire that fires the moment an attacker who has gained access starts to operate.</li>
+<li>When the only deception in place is on-prem honeypots, leaving the cloud control plane uninstrumented.</li>
+<li>When seeding fake credentials to catch credential theft, accidental code-repo leaks, or secrets exposed in build pipelines.</li>
+<li>When detecting cloud reconnaissance (enumeration of IAM, storage, or secrets) and lateral movement that legitimate users would never perform.</li>
+<li>When you want detections that survive into incident response with strong fidelity — a touch on a decoy resource almost always means malicious or unauthorized activity.</li>
+</ul>
+<p>This is the cloud counterpart to on-prem honeypot/honeytoken/canary-token deployment skills. For program strategy and how these Activities map to adversary engagement goals, use <a href="/wiki/guides/designing-adversary-engagement-with-mitre-engage">designing-adversary-engagement-with-mitre-engage</a>.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Cloud admin/IAM permissions to create decoy principals, storage, secrets, and detection wiring, ideally in a dedicated deployment role with least privilege.</li>
+<li>Cloud audit logging already enabled: <strong>AWS CloudTrail</strong> (multi-region, with management and relevant data events), <strong>Azure Activity log + Microsoft Entra audit/sign-in logs</strong>, <strong>GCP Cloud Audit Logs (Admin Activity always on; Data Access enabled where needed)</strong>.</li>
+<li>A SIEM/alert sink: SNS topic, Microsoft Sentinel workspace, or GCP Pub/Sub + Monitoring, with routing to the SOC.</li>
+<li>A naming and tagging convention that is plausible to an attacker but unambiguous to defenders internally (e.g., realistic names, plus an internal <code>deception=true</code> tag/label kept out of attacker-visible metadata).</li>
+<li><strong>Decoy principals must be permission-less (explicit deny-all).</strong> The value is the alert, never the access. A decoy that grants real privilege is a liability, not a control.</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-1-decide-what-to-mimic">1. Decide what to mimic</h3>
+<p>Pick decoys that match how <em>your</em> attackers operate: leaked AWS keys (credential theft), an &quot;admin&quot; S3 bucket (data discovery), a <code>prod-db-password</code> secret (secrets harvesting), a privileged-looking service account (cloud lateral movement). Place credential decoys where harvesting tools look: env files, CI variables, code comments, an internal wiki.</p>
+<h3 id="s-2a-aws-canary-access-keys-on-a-permission-less-user">2A. AWS — canary access keys on a permission-less user</h3>
+<p>Create a decoy IAM user with an explicit deny-all policy, then issue an access key to plant:</p>
+<pre tabindex="0"><code>aws iam create-user --user-name svc-backup-prod --tags Key=deception,Value=true
+aws iam put-user-policy --user-name svc-backup-prod \
+  --policy-name deny-all \
+  --policy-document '{&quot;Version&quot;:&quot;2012-10-17&quot;,&quot;Statement&quot;:[{&quot;Effect&quot;:&quot;Deny&quot;,&quot;Action&quot;:&quot;*&quot;,&quot;Resource&quot;:&quot;*&quot;}]}'
+aws iam create-access-key --user-name svc-backup-prod   # plant the returned AccessKeyId/Secret</code></pre>
+<p>Any use of this key appears in CloudTrail (even denied calls, which still log <code>AccessDenied</code>). Wire an EventBridge rule on CloudTrail to alert:</p>
+<pre tabindex="0"><code>aws events put-rule --name decoy-key-used \
+  --event-pattern '{&quot;detail&quot;:{&quot;userIdentity&quot;:{&quot;userName&quot;:[&quot;svc-backup-prod&quot;]}}}'
+aws events put-targets --rule decoy-key-used \
+  --targets &quot;Id&quot;=&quot;1&quot;,&quot;Arn&quot;=&quot;arn:aws:sns:us-east-1:111111111111:soc-deception-alerts&quot;</code></pre>
+<h3 id="s-2b-aws-honey-s3-bucket">2B. AWS — honey S3 bucket</h3>
+<p>Create a believable bucket, enable object-level data events, and alert on any read/list:</p>
+<pre tabindex="0"><code>aws s3api create-bucket --bucket acme-prod-db-backups-2026 --region us-east-1
+aws s3api put-bucket-tagging --bucket acme-prod-db-backups-2026 \
+  --tagging 'TagSet=[{Key=deception,Value=true}]'
+# Ensure CloudTrail captures S3 data events for this bucket, then alert on GetObject/ListBucket
+aws events put-rule --name decoy-bucket-access \
+  --event-pattern '{&quot;detail&quot;:{&quot;eventSource&quot;:[&quot;s3.amazonaws.com&quot;],&quot;requestParameters&quot;:{&quot;bucketName&quot;:[&quot;acme-prod-db-backups-2026&quot;]}}}'</code></pre>
+<h3 id="s-2c-aws-decoy-secret">2C. AWS — decoy secret</h3>
+<pre tabindex="0"><code>aws secretsmanager create-secret --name prod/db/master-password \
+  --secret-string '{&quot;username&quot;:&quot;dbadmin&quot;,&quot;password&quot;:&quot;DECOY-DO-NOT-USE&quot;}' \
+  --tags Key=deception,Value=true
+# Alert on GetSecretValue for this secret via EventBridge -&gt; SNS</code></pre>
+<h3 id="s-3a-azure-honeytoken-watchlist-decoy-service-principal">3A. Azure — honeytoken watchlist + decoy service principal</h3>
+<p>Microsoft Sentinel natively supports honeytokens via a <strong>Watchlist</strong> of the <code>HoneyTokens</code> template; tagged decoy accounts/secrets raise analytics alerts on use. Create a permission-less decoy app registration / service principal, then add its identifiers to the HoneyTokens watchlist and enable the related analytics rules. Microsoft Defender for Cloud and Entra ID Protection surface anomalous sign-ins to the decoy identity.</p>
+<h3 id="s-3b-azure-honey-storage-key-vault-decoy-secret">3B. Azure — honey storage + Key Vault decoy secret</h3>
+<p>Create a decoy Storage account and Key Vault, enable diagnostic logging to the Sentinel workspace, store a decoy secret, and write an analytics rule that fires on any data-plane read of the decoy resources.</p>
+<h3 id="s-4a-gcp-decoy-service-account-honey-gcs-bucket">4A. GCP — decoy service account + honey GCS bucket</h3>
+<p>Create a service account with no role bindings (permission-less), generate a key to plant, and alert on its use via Cloud Audit Logs:</p>
+<pre tabindex="0"><code>gcloud iam service-accounts create svc-billing-export \
+  --display-name=&quot;billing-export&quot;
+gcloud iam service-accounts keys create decoy-key.json \
+  --iam-account=svc-billing-export@PROJECT.iam.gserviceaccount.com   # plant this key
+gsutil mb -b on gs://acme-finance-exports-2026</code></pre>
+<p>Create a log-based metric + alerting policy in Cloud Monitoring that triggers on any audit-log entry where the principal is the decoy service account or the resource is the honey bucket.</p>
+<h3 id="s-5-centralize-and-de-duplicate">5. Centralize and de-duplicate</h3>
+<p>Route all clouds&#39; decoy alerts to one SOC pipeline. Tag each alert as DECEPTION/high-fidelity so it bypasses normal noise filtering and triggers an IR playbook rather than a triage queue.</p>
+<h3 id="s-6-validate-red-team-the-decoys">6. Validate (red-team the decoys)</h3>
+<p>Have an authorized tester use each decoy (read the bucket, call with the key, fetch the secret) and confirm an alert lands end-to-end within target latency. A decoy you have not tested is assumed broken.</p>
+<h3 id="s-7-maintain-realism-and-rotate">7. Maintain realism and rotate</h3>
+<p>Refresh decoy names, secrets, and pocket-litter periodically so they age with the real environment. Track every decoy in an inventory so they are never mistaken for real assets during audits or cleanups.</p>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Concept</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Decoy / honey resource</td>
+<td>A cloud object created solely to be touched by an attacker; no legitimate user has any reason to use it.</td>
+</tr>
+<tr>
+<td>Canary access key</td>
+<td>A planted credential whose use generates an audit-log event; carries deny-all permissions.</td>
+</tr>
+<tr>
+<td>High-fidelity alert</td>
+<td>A near-zero-false-positive signal because legitimate workflows never reference the decoy.</td>
+</tr>
+<tr>
+<td>Permission-less principal</td>
+<td>A decoy IAM user/role/service principal/service account with explicit deny-all or no role bindings.</td>
+</tr>
+<tr>
+<td>Data event</td>
+<td>Cloud audit logging of object/data-plane access (e.g., S3 GetObject), required to detect storage decoys.</td>
+</tr>
+<tr>
+<td>Pocket litter</td>
+<td>Plausible supporting artifacts (fake configs, env files, wiki entries) that make a decoy credible.</td>
+</tr>
+<tr>
+<td>Decoy inventory</td>
+<td>The authoritative internal record distinguishing decoys from real assets.</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>AWS</strong> — IAM (decoy users/roles), S3 (honey buckets, data events), Secrets Manager / SSM Parameter Store (decoy secrets), CloudTrail, EventBridge, SNS/Lambda, GuardDuty (correlate anomalous use).</li>
+<li><strong>Azure</strong> — Microsoft Entra ID (decoy app registrations / service principals), Storage / Key Vault decoys, <strong>Microsoft Sentinel HoneyTokens watchlist</strong> and analytics rules, Microsoft Defender for Cloud, Entra ID Protection.</li>
+<li><strong>GCP</strong> — IAM service accounts (decoys), Cloud Storage (honey buckets), Secret Manager (decoy secrets), Cloud Audit Logs, log-based metrics + Cloud Monitoring alerting, Pub/Sub.</li>
+<li><strong>Open-source / managed honeytoken systems</strong> — Canarytokens (<a href="https://canarytokens.org" rel="nofollow noopener">https://canarytokens.org</a> offers AWS API key tokens), Thinkst Canary, SpaceSiren / SpaceCrab (self-hosted AWS honey-token frameworks).</li>
+<li><strong>SIEM/SOAR</strong> — to centralize alerts across clouds and drive an IR playbook on any decoy hit.</li>
+</ul>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<ul>
+<li><strong>Credential-theft / code-leak detection.</strong> Plant a canary AWS key in CI variables, an env file, and a private repo. Any external use (even from a leaked public push) fires within minutes.</li>
+<li><strong>Crown-jewel data store.</strong> Stand up a honey &quot;backups&quot; bucket next to the real one; attackers enumerating storage hit the decoy first and reveal themselves.</li>
+<li><strong>Cloud lateral movement.</strong> A permission-less decoy service principal that &quot;looks&quot; privileged catches adversaries assuming roles during pivoting.</li>
+<li><strong>Secrets harvesting.</strong> Decoy entries in Secrets Manager / Key Vault / Secret Manager detect tools scraping the secrets store.</li>
+<li><strong>Migrating from on-prem-only deception.</strong> Mirror the existing on-prem decoy strategy into the cloud control plane so coverage follows workloads.</li>
+</ul>
+<h2 id="s-output-format">Output Format</h2>
+<p>Produce a <strong>Cloud Deception Deployment Record</strong> using <code>assets/template.md</code>, containing:</p>
+<ol>
+<li><strong>Decoy inventory</strong> — per decoy: cloud, type, plausible name, real placement location of any planted credential, internal <code>deception</code> tag/label, owner.</li>
+<li><strong>Detection wiring</strong> — per decoy: audit-log source → rule/pattern → alert sink → IR playbook reference, with the target alert latency.</li>
+<li><strong>Least-privilege proof</strong> — evidence each decoy principal is deny-all / no-role-binding.</li>
+<li><strong>Validation results</strong> — date tested, who tested, end-to-end latency observed, pass/fail.</li>
+<li><strong>Maintenance plan</strong> — rotation cadence and review owner.</li>
+</ol>
+<p>Use <code>scripts/process.py</code> to render the deployment record and a per-decoy detection checklist from a decoy-inventory JSON, and to flag decoys missing detection wiring or validation.</p>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/deception-technology">Deception technology</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>deploying-cloud-deception-with-decoy-resources</code></li>
+<li>MITRE ATT&amp;CK: T1078, T1552, T1580, T1530, T1619</li>
+<li>NIST CSF: DE.CM-01, DE.CM-06, DE.AE-02, ID.RA-01, RS.MA-01</li>
+<li>Tools: <a href="/wiki/security-tools#t-aws">AWS</a>, <a href="/wiki/security-tools#t-azure">Azure</a>, <a href="/wiki/security-tools#t-gcp">GCP</a>, <a href="/wiki/security-tools#t-open-source-managed-honeytoken-systems">Open-source / managed honeytoken systems</a>, <a href="/wiki/security-tools#t-siem-soar">SIEM/SOAR</a></li>
+<li><a href="/skills/deploying-cloud-deception-with-decoy-resources/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/performing-deception-technology-deployment">Performing Deception Technology Deployment</a></li><li><a href="/wiki/guides/performing-cloud-forensics-investigation">Performing Cloud Forensics Investigation</a></li><li><a href="/wiki/guides/performing-cloud-incident-containment-procedures">Performing Cloud Incident Containment Procedures</a></li><li><a href="/wiki/guides/deploying-honeytokens-and-canarytokens">Deploying Honeytokens and Canarytokens</a></li><li><a href="/wiki/guides/implementing-deception-based-detection-with-canarytoken">Implementing Deception-Based Detection with Canarytoken</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

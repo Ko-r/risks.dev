@@ -1,0 +1,306 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Implementing Supply Chain Security with in-toto | risks.dev</title>
+<meta name="description" content="Implements supply chain integrity verification for container builds with the in-toto framework: generating signing keys, defining a supply chain...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/implementing-supply-chain-security-with-in-toto">
+<meta property="og:title" content="Implementing Supply Chain Security with in-toto | risks.dev">
+<meta property="og:description" content="Implements supply chain integrity verification for container builds with the in-toto framework: generating signing keys, defining a supply chain...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/implementing-supply-chain-security-with-in-toto">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/container-security">Container security</a></nav>
+<h1>Implementing Supply Chain Security with in-toto</h1>
+<p class="lead">Implements supply chain integrity verification for container builds with the in-toto framework: generating signing keys, defining a supply chain layout, recording pipeline steps as signed link metadata, verifying before deployment, enforcing at Kubernetes admission, and integrating with SLSA. Use when attesting CI/CD pipeline steps, proving an image followed the approved build process, or enforcing provenance at admission. Keywords: in-toto, layout, link metadata, step, inspection, SLSA, provenance, admission. Do not use for signing and verifying images with Cosign - use implementing-image-provenance-verification-with-cosign.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-core-concepts">Core Concepts</a></li><li><a href="#s-implementation">Implementation</a></li><li><a href="#s-slsa-integration">SLSA Integration</a></li><li><a href="#s-references">References</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 19, 2026: updated the key, signing and verification steps for in-toto 3, which removed the old ones.</p>
+</blockquote>
+<h2 id="s-overview">Overview</h2>
+<p>in-toto is a CNCF graduated project that ensures the integrity of software supply chains from initiation to end-user installation. It creates a verifiable record of the entire software development lifecycle by generating cryptographically signed attestations (called &quot;link metadata&quot;) at each step, proving what happened, who performed it, and what artifacts were produced. For container environments, in-toto verifies that images deployed to Kubernetes followed approved build processes and have not been tampered with.</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When deploying or configuring implementing supply chain security with in toto capabilities in your environment</li>
+<li>When establishing security controls aligned to compliance requirements</li>
+<li>When building or improving security architecture for this domain</li>
+<li>When conducting security assessments that require this implementation</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Python 3.8+ or Go runtime for in-toto client libraries</li>
+<li>GPG or Ed25519 keys for signing attestations</li>
+<li>Container build pipeline (Docker, Buildah, or Kaniko)</li>
+<li>Container registry (Docker Hub, ECR, GCR, or Harbor)</li>
+<li>Kubernetes cluster for deployment verification</li>
+</ul>
+<h2 id="s-core-concepts">Core Concepts</h2>
+<h3 id="s-supply-chain-layout">Supply Chain Layout</h3>
+<p>The layout is the central policy document that defines:</p>
+<ul>
+<li><strong>Steps</strong>: Ordered operations in the supply chain (clone, build, test, package, push)</li>
+<li><strong>Functionaries</strong>: Authorized entities (people or CI systems) that perform each step</li>
+<li><strong>Inspections</strong>: Client-side verification checks performed at verification time</li>
+<li><strong>Expected artifacts</strong>: Input/output relationships between steps</li>
+</ul>
+<pre tabindex="0"><code>from in_toto.models.layout import Layout, Step, Inspection
+
+# Create the supply chain layout
+layout = Layout()
+layout.set_relative_expiration(months=3)
+
+# Define the code clone step
+step_clone = Step(name=&quot;clone&quot;)
+step_clone.expected_materials = []
+step_clone.expected_products = [[&quot;CREATE&quot;, &quot;src/*&quot;]]
+step_clone.pubkeys = [clone_functionary_keyid]
+step_clone.expected_command = [&quot;git&quot;, &quot;clone&quot;]
+step_clone.threshold = 1
+
+# Define the build step
+step_build = Step(name=&quot;build&quot;)
+step_build.expected_materials = [[&quot;MATCH&quot;, &quot;src/*&quot;, &quot;WITH&quot;, &quot;PRODUCTS&quot;, &quot;FROM&quot;, &quot;clone&quot;]]
+step_build.expected_products = [[&quot;CREATE&quot;, &quot;image.tar&quot;]]
+step_build.pubkeys = [build_functionary_keyid]
+step_build.expected_command = [&quot;docker&quot;, &quot;build&quot;]
+step_build.threshold = 1
+
+# Define the scan step
+step_scan = Step(name=&quot;scan&quot;)
+step_scan.expected_materials = [[&quot;MATCH&quot;, &quot;image.tar&quot;, &quot;WITH&quot;, &quot;PRODUCTS&quot;, &quot;FROM&quot;, &quot;build&quot;]]
+step_scan.expected_products = [[&quot;CREATE&quot;, &quot;scan-report.json&quot;]]
+step_scan.pubkeys = [scan_functionary_keyid]
+step_scan.threshold = 1
+
+layout.steps = [step_clone, step_build, step_scan]</code></pre>
+<h3 id="s-link-metadata">Link Metadata</h3>
+<p>Each step execution generates a link file containing:</p>
+<ul>
+<li>Materials consumed (input artifacts with hashes)</li>
+<li>Products created (output artifacts with hashes)</li>
+<li>Command executed</li>
+<li>Cryptographic signature of the functionary</li>
+</ul>
+<h3 id="s-verification-process">Verification Process</h3>
+<p>At deployment time, the verifier checks:</p>
+<ol>
+<li>All required steps were performed</li>
+<li>Each step was signed by an authorized functionary</li>
+<li>Artifact hashes chain correctly between steps</li>
+<li>No unauthorized modifications occurred between steps</li>
+</ol>
+<h2 id="s-implementation">Implementation</h2>
+<h3 id="s-step-1-generate-signing-keys">Step 1: Generate Signing Keys</h3>
+<pre tabindex="0"><code>pip install &quot;in-toto==3.1.0&quot;
+
+# Generate Ed25519 key pairs: owner signs the layout, builder is CI, scanner is the security scan.
+# These private keys have no password, so keep them in a secret store and out of Git.
+mkdir -p keys &amp;&amp; chmod 700 keys
+for name in owner builder scanner; do
+  openssl genpkey -algorithm ed25519 -out &quot;keys/$name&quot;
+  openssl pkey -in &quot;keys/$name&quot; -pubout -out &quot;keys/$name.pub&quot;
+  chmod 600 &quot;keys/$name&quot;
+done</code></pre>
+<h3 id="s-step-2-create-the-supply-chain-layout">Step 2: Create the Supply Chain Layout</h3>
+<pre tabindex="0"><code>#!/usr/bin/env python3
+&quot;&quot;&quot;Generate in-toto supply chain layout for container builds.&quot;&quot;&quot;
+
+from in_toto.models.layout import Layout, Step, Inspection
+from in_toto.models.metadata import Envelope
+from cryptography.hazmat.primitives.serialization import load_pem_private_key
+from securesystemslib.signer import CryptoSigner
+
+def create_container_build_layout():
+    layout = Layout()
+    layout.set_relative_expiration(months=6)
+
+    # Load functionary public keys
+    builder_key = layout.add_functionary_key_from_path(&quot;keys/builder.pub&quot;)
+    scanner_key = layout.add_functionary_key_from_path(&quot;keys/scanner.pub&quot;)
+
+    # Step 1: Source code checkout
+    checkout = Step(name=&quot;checkout&quot;)
+    checkout.expected_materials = []
+    checkout.expected_products = [
+        [&quot;CREATE&quot;, &quot;Dockerfile&quot;],
+        [&quot;CREATE&quot;, &quot;src/*&quot;],
+        [&quot;CREATE&quot;, &quot;requirements.txt&quot;],
+    ]
+    checkout.pubkeys = [builder_key[&quot;keyid&quot;]]
+    checkout.threshold = 1
+
+    # Step 2: Build container image
+    build = Step(name=&quot;build&quot;)
+    build.expected_materials = [
+        [&quot;MATCH&quot;, &quot;Dockerfile&quot;, &quot;WITH&quot;, &quot;PRODUCTS&quot;, &quot;FROM&quot;, &quot;checkout&quot;],
+        [&quot;MATCH&quot;, &quot;src/*&quot;, &quot;WITH&quot;, &quot;PRODUCTS&quot;, &quot;FROM&quot;, &quot;checkout&quot;],
+    ]
+    build.expected_products = [[&quot;CREATE&quot;, &quot;image-digest.txt&quot;]]
+    build.pubkeys = [builder_key[&quot;keyid&quot;]]
+    build.threshold = 1
+
+    # Step 3: Security scan
+    scan = Step(name=&quot;scan&quot;)
+    scan.expected_materials = [
+        [&quot;MATCH&quot;, &quot;image-digest.txt&quot;, &quot;WITH&quot;, &quot;PRODUCTS&quot;, &quot;FROM&quot;, &quot;build&quot;]
+    ]
+    scan.expected_products = [
+        [&quot;CREATE&quot;, &quot;vulnerability-report.json&quot;],
+        [&quot;CREATE&quot;, &quot;sbom.json&quot;],
+    ]
+    scan.pubkeys = [scanner_key[&quot;keyid&quot;]]
+    scan.threshold = 1
+
+    # Inspection: Verify no critical vulnerabilities
+    inspect_vulns = Inspection(name=&quot;verify-no-critical-vulns&quot;)
+    inspect_vulns.expected_materials = [
+        [&quot;MATCH&quot;, &quot;vulnerability-report.json&quot;, &quot;WITH&quot;, &quot;PRODUCTS&quot;, &quot;FROM&quot;, &quot;scan&quot;]
+    ]
+    inspect_vulns.run = [
+        &quot;python&quot;, &quot;-c&quot;,
+        &quot;import json,sys; r=json.load(open('vulnerability-report.json')); &quot;
+        &quot;sys.exit(1) if any(v['severity']=='CRITICAL' for v in r.get('vulnerabilities',[])) else sys.exit(0)&quot;
+    ]
+
+    layout.steps = [checkout, build, scan]
+    layout.inspect = [inspect_vulns]
+
+    return layout
+
+if __name__ == &quot;__main__&quot;:
+    layout = create_container_build_layout()
+    # Sign with owner key and save
+    with open(&quot;keys/owner&quot;, &quot;rb&quot;) as f:
+        owner_signer = CryptoSigner(load_pem_private_key(f.read(), password=None))
+    envelope = Envelope.from_signable(layout)
+    envelope.create_signature(owner_signer)
+    envelope.dump(&quot;root.layout&quot;)
+    print(&quot;Layout created and signed: root.layout&quot;)</code></pre>
+<h3 id="s-step-3-record-pipeline-steps">Step 3: Record Pipeline Steps</h3>
+<pre tabindex="0"><code># In CI/CD pipeline - record each step
+
+# Step 1: Checkout
+in-toto-run --step-name checkout \
+  --signing-key keys/builder \
+  --products Dockerfile src/* requirements.txt \
+  -- git clone https://github.com/org/app.git .
+
+# Step 2: Build
+in-toto-run --step-name build \
+  --signing-key keys/builder \
+  --materials Dockerfile src/* \
+  --products image-digest.txt \
+  -- bash -c &quot;docker build -t app:latest . &amp;&amp; docker inspect --format='{{.Id}}' app:latest &gt; image-digest.txt&quot;
+
+# Step 3: Scan
+in-toto-run --step-name scan \
+  --signing-key keys/scanner \
+  --materials image-digest.txt \
+  --products vulnerability-report.json sbom.json \
+  -- bash -c &quot;trivy image --format json app:latest &gt; vulnerability-report.json &amp;&amp; syft app:latest -o json &gt; sbom.json&quot;</code></pre>
+<h3 id="s-step-4-verify-before-deployment">Step 4: Verify Before Deployment</h3>
+<pre tabindex="0"><code># Verify the entire supply chain
+in-toto-verify --layout root.layout \
+  --verification-keys keys/owner.pub \
+  --link-dir .
+
+# If verification passes, proceed with deployment
+if [ $? -eq 0 ]; then
+  kubectl apply -f deployment.yaml
+  echo &quot;Supply chain verification passed - deploying&quot;
+else
+  echo &quot;SUPPLY CHAIN VERIFICATION FAILED - blocking deployment&quot;
+  exit 1
+fi</code></pre>
+<h3 id="s-step-5-kubernetes-admission-control">Step 5: Kubernetes Admission Control</h3>
+<p>Integrate with a policy engine to verify attestations at admission:</p>
+<pre tabindex="0"><code>apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingWebhookConfiguration
+metadata:
+  name: in-toto-verifier
+webhooks:
+  - name: verify.in-toto.io
+    rules:
+      - apiGroups: [&quot;apps&quot;]
+        resources: [&quot;deployments&quot;]
+        operations: [&quot;CREATE&quot;, &quot;UPDATE&quot;]
+    clientConfig:
+      service:
+        name: in-toto-webhook
+        namespace: security
+        path: /verify
+    failurePolicy: Fail
+    sideEffects: None
+    admissionReviewVersions: [&quot;v1&quot;]</code></pre>
+<h2 id="s-slsa-integration">SLSA Integration</h2>
+<p>in-toto attestations map directly to SLSA (Supply chain Levels for Software Artifacts) requirements:</p>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>SLSA Level</th>
+<th>in-toto Requirement</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Level 1</td>
+<td>Build process documented (layout exists)</td>
+</tr>
+<tr>
+<td>Level 2</td>
+<td>Signed attestations from hosted build service</td>
+</tr>
+<tr>
+<td>Level 3</td>
+<td>Hardened build platform, non-falsifiable provenance</td>
+</tr>
+<tr>
+<td>Level 4</td>
+<td>Two-party review, hermetic builds</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-references">References</h2>
+<ul>
+<li><a href="https://in-toto.io/" rel="nofollow noopener">in-toto Official Website</a></li>
+<li><a href="https://github.com/in-toto/in-toto" rel="nofollow noopener">in-toto GitHub Repository</a></li>
+<li><a href="https://www.cncf.io/announcements/2025/04/23/cncf-announces-graduation-of-in-toto-security-framework-enhancing-software-supply-chain-integrity-across-industries/" rel="nofollow noopener">CNCF in-toto Graduation Announcement</a></li>
+<li><a href="https://slsa.dev/" rel="nofollow noopener">SLSA Framework</a></li>
+<li><a href="https://www.sigstore.dev/" rel="nofollow noopener">Sigstore Integration</a></li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/container-security">Container security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>implementing-supply-chain-security-with-in-toto</code></li>
+<li>MITRE ATT&amp;CK: T1610, T1611, T1609, T1525, T1195</li>
+<li>NIST CSF: PR.PS-01, PR.IR-01, ID.AM-08, DE.CM-01</li>
+<li><a href="/skills/implementing-supply-chain-security-with-in-toto/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/verifying-build-provenance-with-slsa-sigstore">Verifying Build Provenance with SLSA and Sigstore</a></li><li><a href="/wiki/guides/implementing-image-provenance-verification-with-cosign">Implementing Image Provenance Verification with Cosign</a></li><li><a href="/wiki/guides/implementing-runtime-security-with-tetragon">Implementing Runtime Security with Tetragon</a></li><li><a href="/wiki/guides/performing-cloud-asset-inventory-with-cartography">Performing Cloud Asset Inventory with Cartography</a></li><li><a href="/wiki/guides/implementing-gcp-binary-authorization">Implementing GCP Binary Authorization</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

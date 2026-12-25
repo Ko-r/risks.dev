@@ -1,0 +1,410 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Testing for Sensitive Data Exposure | risks.dev</title>
+<meta name="description" content="Identifying sensitive data exposure vulnerabilities including API key leakage, PII in responses, insecure storage, and unprotected data transmission...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/testing-for-sensitive-data-exposure">
+<meta property="og:title" content="Testing for Sensitive Data Exposure | risks.dev">
+<meta property="og:description" content="Identifying sensitive data exposure vulnerabilities including API key leakage, PII in responses, insecure storage, and unprotected data transmission...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/testing-for-sensitive-data-exposure">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/web-application-security">Web application security</a></nav>
+<h1>Testing for Sensitive Data Exposure</h1>
+<p class="lead">Identifying sensitive data exposure vulnerabilities including API key leakage, PII in responses, insecure storage, and unprotected data transmission during security assessments.</p>
+<p class="notice"><strong>Authorized testing only.</strong> This guide covers attack or security testing techniques. Use it only on systems you own or have written permission to test.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 19, 2026: corrected the TruffleHog install, which gave an old version; installs now use fixed versions and check downloads before running them.</p>
+</blockquote>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>During authorized penetration tests when assessing data protection controls</li>
+<li>When evaluating applications for GDPR, PCI DSS, HIPAA, or other data protection compliance</li>
+<li>For identifying leaked API keys, credentials, tokens, and secrets in application responses</li>
+<li>When testing whether sensitive data is properly encrypted in transit and at rest</li>
+<li>During security assessments of APIs that handle PII, financial data, or health records</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li><strong>Authorization</strong>: Written penetration testing agreement with data handling scope</li>
+<li><strong>Burp Suite Professional</strong>: For intercepting and analyzing responses for sensitive data</li>
+<li><strong>trufflehog</strong>: Secret scanning tool, version 3, from a <a href="https://github.com/trufflesecurity/trufflehog/releases/tag/v3.100.2" rel="nofollow noopener">fixed release</a> after checking the download against that release&#39;s checksums file. Don&#39;t use <code>pip</code>: it installs version 2, which is out of date and lacks the commands below</li>
+<li><strong>gitleaks</strong>: Git repository secret scanner (<code>go install github.com/zricethezav/gitleaks/v8@v8.30.1</code>; the Go package keeps the author&#39;s old name)</li>
+<li><strong>curl/httpie</strong>: For manual endpoint testing</li>
+<li><strong>Browser DevTools</strong>: For examining local storage, session storage, and cached data</li>
+<li><strong>testssl.sh</strong>: TLS configuration testing tool</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-scan-for-secrets-in-client-side-code">Step 1: Scan for Secrets in Client-Side Code</h3>
+<p>Search JavaScript files, HTML source, and other client-side resources for exposed secrets.</p>
+<pre tabindex="0"><code># Download and search JavaScript files for secrets
+curl -s &quot;https://target.example.com/&quot; | \
+  grep -oP 'src=&quot;[^&quot;]*\.js[^&quot;]*&quot;' | \
+  grep -oP '&quot;[^&quot;]*&quot;' | tr -d '&quot;' | while read js; do
+    echo &quot;=== Scanning: $js ===&quot;
+    # Handle relative URLs
+    if [[ &quot;$js&quot; == /* ]]; then
+      curl -s &quot;https://target.example.com$js&quot;
+    else
+      curl -s &quot;$js&quot;
+    fi | grep -inE \
+      &quot;(api[_-]?key|apikey|api[_-]?secret|aws[_-]?access|aws[_-]?secret|private[_-]?key|password|secret|token|auth|credential|AKIA[0-9A-Z]{16})&quot; \
+      | head -20
+done
+
+# Search for common secret patterns
+curl -s &quot;https://target.example.com/static/app.js&quot; | grep -nP \
+  &quot;(AIza[0-9A-Za-z-_]{35}|AKIA[0-9A-Z]{16}|sk-[a-zA-Z0-9]{48}|ghp_[a-zA-Z0-9]{36}|xox[bpsa]-[0-9a-zA-Z-]{10,})&quot;
+
+# Check source maps for exposed source code
+curl -s &quot;https://target.example.com/static/app.js.map&quot; | head -c 500
+# Source maps may contain original source code with embedded secrets
+
+# Search HTML source for exposed data
+curl -s &quot;https://target.example.com/&quot; | grep -inE \
+  &quot;(api_key|secret|password|token|private_key|database_url|smtp_password)&quot; | head -20
+
+# Check for exposed .env or configuration files
+for file in .env .env.local .env.production config.json settings.json \
+  .aws/credentials .docker/config.json; do
+  status=$(curl -s -o /dev/null -w &quot;%{http_code}&quot; \
+    &quot;https://target.example.com/$file&quot;)
+  if [ &quot;$status&quot; == &quot;200&quot; ]; then
+    echo &quot;FOUND: $file ($status)&quot;
+  fi
+done</code></pre>
+<h3 id="s-step-2-analyze-api-responses-for-data-over-exposure">Step 2: Analyze API Responses for Data Over-Exposure</h3>
+<p>Check if API endpoints return more data than necessary.</p>
+<pre tabindex="0"><code># Fetch user profile and examine response fields
+curl -s -H &quot;Authorization: Bearer $TOKEN&quot; \
+  &quot;https://target.example.com/api/users/me&quot; | jq .
+
+# Look for sensitive fields that should not be exposed:
+# - password, password_hash, password_salt
+# - ssn, social_security_number, national_id
+# - credit_card_number, card_cvv, card_expiry
+# - api_key, secret_key, access_token, refresh_token
+# - internal_id, database_id
+# - ip_address, session_id
+# - date_of_birth, drivers_license
+
+# Check list endpoints for excessive data
+curl -s -H &quot;Authorization: Bearer $TOKEN&quot; \
+  &quot;https://target.example.com/api/users&quot; | jq '.[0] | keys'
+
+# Compare public vs authenticated responses
+echo &quot;=== Public ===&quot;
+curl -s &quot;https://target.example.com/api/users/1&quot; | jq 'keys'
+echo &quot;=== Authenticated ===&quot;
+curl -s -H &quot;Authorization: Bearer $TOKEN&quot; \
+  &quot;https://target.example.com/api/users/1&quot; | jq 'keys'
+
+# Check error responses for information leakage
+curl -s -X POST \
+  -H &quot;Content-Type: application/json&quot; \
+  -d '{&quot;invalid&quot;: &quot;data&quot;}' \
+  &quot;https://target.example.com/api/users&quot; | jq .
+# Look for: stack traces, database queries, internal paths, version info
+
+# Test for PII in search/autocomplete responses
+curl -s -H &quot;Authorization: Bearer $TOKEN&quot; \
+  &quot;https://target.example.com/api/search?q=john&quot; | jq .
+# May return full user records instead of just names</code></pre>
+<h3 id="s-step-3-test-data-transmission-security">Step 3: Test Data Transmission Security</h3>
+<p>Verify that sensitive data is encrypted during transmission.</p>
+<pre tabindex="0"><code># Check TLS configuration
+# Using testssl.sh
+./testssl.sh &quot;https://target.example.com&quot;
+
+# Quick TLS checks with curl
+curl -s -v &quot;https://target.example.com/&quot; 2&gt;&amp;1 | grep -E &quot;(SSL|TLS|cipher|subject)&quot;
+
+# Check for HTTP (non-HTTPS) endpoints
+curl -s -I &quot;http://target.example.com/&quot; | head -5
+# Should redirect to HTTPS
+
+# Check for mixed content (HTTP resources on HTTPS pages)
+curl -s &quot;https://target.example.com/&quot; | grep -oP &quot;http://[^\&quot;'&gt; ]+&quot; | head -20
+
+# Check if sensitive forms submit over HTTPS
+curl -s &quot;https://target.example.com/login&quot; | grep -oP 'action=&quot;[^&quot;]*&quot;'
+# Form action should use HTTPS
+
+# Check for sensitive data in URL parameters (query string)
+# URLs are logged in browser history, server logs, proxy logs, Referer headers
+# Look for: /login?username=admin&amp;password=secret
+# /api/data?ssn=123-45-6789
+# /search?credit_card=4111111111111111
+
+# Check WebSocket encryption
+curl -s &quot;https://target.example.com/&quot; | grep -oP &quot;(ws|wss)://[^\&quot;'&gt; ]+&quot;
+# ws:// is unencrypted; should only use wss://</code></pre>
+<h3 id="s-step-4-examine-browser-storage-for-sensitive-data">Step 4: Examine Browser Storage for Sensitive Data</h3>
+<p>Check local storage, session storage, cookies, and cached responses.</p>
+<pre tabindex="0"><code># Check what cookies are set and their security attributes
+curl -s -I &quot;https://target.example.com/login&quot; | grep -i &quot;set-cookie&quot;
+
+# In browser DevTools (Application tab):
+# 1. Local Storage: Check for stored tokens, PII, credentials
+# 2. Session Storage: Check for temporary sensitive data
+# 3. IndexedDB: Check for cached application data
+# 4. Cache Storage: Check for cached API responses containing PII
+# 5. Cookies: Check for sensitive data in cookie values
+
+# Common insecure storage patterns:
+# localStorage.setItem('access_token', 'eyJ...');  // XSS can steal
+# localStorage.setItem('user', JSON.stringify({email: '...', ssn: '...'}));
+# sessionStorage.setItem('credit_card', '4111...');
+
+# Check for autocomplete on sensitive forms
+curl -s &quot;https://target.example.com/login&quot; | \
+  grep -oP '&lt;input[^&gt;]*(password|credit|ssn|card)[^&gt;]*&gt;' | \
+  grep -v 'autocomplete=&quot;off&quot;'
+# Password and credit card fields should have autocomplete=&quot;off&quot;
+
+# Check Cache-Control headers on sensitive pages
+for page in /account/profile /api/users/me /transactions /billing; do
+  echo -n &quot;$page: &quot;
+  curl -s -I &quot;https://target.example.com$page&quot; \
+    -H &quot;Authorization: Bearer $TOKEN&quot; | \
+    grep -i &quot;cache-control&quot; | tr -d '\r'
+  echo
+done
+# Sensitive pages should have: Cache-Control: no-store</code></pre>
+<h3 id="s-step-5-scan-git-repositories-and-source-code-for-secrets">Step 5: Scan Git Repositories and Source Code for Secrets</h3>
+<p>Search for accidentally committed secrets in version control.</p>
+<pre tabindex="0"><code># Check for exposed .git directory
+curl -s &quot;https://target.example.com/.git/config&quot;
+curl -s &quot;https://target.example.com/.git/HEAD&quot;
+
+# If .git is exposed, use git-dumper to download
+# pip install git-dumper
+git-dumper https://target.example.com/.git /tmp/target-repo
+
+# Scan downloaded repository with trufflehog
+trufflehog filesystem /tmp/target-repo
+
+# Scan with gitleaks
+gitleaks detect --source /tmp/target-repo -v
+
+# If GitHub/GitLab repository is available (authorized scope)
+trufflehog github --org target-organization --token $GITHUB_TOKEN
+gitleaks detect --source https://github.com/org/repo -v
+
+# Common secrets found in repositories:
+# - AWS access keys (AKIA...)
+# - Database connection strings
+# - API keys (Google, Stripe, Twilio, SendGrid)
+# - Private SSH keys
+# - JWT signing secrets
+# - OAuth client secrets
+# - SMTP credentials
+
+# Search for secrets in Docker images
+# docker save target-image:latest | tar x -C /tmp/docker-layers
+# Search each layer for credentials</code></pre>
+<h3 id="s-step-6-test-data-masking-and-redaction">Step 6: Test Data Masking and Redaction</h3>
+<p>Verify that sensitive data is properly masked in the application.</p>
+<pre tabindex="0"><code># Check if credit card numbers are fully displayed
+curl -s -H &quot;Authorization: Bearer $TOKEN&quot; \
+  &quot;https://target.example.com/api/payment-methods&quot; | jq .
+# Should show: **** **** **** 4242, not full number
+
+# Check if SSN/national ID is masked
+curl -s -H &quot;Authorization: Bearer $TOKEN&quot; \
+  &quot;https://target.example.com/api/users/me&quot; | jq '.ssn'
+# Should show: ***-**-6789, not full SSN
+
+# Check API responses for password hashes
+curl -s -H &quot;Authorization: Bearer $TOKEN&quot; \
+  &quot;https://target.example.com/api/users&quot; | jq '.[].password // empty'
+# Should return nothing; password hashes should never be in API responses
+
+# Check export/download features for unmasked data
+curl -s -H &quot;Authorization: Bearer $TOKEN&quot; \
+  &quot;https://target.example.com/api/users/export?format=csv&quot; | head -5
+# CSV exports often contain unmasked PII
+
+# Check logging endpoints for sensitive data
+curl -s -H &quot;Authorization: Bearer $TOKEN&quot; \
+  &quot;https://target.example.com/api/admin/logs&quot; | \
+  grep -iE &quot;(password|token|secret|credit_card|ssn)&quot; | head -10
+# Logs should not contain sensitive data in plaintext
+
+# Test for sensitive data in error messages
+curl -s -X POST \
+  -H &quot;Content-Type: application/json&quot; \
+  -d '{&quot;email&quot;:&quot;duplicate@test.com&quot;}' \
+  &quot;https://target.example.com/api/register&quot;
+# Should not reveal: &quot;User with email duplicate@test.com already exists&quot;
+# Should show: &quot;Registration failed&quot; (generic)</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Concept</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>Sensitive Data Exposure</strong></td>
+<td>Unintended disclosure of PII, credentials, financial data, or health records</td>
+</tr>
+<tr>
+<td><strong>Data Over-Exposure</strong></td>
+<td>API returning more data fields than the client needs</td>
+</tr>
+<tr>
+<td><strong>Secret Leakage</strong></td>
+<td>API keys, tokens, or credentials exposed in client-side code or logs</td>
+</tr>
+<tr>
+<td><strong>Data at Rest</strong></td>
+<td>Sensitive data stored in databases, files, or backups without encryption</td>
+</tr>
+<tr>
+<td><strong>Data in Transit</strong></td>
+<td>Sensitive data transmitted over network without TLS encryption</td>
+</tr>
+<tr>
+<td><strong>Data Masking</strong></td>
+<td>Replacing sensitive data with redacted values (e.g., showing last 4 digits of credit card)</td>
+</tr>
+<tr>
+<td><strong>PII</strong></td>
+<td>Personally Identifiable Information - data that can identify an individual</td>
+</tr>
+<tr>
+<td><strong>Information Leakage</strong></td>
+<td>Excessive error messages, stack traces, or debug information in responses</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Tool</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>Burp Suite Professional</strong></td>
+<td>Response analysis and regex-based sensitive data scanning</td>
+</tr>
+<tr>
+<td><strong>trufflehog</strong></td>
+<td>Secret detection across git repos, filesystems, and cloud storage</td>
+</tr>
+<tr>
+<td><strong>gitleaks</strong></td>
+<td>Git repository scanning for hardcoded secrets</td>
+</tr>
+<tr>
+<td><strong>testssl.sh</strong></td>
+<td>TLS/SSL configuration assessment</td>
+</tr>
+<tr>
+<td><strong>git-dumper</strong></td>
+<td>Downloading exposed .git directories from web servers</td>
+</tr>
+<tr>
+<td><strong>SecretFinder</strong></td>
+<td>JavaScript file analysis for exposed API keys and tokens</td>
+</tr>
+<tr>
+<td><strong>Retire.js</strong></td>
+<td>Detecting JavaScript libraries with known vulnerabilities</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<h3 id="s-scenario-1-api-key-in-javascript-bundle">Scenario 1: API Key in JavaScript Bundle</h3>
+<p>The application&#39;s JavaScript bundle contains a hardcoded Google Maps API key and a Stripe publishable key. The Stripe key has overly broad permissions, allowing the attacker to create charges.</p>
+<h3 id="s-scenario-2-user-api-returns-password-hashes">Scenario 2: User API Returns Password Hashes</h3>
+<p>The <code>/api/users</code> endpoint returns complete user objects including bcrypt password hashes. Attackers can extract hashes and attempt offline cracking.</p>
+<h3 id="s-scenario-3-pii-in-cached-api-responses">Scenario 3: PII in Cached API Responses</h3>
+<p>The user profile API endpoint returns full SSN and credit card numbers without masking. The endpoint does not set <code>Cache-Control: no-store</code>, so responses are cached in the browser and proxy caches.</p>
+<h3 id="s-scenario-4-git-repository-with-database-credentials">Scenario 4: Git Repository with Database Credentials</h3>
+<p>The <code>.git</code> directory is accessible on the production server. Using git-dumper, the attacker downloads the repository history, finding database credentials committed in an early commit that were later &quot;removed&quot; but remain in git history.</p>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>## Sensitive Data Exposure Assessment Report
+
+**Target**: target.example.com
+**Assessment Date**: 2024-01-15
+**OWASP Category**: A02:2021 - Cryptographic Failures
+
+### Findings Summary
+| Finding | Severity | Data Type |
+|---------|----------|-----------|
+| API keys in JavaScript source | High | Credentials |
+| Password hashes in API response | Critical | Authentication |
+| Unmasked SSN in user profile | Critical | PII |
+| Credit card number in export | High | Financial |
+| .git directory exposed | Critical | Source code + secrets |
+| Missing TLS on API endpoint | High | All data in transit |
+| Sensitive data in error messages | Medium | Technical info |
+
+### Critical: Exposed Secrets
+| Secret Type | Location | Risk |
+|-------------|----------|------|
+| AWS Access Key (AKIA...) | /static/app.js line 342 | AWS resource access |
+| Stripe Secret Key (sk_live_...) | .env (via .git exposure) | Payment processing |
+| Database URL with credentials | .git history commit abc123 | Database access |
+| JWT Signing Secret | config.json (via .git) | Token forgery |
+
+### Data Over-Exposure in APIs
+| Endpoint | Unnecessary Fields Returned |
+|----------|-----------------------------|
+| GET /api/users | password_hash, internal_id, created_ip |
+| GET /api/users/{id} | ssn, credit_card_full, date_of_birth |
+| GET /api/orders | customer_phone, customer_address |
+
+### Recommendation
+1. Remove all hardcoded secrets from client-side code; use backend proxies
+2. Rotate all exposed credentials immediately
+3. Remove .git directory from production web root
+4. Implement response field filtering; return only required fields
+5. Mask sensitive data (SSN, credit card) in all API responses
+6. Add Cache-Control: no-store to all sensitive endpoints
+7. Enable TLS 1.2+ on all endpoints; redirect HTTP to HTTPS
+8. Implement secret scanning in CI/CD pipeline (trufflehog/gitleaks)</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/web-application-security">Web application security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>testing-for-sensitive-data-exposure</code></li>
+<li>MITRE ATT&amp;CK: T1190, T1059.007, T1505.003, T1083</li>
+<li>NIST CSF: PR.PS-01, ID.RA-01, PR.DS-10, DE.CM-01</li>
+<li>Tools: <a href="/wiki/security-tools#t-burp-suite-professional">Burp Suite Professional</a>, <a href="/wiki/security-tools#t-trufflehog">truffleHog</a>, <a href="/wiki/security-tools#t-gitleaks">gitleaks</a>, <a href="/wiki/security-tools#t-testssl-sh">testssl.sh</a>, <a href="/wiki/security-tools#t-git-dumper">git-dumper</a>, <a href="/wiki/security-tools#t-secretfinder">SecretFinder</a>, <a href="/wiki/security-tools#t-retire-js">Retire.js</a></li>
+<li><a href="/skills/testing-for-sensitive-data-exposure/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/implementing-api-key-security-controls">Implementing API Key Security Controls</a></li><li><a href="/wiki/guides/implementing-aws-macie-for-data-classification">Implementing AWS Macie for Data Classification</a></li><li><a href="/wiki/guides/performing-kubernetes-etcd-security-assessment">Performing Kubernetes etcd Security Assessment</a></li><li><a href="/wiki/guides/exploiting-excessive-data-exposure-in-api">Exploiting Excessive Data Exposure in API</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/remediating-s3-bucket-misconfiguration">Remediating S3 Bucket Misconfiguration</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

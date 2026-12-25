@@ -1,0 +1,331 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Deploying Honeytokens and Canarytokens | risks.dev</title>
+<meta name="description" content="Plants Canarytokens-based decoy artifacts (honey credentials, DNS tokens, web-bug URLs, AWS keys, documents, kubeconfigs) using Thinkst's open-source...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/deploying-honeytokens-and-canarytokens">
+<meta property="og:title" content="Deploying Honeytokens and Canarytokens | risks.dev">
+<meta property="og:description" content="Plants Canarytokens-based decoy artifacts (honey credentials, DNS tokens, web-bug URLs, AWS keys, documents, kubeconfigs) using Thinkst's open-source...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/deploying-honeytokens-and-canarytokens">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/deception-technology">Deception technology</a></nav>
+<h1>Deploying Honeytokens and Canarytokens</h1>
+<p class="lead">Plants Canarytokens-based decoy artifacts (honey credentials, DNS tokens, web-bug URLs, AWS keys, documents, kubeconfigs) using Thinkst's open-source Canarytokens project and alerts via email or webhook when a token is touched. Use for high-fidelity intrusion detection in low-telemetry areas like file shares or credential stores, or to catch credential dumping and data-theft staging.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-objectives">Objectives</a></li><li><a href="#s-mitre-att-ck-mapping">MITRE ATT&amp;CK Mapping</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-tools-and-resources">Tools and Resources</a></li><li><a href="#s-token-type-reference">Token Type Reference</a></li><li><a href="#s-validation-criteria">Validation Criteria</a></li></ul></details>
+<blockquote>
+<p><strong>Authorized Use Only:</strong> Deception assets described here are defensive controls deployed inside your own environment. Deploying tokens, decoy credentials, or honeypots on infrastructure you do not own or administer, or using them to entrap third parties, may violate computer-misuse and privacy law. Deploy only on assets you own or are explicitly authorized to instrument, and route all alert data through approved monitoring channels.</p>
+</blockquote>
+<h2 id="s-overview">Overview</h2>
+<p>Honeytokens (a.k.a. canarytokens) are decoy artifacts — credentials, files, URLs, API keys, DNS names, database connection strings, documents — that have no legitimate operational use. Because no authorized user or process should ever touch them, <strong>any</strong> interaction is a high-fidelity signal of an intrusion, insider misuse, or reconnaissance. Unlike signature- or anomaly-based detection, honeytokens generate near-zero false positives: the alert <em>is</em> the compromise.</p>
+<p>Thinkst&#39;s open-source <strong>Canarytokens</strong> project (<a href="https://canarytokens.org" rel="nofollow noopener">https://canarytokens.org</a> and the self-hostable <code>thinkst/canarytokens-docker</code>) generates dozens of token types that &quot;phone home&quot; when triggered: an HTTP/web-bug URL that fires on GET, an AWS API key that fires when used against AWS, an MS Word/PDF document that fires on open, a DNS token that fires on resolution, a Slack API token, a Kubernetes <code>kubeconfig</code>, an Azure login certificate, a <code>log4shell</code> payload, and more. Each token is bound to a unique <code>memo</code> (so you know <em>where</em> it was planted) plus an alert channel (email and/or webhook).</p>
+<p>This skill maps to MITRE D3FEND&#39;s <strong>Decoy File (D3-DF)</strong>, <strong>Decoy User Credential (D3-DUC)</strong>, and <strong>Honeytoken</strong> techniques. From an ATT&amp;CK perspective, a triggered honey credential most commonly evidences adversary attempts to abuse or modify authentication material (<strong>T1556 – Modify Authentication Process</strong> and related credential-access activity), giving the SOC an early, unambiguous tripwire deep inside the kill chain — typically after initial access but before lateral movement completes.</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When you need high-fidelity intrusion detection in segments where traditional telemetry is sparse (file shares, password vaults, code repos, cloud accounts).</li>
+<li>When validating that an attacker who reaches a &quot;crown-jewel&quot; host or document store is detected, not just blocked at the perimeter.</li>
+<li>When seeding decoy credentials into LSASS-reachable memory, browser stores, <code>.aws/credentials</code>, or password managers to catch credential dumping and reuse.</li>
+<li>When instrumenting documents, repos, or wikis to catch data theft and ransomware staging.</li>
+<li>When building a MITRE D3FEND-aligned deception layer as part of a defense-in-depth or zero-trust program.</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Docker Engine and Docker Compose v2 for self-hosting (<code>docker compose version</code>).</li>
+<li>A registered domain you control plus DNS delegation for DNS-based tokens (NS records pointing at your switchboard host).</li>
+<li>A public IPv4 address reachable on 80/443 (HTTP tokens) and 53/udp (DNS tokens).</li>
+<li>An SMTP relay or Mailgun account, and/or a Slack/Teams/generic webhook URL for alert delivery.</li>
+<li>Python 3.8+ for the helper script:<pre tabindex="0"><code>python3 -m pip install requests</code></pre>
+</li>
+<li>For quick use with no hosting, an account-free token from the public service at <a href="https://canarytokens.org" rel="nofollow noopener">https://canarytokens.org</a>.</li>
+</ul>
+<h2 id="s-objectives">Objectives</h2>
+<ul>
+<li>Stand up a self-hosted Canarytokens instance (or use the public service) with working alerting.</li>
+<li>Generate the major token types (HTTP, DNS, AWS key, MS Word/PDF, Slack, kubeconfig) with descriptive memos.</li>
+<li>Plant decoy credentials and decoy files in realistic, monitored locations.</li>
+<li>Validate that each token fires and that alerts reach the SOC channel.</li>
+<li>Catalogue deployed tokens and map them to MITRE D3FEND/ATT&amp;CK for coverage tracking.</li>
+</ul>
+<h2 id="s-mitre-att-ck-mapping">MITRE ATT&amp;CK Mapping</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>ID</th>
+<th>Official Technique Name</th>
+<th>Relevance</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>T1556</td>
+<td>Modify Authentication Process</td>
+<td>A triggered honey credential reveals an adversary harvesting/abusing authentication material; the decoy provides a detection tripwire for credential abuse activity.</td>
+</tr>
+</tbody></table></div>
+<p><strong>Related MITRE D3FEND defensive techniques</strong> (the offensive counter-mapping for this control):</p>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>D3FEND ID</th>
+<th>Technique</th>
+<th>Role</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>D3-DF</td>
+<td>Decoy File</td>
+<td>Canary documents, fake configs, decoy archives placed and monitored.</td>
+</tr>
+<tr>
+<td>D3-DUC</td>
+<td>Decoy User Credential</td>
+<td>Honey credentials (AWS keys, AD accounts, kubeconfig) integrated with a monitored decoy asset.</td>
+</tr>
+<tr>
+<td>D3-DO</td>
+<td>Decoy Object</td>
+<td>Umbrella for honeytokens/canarytokens as monitored decoy artifacts.</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-1-deploy-a-self-hosted-canarytokens-switchboard">1. Deploy a self-hosted Canarytokens switchboard</h3>
+<p>Clone the official Docker repo and create the two environment files from their distributed templates:</p>
+<pre tabindex="0"><code>git clone https://github.com/thinkst/canarytokens-docker
+cd canarytokens-docker
+cp switchboard.env.dist switchboard.env
+cp frontend.env.dist frontend.env</code></pre>
+<p>Set the core variables. In <code>frontend.env</code>:</p>
+<pre tabindex="0"><code>CANARY_DOMAINS=canary.example.com          # general-purpose token domains (comma-separated)
+CANARY_NXDOMAINS=nx.example.com            # domains reserved for PDF/DNS tokens
+CANARY_PUBLIC_IP=203.0.113.10              # public IP of this host</code></pre>
+<p>In <code>switchboard.env</code>:</p>
+<pre tabindex="0"><code>CANARY_PUBLIC_DOMAIN=canary.example.com
+CANARY_MAILGUN_DOMAIN_NAME=mg.example.com
+CANARY_MAILGUN_API_KEY=key-xxxxxxxxxxxxxxxx
+CANARY_ALERT_EMAIL_FROM_ADDRESS=canary@example.com
+CANARY_ALERT_EMAIL_FROM_DISPLAY=Canarytokens
+CANARY_ALERT_EMAIL_SUBJECT=Canarytoken Triggered
+# WireGuard token seed:
+# dd bs=32 count=1 if=/dev/urandom 2&gt;/dev/null | base64
+CANARY_WG_PRIVATE_KEY_SEED=&lt;base64-seed&gt;</code></pre>
+<h3 id="s-2-bring-the-stack-up">2. Bring the stack up</h3>
+<pre tabindex="0"><code>docker compose up -d
+# HTTPS with automatic Let's Encrypt certs (after editing certbot.env):
+# docker compose -f docker-compose-letsencrypt.yml up -d
+docker compose ps
+docker compose logs -f frontend</code></pre>
+<p>The frontend (token generator UI) is now served on your <code>CANARY_PUBLIC_DOMAIN</code>; the switchboard listens on 80/443 and 53/udp to receive triggers.</p>
+<h3 id="s-3-generate-an-http-web-bug-token-via-the-api">3. Generate an HTTP (web-bug) token via the API</h3>
+<p>Both the public service and a self-hosted frontend expose a <code>POST /generate</code> endpoint. Create an HTTP token that fires on any GET:</p>
+<pre tabindex="0"><code>curl -s https://canarytokens.org/generate \
+  -F 'type=http' \
+  -F 'email=soc@example.com' \
+  -F 'memo=Internal wiki - IT admin passwords page' \
+  -F 'webhook_url=https://hooks.slack.com/services/T000/B000/XXXX'
+# Response JSON includes: token, auth, hostname, url, url_components</code></pre>
+<p>The returned <code>url</code> is the trip-wire link; place it where only an intruder would find it (a fake bookmark, a hidden link in a wiki page, an email signature).</p>
+<h3 id="s-4-generate-a-cloud-credential-aws-api-key-honeytoken">4. Generate a cloud credential (AWS API key) honeytoken</h3>
+<pre tabindex="0"><code>curl -s https://canarytokens.org/generate \
+  -F 'type=aws_keys' \
+  -F 'email=soc@example.com' \
+  -F 'memo=Decoy AWS keys - jenkins build host /root/.aws/credentials'
+# Response contains access_key_id and secret_access_key plus a downloadable
+# credentials file via /download?token=&lt;token&gt;&amp;auth=&lt;auth&gt;&amp;fmt=aws_keys</code></pre>
+<p>Drop the keys into a plausible <code>~/.aws/credentials</code> on a monitored host. Any <code>sts:GetCallerIdentity</code> or other AWS call using them triggers an alert with the source IP and user agent.</p>
+<h3 id="s-5-generate-a-document-token-ms-word-pdf-for-data-theft-detection">5. Generate a document token (MS Word / PDF) for data-theft detection</h3>
+<pre tabindex="0"><code># MS Word
+curl -s https://canarytokens.org/generate \
+  -F 'type=msword' \
+  -F 'email=soc@example.com' \
+  -F 'memo=Q4-Layoffs-DRAFT.docx on FILESERVER01\\HR$' \
+  -o token-meta.json
+# Download the weaponized document:
+curl -s &quot;https://canarytokens.org/download?fmt=msword&amp;token=&lt;token&gt;&amp;auth=&lt;auth&gt;&quot; -o Q4-Layoffs-DRAFT.docx</code></pre>
+<p>For PDFs use <code>type=adobe_pdf</code>. The document phones home when opened (DNS/HTTP callback), exposing the reader&#39;s IP.</p>
+<h3 id="s-6-plant-a-dns-token-for-resolver-level-tripwires">6. Plant a DNS token for resolver-level tripwires</h3>
+<pre tabindex="0"><code>curl -s https://canarytokens.org/generate \
+  -F 'type=dns' \
+  -F 'email=soc@example.com' \
+  -F 'memo=DNS canary referenced in backup script comments'
+# Response 'hostname' is a unique FQDN; any resolution of it fires an alert.</code></pre>
+<p>Embed the hostname in scripts, configs, or <code>/etc/hosts</code> comments. Because resolution alone triggers it, DNS tokens catch reconnaissance even when egress HTTP is blocked.</p>
+<h3 id="s-7-generate-infrastructure-tokens-slack-kubeconfig-azure">7. Generate infrastructure tokens (Slack, kubeconfig, Azure)</h3>
+<pre tabindex="0"><code># Slack API token canary (fires when the fake token is used against Slack)
+curl -s https://canarytokens.org/generate -F 'type=slack_api' \
+  -F 'email=soc@example.com' -F 'memo=Decoy Slack bot token in repo .env'
+
+# Kubeconfig canary (fires when used against the kube API)
+curl -s https://canarytokens.org/generate -F 'type=kubeconfig' \
+  -F 'email=soc@example.com' -F 'memo=Decoy kubeconfig in /home/deploy/.kube/config'</code></pre>
+<p>Commit decoy <code>.env</code> / <code>kubeconfig</code> files only to repos and hosts you instrument, never to public repos.</p>
+<h3 id="s-8-plant-active-directory-honey-credentials-decoy-user">8. Plant Active Directory honey credentials (decoy user)</h3>
+<p>Create a non-privileged-looking but never-used AD account whose authentication is alerted on. Set a SPN so it appears Kerberoastable bait, and forward Event ID 4768/4769/4625 for it to your SIEM:</p>
+<pre tabindex="0"><code>New-ADUser -Name &quot;svc_backup_legacy&quot; -SamAccountName &quot;svc_backup_legacy&quot; `
+  -AccountPassword (ConvertTo-SecureString 'C0mpl3xDecoy!2026' -AsPlainText -Force) `
+  -Enabled $true -Description &quot;Legacy backup service (do not use)&quot;
+Set-ADUser svc_backup_legacy -ServicePrincipalNames @{Add=&quot;MSSQLSvc/decoy.example.com:1433&quot;}</code></pre>
+<p>Add a Windows audit ACL/SACL or a SIEM correlation rule so any 4768/4769 for <code>svc_backup_legacy</code> pages the SOC — no legitimate logon should ever occur.</p>
+<h3 id="s-9-validate-and-catalogue">9. Validate and catalogue</h3>
+<p>Trigger each token from a controlled host and confirm the alert lands:</p>
+<pre tabindex="0"><code># HTTP token
+curl -s &quot;https://canary.example.com/&lt;token-url&gt;&quot; &gt;/dev/null
+# DNS token
+dig +short &lt;unique-hostname&gt;
+# AWS key token
+AWS_ACCESS_KEY_ID=&lt;id&gt; AWS_SECRET_ACCESS_KEY=&lt;secret&gt; aws sts get-caller-identity</code></pre>
+<p>Record each deployed token (type, memo, location, alert channel, D3FEND mapping) in an inventory. Use the helper script below to bulk-generate and export this inventory as JSON.</p>
+<h2 id="s-tools-and-resources">Tools and Resources</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Tool / Resource</th>
+<th>Purpose</th>
+<th>Link</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Canarytokens (public)</td>
+<td>Free hosted token generation</td>
+<td><a href="https://canarytokens.org" rel="nofollow noopener">https://canarytokens.org</a></td>
+</tr>
+<tr>
+<td>canarytokens-docker</td>
+<td>Self-hosted switchboard + frontend</td>
+<td><a href="https://github.com/thinkst/canarytokens-docker" rel="nofollow noopener">https://github.com/thinkst/canarytokens-docker</a></td>
+</tr>
+<tr>
+<td>canarytokens (core)</td>
+<td>Source for the token engine</td>
+<td><a href="https://github.com/thinkst/canarytokens" rel="nofollow noopener">https://github.com/thinkst/canarytokens</a></td>
+</tr>
+<tr>
+<td>Canarytokens docs</td>
+<td>Per-token-type usage guides</td>
+<td><a href="https://docs.canarytokens.org" rel="nofollow noopener">https://docs.canarytokens.org</a></td>
+</tr>
+<tr>
+<td>MITRE D3FEND</td>
+<td>Defensive technique taxonomy (D3-DF, D3-DUC)</td>
+<td><a href="https://d3fend.mitre.org" rel="nofollow noopener">https://d3fend.mitre.org</a></td>
+</tr>
+<tr>
+<td>MITRE ATT&amp;CK T1556</td>
+<td>Modify Authentication Process</td>
+<td><a href="https://attack.mitre.org/techniques/T1556/" rel="nofollow noopener">https://attack.mitre.org/techniques/T1556/</a></td>
+</tr>
+</tbody></table></div>
+<h2 id="s-token-type-reference">Token Type Reference</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th><code>type</code> value</th>
+<th>Token</th>
+<th>Fires when</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>http</code></td>
+<td>Web-bug URL</td>
+<td>URL is requested (GET)</td>
+</tr>
+<tr>
+<td><code>dns</code></td>
+<td>DNS name</td>
+<td>Hostname is resolved</td>
+</tr>
+<tr>
+<td><code>aws_keys</code></td>
+<td>AWS API key</td>
+<td>Keys used against AWS</td>
+</tr>
+<tr>
+<td><code>msword</code> / <code>adobe_pdf</code></td>
+<td>Office/PDF document</td>
+<td>Document is opened</td>
+</tr>
+<tr>
+<td><code>slack_api</code></td>
+<td>Slack API token</td>
+<td>Token used against Slack</td>
+</tr>
+<tr>
+<td><code>kubeconfig</code></td>
+<td>Kubernetes config</td>
+<td>Used against the kube API</td>
+</tr>
+<tr>
+<td><code>azure_id</code></td>
+<td>Azure login certificate</td>
+<td>Cert used to authenticate to Azure</td>
+</tr>
+<tr>
+<td><code>qr_code</code></td>
+<td>QR code</td>
+<td>Encoded URL is requested</td>
+</tr>
+<tr>
+<td><code>web_image</code></td>
+<td>Image web-bug</td>
+<td>Image is loaded</td>
+</tr>
+<tr>
+<td><code>log4shell</code></td>
+<td>Log4j JNDI string</td>
+<td>Vulnerable logger evaluates it</td>
+</tr>
+<tr>
+<td><code>cmd</code></td>
+<td>Sensitive command (Windows)</td>
+<td>Process/command is executed</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-validation-criteria">Validation Criteria</h2>
+<ul>
+<li><input disabled="" type="checkbox"> Self-hosted switchboard (or public service) deployed and reachable on 80/443 and 53/udp.</li>
+<li><input disabled="" type="checkbox"> Alert channel (email and/or webhook) configured and test alert received.</li>
+<li><input disabled="" type="checkbox"> At least one each of HTTP, DNS, cloud-credential, and document tokens generated with descriptive memos.</li>
+<li><input disabled="" type="checkbox"> Decoy credentials planted in realistic, monitored locations (no production secrets co-located).</li>
+<li><input disabled="" type="checkbox"> AD honey account created with SACL/SIEM rule firing on any authentication.</li>
+<li><input disabled="" type="checkbox"> Each token validated by a controlled trigger; alert confirmed end-to-end.</li>
+<li><input disabled="" type="checkbox"> Token inventory exported (type, memo, location, alert channel, D3-DF/D3-DUC mapping).</li>
+<li><input disabled="" type="checkbox"> No tokens committed to public repositories or planted on out-of-scope systems.</li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/deception-technology">Deception technology</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>deploying-honeytokens-and-canarytokens</code></li>
+<li>MITRE ATT&amp;CK: T1556</li>
+<li>NIST CSF: DE.CM-01</li>
+<li>Tools: <a href="/wiki/security-tools#t-canarytokens-public">Canarytokens (public)</a>, <a href="/wiki/security-tools#t-canarytokens-docker">canarytokens-docker</a>, <a href="/wiki/security-tools#t-canarytokens-core">canarytokens (core)</a>, <a href="/wiki/security-tools#t-canarytokens-docs">Canarytokens docs</a>, <a href="/wiki/security-tools#t-mitre-d3fend">MITRE D3FEND</a>, <a href="/wiki/security-tools#t-mitre-att-ck-t1556">MITRE ATT&amp;CK T1556</a></li>
+<li><a href="/skills/deploying-honeytokens-and-canarytokens/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/implementing-honeytokens-for-breach-detection">Implementing Honeytokens for Breach Detection</a></li><li><a href="/wiki/guides/mapping-mitre-attack-techniques">Mapping MITRE ATT&amp;CK Techniques</a></li><li><a href="/wiki/guides/implementing-canary-tokens-for-network-intrusion">Implementing Canary Tokens for Network Intrusion Detection</a></li><li><a href="/wiki/guides/implementing-deception-based-detection-with-canarytoken">Implementing Deception-Based Detection with Canarytoken</a></li><li><a href="/wiki/guides/deploying-cloud-deception-with-decoy-resources">Deploying Cloud Deception with Decoy Resources</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

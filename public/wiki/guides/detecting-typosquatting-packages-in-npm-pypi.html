@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Detecting Typosquatting Packages in npm and PyPI | risks.dev</title>
+<meta name="description" content="Detects typosquatting attacks in npm and PyPI package registries by analyzing package name similarity using Levenshtein distance and other string...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/detecting-typosquatting-packages-in-npm-pypi">
+<meta property="og:title" content="Detecting Typosquatting Packages in npm and PyPI | risks.dev">
+<meta property="og:description" content="Detects typosquatting attacks in npm and PyPI package registries by analyzing package name similarity using Levenshtein distance and other string...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/detecting-typosquatting-packages-in-npm-pypi">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/supply-chain-security">Supply chain security</a></nav>
+<h1>Detecting Typosquatting Packages in npm and PyPI</h1>
+<p class="lead">Detects typosquatting attacks in npm and PyPI package registries by analyzing package name similarity using Levenshtein distance and other string metrics, examining publish date heuristics to identify recently created packages mimicking established ones, and flagging download count anomalies where suspicious packages have disproportionately low usage compared to their legitimate targets. The analyst queries the PyPI JSON API and npm registry API to gather package metadata for automated comparison. Activates for requests involving package typosquatting detection, dependency confusion analysis, malicious package identification, or software supply chain threat hunting in package registries.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>Auditing project dependencies to identify packages whose names are suspiciously similar to popular libraries</li>
+<li>Proactively scanning package registries for newly published packages that may be typosquats of your organization&#39;s packages</li>
+<li>Investigating a suspected supply chain compromise where a developer installed a misspelled package name</li>
+<li>Building automated monitoring that alerts when new packages appear with names close to critical dependencies</li>
+<li>Assessing the risk profile of unfamiliar packages before adding them to a project&#39;s dependency tree</li>
+</ul>
+<p><strong>Do not use</strong> as the sole determination of malicious intent; name similarity alone does not prove a package is malicious. Do not use for bulk automated takedown requests without manual review of flagged packages. Do not use against private registries without authorization.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Python 3.9+ with <code>requests</code> and <code>python-Levenshtein</code> (or <code>rapidfuzz</code>) packages installed</li>
+<li>Network access to <code>https://pypi.org/pypi/&lt;package&gt;/json</code> (PyPI JSON API) and <code>https://registry.npmjs.org/&lt;package&gt;</code> (npm registry API)</li>
+<li>A list of popular or critical packages to monitor (e.g., top 1000 PyPI packages, organization&#39;s dependency list)</li>
+<li>Understanding of common typosquatting patterns: character omission, transposition, insertion, substitution, and hyphen/underscore manipulation</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-build-the-target-package-watchlist">Step 1: Build the Target Package Watchlist</h3>
+<p>Establish the set of legitimate packages to monitor for typosquats:</p>
+<ul>
+<li><strong>Extract project dependencies</strong>: Parse <code>requirements.txt</code>, <code>Pipfile.lock</code>, <code>package.json</code>, or <code>package-lock.json</code> to extract all direct and transitive dependency names</li>
+<li><strong>Include popular packages</strong>: Supplement with high-value targets from the top 1000 PyPI downloads (available from <code>https://hugovk.github.io/top-pypi-packages/</code>) or top npm packages by download count</li>
+<li><strong>Add organization packages</strong>: Include any packages published by your organization that attackers might target with typosquats to intercept internal installations</li>
+<li><strong>Normalize names</strong>: PyPI treats hyphens, underscores, and periods as equivalent (PEP 503 normalization: <code>re.sub(r&quot;[-_.]+&quot;, &quot;-&quot;, name).lower()</code>). npm package names are case-sensitive but scoped packages use <code>@scope/name</code> format. Normalize before comparison.</li>
+</ul>
+<h3 id="s-step-2-generate-candidate-typosquat-names">Step 2: Generate Candidate Typosquat Names</h3>
+<p>Produce potential typosquat variants for each target package:</p>
+<ul>
+<li><strong>Character omission</strong>: Remove each character one at a time (<code>requests</code> -&gt; <code>rquests</code>, <code>requets</code>, <code>reqests</code>)</li>
+<li><strong>Character transposition</strong>: Swap adjacent characters (<code>requests</code> -&gt; <code>erquests</code>, <code>rqeuests</code>, <code>reques ts</code>)</li>
+<li><strong>Character substitution</strong>: Replace characters with keyboard-adjacent keys using a QWERTY distance map (<code>requests</code> -&gt; <code>rrquests</code>, <code>requesta</code>)</li>
+<li><strong>Character insertion</strong>: Insert common characters at each position (<code>requests</code> -&gt; <code>rrequests</code>, <code>reqquests</code>)</li>
+<li><strong>Separator manipulation</strong>: For hyphenated names, try removing, doubling, or replacing separators (<code>my-package</code> -&gt; <code>mypackage</code>, <code>my--package</code>, <code>my_package</code>)</li>
+<li><strong>Common prefix/suffix attacks</strong>: Prepend or append common strings (<code>python-requests</code>, <code>requests-python</code>, <code>requests2</code>, <code>requests-lib</code>)</li>
+</ul>
+<h3 id="s-step-3-query-registry-apis-for-candidate-packages">Step 3: Query Registry APIs for Candidate Packages</h3>
+<p>Check whether generated candidate names actually exist in the registry:</p>
+<ul>
+<li><strong>PyPI JSON API</strong>: Send <code>GET https://pypi.org/pypi/&lt;candidate&gt;/json</code> for each candidate. A <code>200</code> response means the package exists; <code>404</code> means it does not. Extract from the response: <code>info.name</code>, <code>info.version</code>, <code>info.author</code>, <code>info.summary</code>, <code>info.home_page</code>, <code>info.project_urls</code>, and <code>releases</code> (keyed by version with <code>upload_time_iso_8601</code> timestamps).</li>
+<li><strong>npm registry API</strong>: Send <code>GET https://registry.npmjs.org/&lt;candidate&gt;</code> with <code>Accept: application/json</code>. Extract: <code>name</code>, <code>description</code>, <code>dist-tags.latest</code>, <code>time.created</code>, <code>time.modified</code>, <code>maintainers</code>, and <code>versions</code>.</li>
+<li><strong>Rate limiting</strong>: PyPI has no published rate limits but respect reasonable request rates (1-2 requests/second). npm registry returns <code>429</code> when rate limited; implement exponential backoff.</li>
+<li><strong>Batch optimization</strong>: For large candidate lists, parallelize requests with connection pooling (<code>requests.Session</code>) and limit concurrency to avoid triggering abuse protections.</li>
+</ul>
+<h3 id="s-step-4-analyze-package-metadata-for-suspicion-signals">Step 4: Analyze Package Metadata for Suspicion Signals</h3>
+<p>Score each existing candidate package against multiple heuristic signals:</p>
+<ul>
+<li><strong>Levenshtein distance</strong>: Calculate the edit distance between the candidate name and the target. Packages with distance 1-2 from a popular package are high-priority suspects. Historical analysis shows 18 of 40 known typosquats had Levenshtein distance of 2 or less from their targets.</li>
+<li><strong>Publish date recency</strong>: Compare the candidate&#39;s first publish date against the target&#39;s. A package created years after its near-namesake is more suspicious. Flag packages created within the last 90 days that are similar to packages published years ago.</li>
+<li><strong>Download count disparity</strong>: Compare weekly downloads. Legitimate similarly-named packages typically have comparable or explainable download counts. A package with 50 downloads versus its near-namesake with 5 million downloads is suspicious. PyPI download stats are available via BigQuery (<code>pypistats.org/api/</code>); npm provides download counts at <code>https://api.npmjs.org/downloads/point/last-week/&lt;package&gt;</code>.</li>
+<li><strong>Author and maintainer analysis</strong>: Check if the candidate package author matches the legitimate package author. Different authors for near-identical names increase suspicion.</li>
+<li><strong>Description similarity</strong>: Compare package descriptions. Typosquats frequently copy or closely paraphrase the target package description to appear legitimate.</li>
+<li><strong>Version count</strong>: Legitimate packages typically have many versions over time. A package with only 1-2 versions and a name similar to a popular package is suspicious.</li>
+<li><strong>Repository URL analysis</strong>: Check if the candidate links to the same repository as the target (likely legitimate fork/mirror) or has no repository URL (suspicious).</li>
+</ul>
+<h3 id="s-step-5-score-rank-and-report-findings">Step 5: Score, Rank, and Report Findings</h3>
+<p>Combine signals into a composite risk score and generate an actionable report:</p>
+<ul>
+<li><strong>Weighted scoring</strong>: Assign weights to each signal. Example: Levenshtein distance 1 = 40 points, Levenshtein distance 2 = 25 points, created &lt; 90 days ago = 15 points, download ratio &lt; 0.001 = 15 points, different author = 10 points, single version = 5 points. Total score out of 100.</li>
+<li><strong>Threshold classification</strong>: Score &gt;= 70: HIGH risk (likely typosquat), 40-69: MEDIUM risk (requires manual review), &lt; 40: LOW risk (likely legitimate)</li>
+<li><strong>Generate report</strong>: For each flagged package, include the target it mimics, all signal values, the composite score, direct links to both packages on the registry, and a recommendation (block, investigate, or allow)</li>
+<li><strong>Actionable output</strong>: Produce a blocklist of flagged package names that can be imported into package manager deny-lists, CI/CD policy engines, or artifact repository proxy rules</li>
+</ul>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>Typosquatting</strong></td>
+<td>Registering a package name that closely resembles a popular package, exploiting common typos to trick developers into installing malicious code</td>
+</tr>
+<tr>
+<td><strong>Levenshtein Distance</strong></td>
+<td>The minimum number of single-character edits (insertions, deletions, substitutions) required to transform one string into another; the primary metric for measuring name similarity</td>
+</tr>
+<tr>
+<td><strong>Dependency Confusion</strong></td>
+<td>A broader supply chain attack where attackers publish malicious packages to public registries with names matching private internal packages, exploiting package manager resolution order</td>
+</tr>
+<tr>
+<td><strong>PEP 503 Normalization</strong></td>
+<td>The Python packaging specification that treats hyphens, underscores, and periods as equivalent in package names, meaning <code>my-package</code>, <code>my_package</code>, and <code>my.package</code> resolve to the same package</td>
+</tr>
+<tr>
+<td><strong>QWERTY Distance</strong></td>
+<td>A keyboard-layout-aware distance metric measuring how far apart two keys are on a standard keyboard, used to detect substitutions from adjacent key mistyping</td>
+</tr>
+<tr>
+<td><strong>Combosquatting</strong></td>
+<td>A variant of typosquatting where attackers prepend or append common words to a package name (e.g., <code>requests-security</code>, <code>python-requests</code>)</td>
+</tr>
+<tr>
+<td><strong>StarJacking</strong></td>
+<td>An attack where a typosquat package links its repository URL to the legitimate package&#39;s GitHub repository to inflate apparent credibility</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>PyPI JSON API</strong>: REST API at <code>https://pypi.org/pypi/&lt;package&gt;/json</code> returning package metadata including name, author, versions, upload timestamps, and project URLs</li>
+<li><strong>npm Registry API</strong>: REST API at <code>https://registry.npmjs.org/&lt;package&gt;</code> returning package metadata including maintainers, version history, creation timestamps, and distribution info</li>
+<li><strong>python-Levenshtein / rapidfuzz</strong>: Python libraries for fast string distance computation, supporting Levenshtein, Damerau-Levenshtein, Jaro-Winkler, and other similarity metrics</li>
+<li><strong>pypistats.org API</strong>: Provides download statistics for PyPI packages, enabling download count comparison between suspected typosquats and their targets</li>
+<li><strong>npm download counts API</strong>: Endpoint at <code>https://api.npmjs.org/downloads/point/&lt;period&gt;/&lt;package&gt;</code> providing download statistics for npm packages</li>
+</ul>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<h3 id="s-scenario-auditing-a-python-project-for-typosquatted-dependencies">Scenario: Auditing a Python Project for Typosquatted Dependencies</h3>
+<p><strong>Context</strong>: A security team discovers that a developer&#39;s workstation was compromised after installing a Python package. The incident response team needs to audit all project dependencies for potential typosquats and establish ongoing monitoring.</p>
+<p><strong>Approach</strong>:</p>
+<ol>
+<li>Parse <code>requirements.txt</code> and <code>Pipfile.lock</code> to extract all 87 direct and transitive dependencies</li>
+<li>Generate typosquat candidates for each dependency using character omission, transposition, substitution, and separator manipulation, producing approximately 2,400 candidate names</li>
+<li>Query the PyPI JSON API for each candidate, finding 34 that actually exist as published packages</li>
+<li>Score each existing candidate: 3 packages score above 70 (HIGH risk) with Levenshtein distance 1, created within the last 60 days, single version, and fewer than 100 downloads</li>
+<li>Manual review confirms 2 of the 3 are malicious typosquats containing obfuscated code that exfiltrates environment variables during installation</li>
+<li>Block the malicious packages in the organization&#39;s artifact proxy, report to PyPI for takedown via <code>security@pypi.org</code>, and add all 87 dependencies to the ongoing monitoring watchlist</li>
+<li>Implement the detection agent as a scheduled CI job that runs weekly and alerts on new HIGH-risk findings</li>
+</ol>
+<p><strong>Pitfalls</strong>:</p>
+<ul>
+<li>Not normalizing PyPI package names per PEP 503 before comparison, causing missed matches between hyphenated and underscored variants</li>
+<li>Setting the Levenshtein distance threshold too low (only 1) and missing typosquats at distance 2 that use double substitutions</li>
+<li>Relying solely on name similarity without checking metadata signals, leading to high false positive rates on legitimately similar package names</li>
+<li>Not accounting for npm scoped packages (<code>@scope/name</code>) which have different naming rules than unscoped packages</li>
+<li>Querying the registries too aggressively and getting rate-limited or IP-blocked</li>
+</ul>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>## Typosquatting Detection Report
+
+**Scan Date**: 2026-03-19
+**Registry**: PyPI
+**Packages Monitored**: 87
+**Candidates Generated**: 2,412
+**Candidates Found in Registry**: 34
+**Flagged as Suspicious**: 5
+
+### HIGH Risk (Score &gt;= 70)
+
+| Suspect Package | Target Package | Levenshtein | Created | Downloads | Score |
+|----------------|---------------|-------------|---------|-----------|-------|
+| reqeusts       | requests      | 1           | 2026-02-28 | 43     | 92    |
+| requsets       | requests      | 1           | 2026-03-01 | 12     | 88    |
+| numpyy         | numpy         | 1           | 2026-01-15 | 67     | 78    |
+
+### Recommendation
+- BLOCK: reqeusts, requsets, numpyy (add to artifact proxy deny-list)
+- REPORT: Submit malware reports to security@pypi.org with package names and evidence
+- MONITOR: Continue weekly scans for the full dependency watchlist</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/supply-chain-security">Supply chain security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>detecting-typosquatting-packages-in-npm-pypi</code></li>
+<li>MITRE ATT&amp;CK: T1195.001, T1195.002, T1608.001, T1554</li>
+<li>NIST CSF: GV.SC-01, GV.SC-03, GV.SC-06, GV.SC-07</li>
+<li>Tools: <a href="/wiki/security-tools#t-pypi-json-api">PyPI JSON API</a>, <a href="/wiki/security-tools#t-npm-registry-api">npm Registry API</a>, <a href="/wiki/security-tools#t-python-levenshtein-rapidfuzz">python-Levenshtein / rapidfuzz</a>, <a href="/wiki/security-tools#t-pypistats-org-api">pypistats.org API</a>, <a href="/wiki/security-tools#t-npm-download-counts-api">npm download counts API</a></li>
+<li><a href="/skills/detecting-typosquatting-packages-in-npm-pypi/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/performing-supply-chain-attack-simulation">Performing Supply Chain Attack Simulation</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/detecting-dependency-confusion">Detecting Dependency Confusion</a></li><li><a href="/wiki/guides/detecting-typosquatting-packages">Detecting Typosquatting Packages</a></li><li><a href="/wiki/guides/analyzing-supply-chain-malware-artifacts">Analyzing Supply Chain Malware Artifacts</a></li><li><a href="/wiki/guides/detecting-malicious-npm-packages">Detecting Malicious npm Packages</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

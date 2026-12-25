@@ -1,0 +1,268 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Detecting Dependency Confusion | risks.dev</title>
+<meta name="description" content="Detect and prevent dependency confusion (public-over-private package name resolution) in npm, PyPI, and Maven by enumerating claimable internal package...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/detecting-dependency-confusion">
+<meta property="og:title" content="Detecting Dependency Confusion | risks.dev">
+<meta property="og:description" content="Detect and prevent dependency confusion (public-over-private package name resolution) in npm, PyPI, and Maven by enumerating claimable internal package...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/detecting-dependency-confusion">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/supply-chain-security">Supply chain security</a></nav>
+<h1>Detecting Dependency Confusion</h1>
+<p class="lead">Detect and prevent dependency confusion (public-over-private package name resolution) in npm, PyPI, and Maven by enumerating claimable internal package names with tools like `confused` and OWASP `dep-scan`, then enforcing source restrictions via `.npmrc`, `pip.conf`/`pyproject.toml`, and Maven `settings.xml`. Use when onboarding a repo to a supply-chain security program, auditing lockfiles/manifests for confusable dependencies, or after an incident that may have leaked internal package names.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-objectives">Objectives</a></li><li><a href="#s-mitre-att-ck-mapping">MITRE ATT&amp;CK Mapping</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-tools-and-resources">Tools and Resources</a></li><li><a href="#s-validation-criteria">Validation Criteria</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 20, 2026: replaced pip settings that pip ignores, so packages still came from the public index. It mentions helper files that aren&#39;t included here. Get them from the <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills/tree/87435c9b130524649ac81fbc06a886d074600ba5/skills/detecting-dependency-confusion" rel="nofollow noopener">original library</a>, and review any script before you run it.</p>
+</blockquote>
+<blockquote>
+<p><strong>Legal Notice:</strong> This skill is for authorized security testing, defensive engineering, and educational purposes only. Registering or claiming package namespaces you do not own, or testing build pipelines without written authorization, may be illegal and may violate the terms of service of public registries. Only run namespace-claiming or resolution-testing activities against names and infrastructure you control or are explicitly authorized to assess.</p>
+</blockquote>
+<h2 id="s-overview">Overview</h2>
+<p>Dependency confusion (also called a substitution or namespace-shadowing attack) was popularized by Alex Birsan in 2021 when he forced malicious code into the internal build systems of Apple, Microsoft, PayPal, and dozens of others. The root cause is that many package managers, when configured to resolve from both an internal/private registry and a public one, will prefer whichever copy has the <strong>higher version number</strong> rather than honoring the source. An attacker who learns the name of a private package (<code>@acme/internal-utils</code>, <code>acme-billing-sdk</code>) can publish a malicious package of the <strong>same name</strong> to the public registry (npmjs.com, PyPI, Maven Central) with a very high version (e.g. <code>99.0.0</code>). When the victim&#39;s CI/CD runner or a developer machine resolves dependencies, it pulls the attacker&#39;s public package, executes its install scripts, and the supply chain is compromised.</p>
+<p>This skill covers both halves of the problem: <strong>detection</strong> — enumerating internal package names that are not registered (squatted defensively) on public registries and are therefore claimable, using <code>confused</code> and OWASP <code>dep-scan</code> — and <strong>prevention</strong> — pinning scopes/namespaces to private registries, registering placeholder packages, and enforcing source restrictions in <code>.npmrc</code>, <code>pip.conf</code>/<code>pyproject.toml</code>, and Maven <code>settings.xml</code>. Internal package names leak constantly: in committed lockfiles, sourcemaps, public JS bundles, Docker layers, and error stack traces, so this is treated as an attack-surface management problem, not a one-time check.</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When onboarding a repository or organization to a supply-chain security program and you need to baseline which internal packages are claimable on public registries.</li>
+<li>When CI/CD pipelines resolve dependencies from both private and public registries (mixed/hybrid feeds).</li>
+<li>After any incident where internal package names may have been exposed (leaked source, public bundle, breached repo).</li>
+<li>When auditing <code>package.json</code>, <code>requirements.txt</code>, <code>pom.xml</code>, <code>composer.json</code>, or <code>Gemfile.lock</code> files for confusable dependencies.</li>
+<li>As a recurring scheduled control to detect newly added internal packages that have not yet been defensively registered.</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Go 1.20+ to install <code>confused</code>:<pre tabindex="0"><code>go install github.com/visma-prodsec/confused@latest
+# binary lands in $(go env GOPATH)/bin/confused</code></pre>
+</li>
+<li>Python 3.10+ for OWASP dep-scan:<pre tabindex="0"><code>pip install owasp-depscan
+# or container: docker pull ghcr.io/owasp-dep-scan/dep-scan</code></pre>
+</li>
+<li>Node.js + npm (for <code>.npmrc</code> and <code>npm config</code> remediation) and access to your private registry (Artifactory, Nexus, Azure Artifacts, GitHub Packages, AWS CodeArtifact).</li>
+<li>Read access to the repositories / lockfiles being assessed and write access to your private registry for defensive registration.</li>
+</ul>
+<h2 id="s-objectives">Objectives</h2>
+<ul>
+<li>Enumerate every internal dependency declared in project manifests across npm, PyPI, Maven, Composer, and RubyGems.</li>
+<li>Determine which internal names are <strong>not</strong> present on the corresponding public registry and are therefore claimable.</li>
+<li>Distinguish true exposure from false positives (scoped packages, already-mirrored names).</li>
+<li>Apply registry-pinning and scope-restriction controls that make public substitution impossible.</li>
+<li>Defensively register placeholder packages for unclaimed internal names.</li>
+<li>Establish a recurring detection control in CI to catch newly introduced confusable dependencies.</li>
+</ul>
+<h2 id="s-mitre-att-ck-mapping">MITRE ATT&amp;CK Mapping</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Technique ID</th>
+<th>Technique Name</th>
+<th>Relevance</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>T1195.001</td>
+<td>Supply Chain Compromise: Compromise Software Dependencies and Development Tools</td>
+<td>Core technique — attacker substitutes a malicious public package for an internal dependency.</td>
+</tr>
+<tr>
+<td>T1195.002</td>
+<td>Supply Chain Compromise: Compromise Software Supply Chain</td>
+<td>Broader category covering the compromised build artifacts produced once confusion succeeds.</td>
+</tr>
+<tr>
+<td>T1059.007</td>
+<td>Command and Scripting Interpreter: JavaScript</td>
+<td>npm <code>preinstall</code>/<code>postinstall</code> lifecycle scripts execute attacker JavaScript on resolution.</td>
+</tr>
+<tr>
+<td>T1071.001</td>
+<td>Application Layer Protocol: Web Protocols</td>
+<td>Substituted package beacons stolen environment/credentials to attacker HTTP(S) endpoint.</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-1-inventory-manifests-across-the-codebase">1. Inventory manifests across the codebase</h3>
+<p>Locate every dependency manifest so nothing is missed.</p>
+<pre tabindex="0"><code># Find all supported manifests in a monorepo
+find . -type f \( \
+  -name package.json -o \
+  -name requirements.txt -o \
+  -name pom.xml -o \
+  -name composer.json -o \
+  -name Gemfile.lock \
+\) -not -path '*/node_modules/*' -print</code></pre>
+<h3 id="s-2-scan-npm-manifests-with-confused">2. Scan npm manifests with confused</h3>
+<p><code>confused</code> reads the manifest and reports every dependency name <strong>not found</strong> on the public registry — those are candidates for confusion.</p>
+<pre tabindex="0"><code># npm (default language is npm)
+confused -l npm package.json
+
+# Treat your known-good scopes as secure to suppress false positives (supports wildcards)
+confused -l npm -s '@acme/*,@acme-internal/*' package.json
+
+# Verbose, to see each lookup
+confused -l npm -v package.json</code></pre>
+<h3 id="s-3-scan-pypi-maven-composer-and-rubygems-manifests">3. Scan PyPI, Maven, Composer, and RubyGems manifests</h3>
+<p>The <code>-l</code> flag selects the ecosystem; each maps to its standard manifest file.</p>
+<pre tabindex="0"><code>confused -l pip requirements.txt          # PyPI  -&gt; requirements.txt
+confused -l mvn pom.xml                    # Maven -&gt; pom.xml
+confused -l composer composer.json        # PHP   -&gt; composer.json
+confused -l rubygems Gemfile.lock         # Ruby  -&gt; Gemfile.lock</code></pre>
+<h3 id="s-4-cross-check-with-owasp-dep-scan-private-namespace-mode">4. Cross-check with OWASP dep-scan private-namespace mode</h3>
+<p>dep-scan confirms confusion exposure for declared private namespaces and folds it into a broader risk audit.</p>
+<pre tabindex="0"><code># Flag private namespaces accidentally claimable on public registries
+depscan --src $PWD --reports-dir ./reports \
+  --private-ns acme,acme_internal,@acme
+
+# Enable deep package risk audit (npm + pypi): typosquats, takeover risk, etc.
+depscan --src $PWD --reports-dir ./reports --risk-audit</code></pre>
+<h3 id="s-5-triage-candidates-and-confirm-claimability">5. Triage candidates and confirm claimability</h3>
+<p>For each flagged name, verify it is genuinely absent on the public registry (a 404 means claimable).</p>
+<pre tabindex="0"><code># npm: a 404 status means the name is unregistered on the public registry
+curl -s -o /dev/null -w &quot;%{http_code}\n&quot; https://registry.npmjs.org/@acme%2finternal-utils
+
+# PyPI: 404 from the JSON API means the project name is free
+curl -s -o /dev/null -w &quot;%{http_code}\n&quot; https://pypi.org/pypi/acme-billing-sdk/json</code></pre>
+<h3 id="s-6-remediate-npm-with-scope-to-registry-pinning">6. Remediate npm with scope-to-registry pinning</h3>
+<p>Bind every internal scope to the private registry so a public package of the same name can never be resolved.</p>
+<pre tabindex="0"><code># .npmrc (project root, committed)
+@acme:registry=https://artifactory.example.com/api/npm/npm-internal/
+//artifactory.example.com/api/npm/npm-internal/:_authToken=${NPM_TOKEN}
+
+# Force the default registry to a single proxy that does NOT merge public + private
+registry=https://artifactory.example.com/api/npm/npm-virtual/</code></pre>
+<p>Verify the resolution source before installing:</p>
+<pre tabindex="0"><code>npm config get @acme:registry
+npm install --dry-run   # confirm @acme/* resolves from the private host</code></pre>
+<h3 id="s-7-remediate-pypi-and-maven">7. Remediate PyPI and Maven</h3>
+<p>Pin Python index resolution and Maven mirroring so public sources cannot shadow internal artifacts.</p>
+<pre tabindex="0"><code># pip.conf (Windows: pip.ini). pip doesn't read its index from pyproject.toml
+[global]
+index-url = https://artifactory.example.com/api/pypi/pypi-internal/simple/
+# Do NOT use extra-index-url for internal packages — pip merges and picks highest version.</code></pre>
+<pre tabindex="0"><code>&lt;!-- ~/.m2/settings.xml: mirror everything through a single virtual repo --&gt;
+&lt;mirrors&gt;
+  &lt;mirror&gt;
+    &lt;id&gt;internal-virtual&lt;/id&gt;
+    &lt;mirrorOf&gt;*&lt;/mirrorOf&gt;
+    &lt;url&gt;https://artifactory.example.com/artifactory/maven-virtual&lt;/url&gt;
+  &lt;/mirror&gt;
+&lt;/mirrors&gt;</code></pre>
+<h3 id="s-8-defensively-register-placeholder-packages">8. Defensively register placeholder packages</h3>
+<p>For names you cannot fully isolate, claim the public name yourself with an empty, non-functional placeholder so an attacker cannot.</p>
+<pre tabindex="0"><code># npm placeholder claim (scoped, public)
+mkdir acme-internal-utils &amp;&amp; cd acme-internal-utils
+npm init -y
+npm pkg set version=0.0.1-placeholder description=&quot;Reserved internal name. Do not use.&quot;
+npm publish --access public</code></pre>
+<h3 id="s-9-wire-detection-into-ci">9. Wire detection into CI</h3>
+<p>Fail the pipeline if any new confusable dependency appears.</p>
+<pre tabindex="0"><code># .github/workflows/depconfusion.yml
+name: dependency-confusion
+on: [push, pull_request]
+jobs:
+  confused:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version: '1.22' }
+      - run: go install github.com/visma-prodsec/confused@latest
+      - name: Scan npm manifest
+        run: $(go env GOPATH)/bin/confused -l npm -s '@acme/*' package.json</code></pre>
+<h3 id="s-10-run-the-bundled-helper-for-batch-triage">10. Run the bundled helper for batch triage</h3>
+<p>Use the included <code>agent.py</code> to scan a tree and emit a structured report combining <code>confused</code> and live registry probes.</p>
+<pre tabindex="0"><code>python scripts/agent.py --path . --ecosystem npm \
+  --secure-namespaces '@acme/*,@acme-internal/*' \
+  --output report.json</code></pre>
+<h2 id="s-tools-and-resources">Tools and Resources</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Tool</th>
+<th>Purpose</th>
+<th>Source</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>confused</td>
+<td>Detect lingering free namespaces for declared dependencies</td>
+<td><a href="https://github.com/visma-prodsec/confused" rel="nofollow noopener">https://github.com/visma-prodsec/confused</a></td>
+</tr>
+<tr>
+<td>ConfusedDotnet</td>
+<td>Same check for NuGet/.NET</td>
+<td><a href="https://github.com/visma-prodsec/ConfusedDotnet" rel="nofollow noopener">https://github.com/visma-prodsec/ConfusedDotnet</a></td>
+</tr>
+<tr>
+<td>OWASP dep-scan</td>
+<td>Risk audit incl. <code>--private-ns</code> confusion check</td>
+<td><a href="https://github.com/owasp-dep-scan/dep-scan" rel="nofollow noopener">https://github.com/owasp-dep-scan/dep-scan</a></td>
+</tr>
+<tr>
+<td>OWASP CI/CD Top 10</td>
+<td>CICD-SEC-03 Dependency Chain Abuse</td>
+<td><a href="https://owasp.org/www-project-top-10-ci-cd-security-risks/" rel="nofollow noopener">https://owasp.org/www-project-top-10-ci-cd-security-risks/</a></td>
+</tr>
+<tr>
+<td>Birsan research</td>
+<td>Original dependency confusion writeup</td>
+<td><a href="https://medium.com/@alex.birsan/dependency-confusion-4a5d60fec610" rel="nofollow noopener">https://medium.com/@alex.birsan/dependency-confusion-4a5d60fec610</a></td>
+</tr>
+<tr>
+<td>npm scopes docs</td>
+<td>Scope-to-registry pinning reference</td>
+<td><a href="https://docs.npmjs.com/cli/v10/using-npm/scope" rel="nofollow noopener">https://docs.npmjs.com/cli/v10/using-npm/scope</a></td>
+</tr>
+</tbody></table></div>
+<h2 id="s-validation-criteria">Validation Criteria</h2>
+<ul>
+<li><input disabled="" type="checkbox"> All dependency manifests in the codebase enumerated.</li>
+<li><input disabled="" type="checkbox"> <code>confused</code> run for every relevant ecosystem with secure namespaces supplied.</li>
+<li><input disabled="" type="checkbox"> OWASP dep-scan <code>--private-ns</code> run and reconciled with <code>confused</code> output.</li>
+<li><input disabled="" type="checkbox"> Each flagged name confirmed claimable (404) or dismissed as a false positive.</li>
+<li><input disabled="" type="checkbox"> Internal scopes pinned to the private registry in <code>.npmrc</code> / <code>pip</code> config / Maven mirror.</li>
+<li><input disabled="" type="checkbox"> <code>extra-index-url</code> and merged virtual feeds reviewed for highest-version pull risk.</li>
+<li><input disabled="" type="checkbox"> Placeholder packages registered for names that cannot be isolated.</li>
+<li><input disabled="" type="checkbox"> CI job enforces the check on every push/PR.</li>
+<li><input disabled="" type="checkbox"> Findings documented with owner and remediation status.</li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/supply-chain-security">Supply chain security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>detecting-dependency-confusion</code></li>
+<li>MITRE ATT&amp;CK: T1195.001</li>
+<li>NIST CSF: ID.RA-09</li>
+<li>Tools: <a href="/wiki/security-tools#t-confused">confused</a>, <a href="/wiki/security-tools#t-confuseddotnet">ConfusedDotnet</a>, <a href="/wiki/security-tools#t-owasp-dep-scan">OWASP dep-scan</a>, <a href="/wiki/security-tools#t-owasp-ci-cd-top-10">OWASP CI/CD Top 10</a>, <a href="/wiki/security-tools#t-birsan-research">Birsan research</a>, <a href="/wiki/security-tools#t-npm-scopes-docs">npm scopes docs</a></li>
+<li><a href="/skills/detecting-dependency-confusion/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/detecting-typosquatting-packages-in-npm-pypi">Detecting Typosquatting Packages in npm and PyPI</a></li><li><a href="/wiki/guides/detecting-typosquatting-packages">Detecting Typosquatting Packages</a></li><li><a href="/wiki/guides/performing-supply-chain-attack-simulation">Performing Supply Chain Attack Simulation</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/detecting-malicious-npm-packages">Detecting Malicious npm Packages</a></li><li><a href="/wiki/guides/analyzing-supply-chain-malware-artifacts">Analyzing Supply Chain Malware Artifacts</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

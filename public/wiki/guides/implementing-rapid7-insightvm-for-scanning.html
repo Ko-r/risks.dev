@@ -1,0 +1,391 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Implementing Rapid7 InsightVM for Scanning | risks.dev</title>
+<meta name="description" content="Deploy and configure Rapid7 InsightVM Security Console and Scan Engines, including scan templates, credentialed scanning, and Insight Agent...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/implementing-rapid7-insightvm-for-scanning">
+<meta property="og:title" content="Implementing Rapid7 InsightVM for Scanning | risks.dev">
+<meta property="og:description" content="Deploy and configure Rapid7 InsightVM Security Console and Scan Engines, including scan templates, credentialed scanning, and Insight Agent...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/implementing-rapid7-insightvm-for-scanning">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/vulnerability-management">Vulnerability management</a></nav>
+<h1>Implementing Rapid7 InsightVM for Scanning</h1>
+<p class="lead">Deploy and configure Rapid7 InsightVM Security Console and Scan Engines, including scan templates, credentialed scanning, and Insight Agent integration, for authenticated and unauthenticated vulnerability scanning across enterprise environments. Use when standing up InsightVM infrastructure, configuring credentialed vulnerability scans, or integrating continuous asset assessment via the Insight Agent.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-core-concepts">Core Concepts</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-best-practices">Best Practices</a></li><li><a href="#s-common-pitfalls">Common Pitfalls</a></li><li><a href="#s-related-skills">Related Skills</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 19, 2026: moved the Linux and macOS commands out of the PowerShell example; added imports that a Python sample needs to run.</p>
+</blockquote>
+<h2 id="s-overview">Overview</h2>
+<p>Rapid7 InsightVM (formerly Nexpose) is an enterprise vulnerability management platform that combines on-premises scanning via Security Console and Scan Engines with cloud-based analytics through the Insight Platform. InsightVM leverages Rapid7&#39;s vulnerability research library, Metasploit exploit knowledge, global attacker behavior data, internet-wide scanning telemetry, and real-time reporting to provide comprehensive vulnerability visibility. This skill covers deploying the Security Console, configuring Scan Engines, setting up scan templates, credentialed scanning, and integrating with the Insight Agent for continuous assessment.</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When deploying or configuring implementing rapid7 insightvm for scanning capabilities in your environment</li>
+<li>When establishing security controls aligned to compliance requirements</li>
+<li>When building or improving security architecture for this domain</li>
+<li>When conducting security assessments that require this implementation</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Server meeting minimum requirements: 16 GB RAM, 4 CPU cores, 500 GB disk (Security Console)</li>
+<li>Scan Engine: 8 GB RAM, 4 CPU cores, 100 GB disk</li>
+<li>Network access to target subnets (ports vary by scan type)</li>
+<li>Administrative credentials for authenticated scanning (SSH, WMI, SNMP)</li>
+<li>Rapid7 InsightVM license and Insight Platform account</li>
+<li>PostgreSQL database (bundled with Security Console)</li>
+</ul>
+<h2 id="s-core-concepts">Core Concepts</h2>
+<h3 id="s-insightvm-architecture-components">InsightVM Architecture Components</h3>
+<h4 id="s-security-console">Security Console</h4>
+<p>The central management server that:</p>
+<ul>
+<li>Hosts the web-based management interface (default port 3780)</li>
+<li>Stores scan results in an embedded PostgreSQL database</li>
+<li>Manages Scan Engine deployments and scan schedules</li>
+<li>Generates reports and dashboards</li>
+<li>Connects to Rapid7 Insight Platform for cloud analytics</li>
+</ul>
+<p>Note: Security Console is NOT supported in containerized environments.</p>
+<h4 id="s-scan-engines">Scan Engines</h4>
+<p>Distributed scanning components that:</p>
+<ul>
+<li>Perform active network scanning against target assets</li>
+<li>Can be deployed across network segments for segmented environments</li>
+<li>Available as container images on Docker Hub for flexible deployment</li>
+<li>Report results back to the Security Console</li>
+</ul>
+<h4 id="s-insight-agent">Insight Agent</h4>
+<p>Lightweight endpoint agent providing:</p>
+<ul>
+<li>Continuous vulnerability assessment without network scans</li>
+<li>Assessment of remote/roaming endpoints</li>
+<li>Complement to engine-based scanning for comprehensive coverage</li>
+<li>Real-time asset inventory updates</li>
+</ul>
+<h3 id="s-scan-template-types">Scan Template Types</h3>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Template</th>
+<th>Use Case</th>
+<th>Depth</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Discovery Scan</td>
+<td>Asset inventory, host enumeration</td>
+<td>Low</td>
+</tr>
+<tr>
+<td>Full Audit without Web Spider</td>
+<td>Standard vulnerability assessment</td>
+<td>Medium</td>
+</tr>
+<tr>
+<td>Full Audit Enhanced Logging</td>
+<td>Deep assessment with verbose logging</td>
+<td>High</td>
+</tr>
+<tr>
+<td>HIPAA Compliance</td>
+<td>Healthcare regulatory compliance</td>
+<td>High</td>
+</tr>
+<tr>
+<td>PCI ASV Audit</td>
+<td>PCI DSS external scanning requirement</td>
+<td>High</td>
+</tr>
+<tr>
+<td>CIS Policy Compliance</td>
+<td>Configuration benchmarking</td>
+<td>Medium</td>
+</tr>
+<tr>
+<td>Web Spider</td>
+<td>Web application discovery and assessment</td>
+<td>Medium</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-install-security-console">Step 1: Install Security Console</h3>
+<pre tabindex="0"><code># Download InsightVM installer (Linux)
+chmod +x Rapid7Setup-Linux64.bin
+./Rapid7Setup-Linux64.bin -c
+
+# Verify service is running
+systemctl status nexposeconsole.service
+
+# Access web interface
+# https://&lt;console-ip&gt;:3780</code></pre>
+<p>Initial configuration:</p>
+<ol>
+<li>Navigate to <a href="https://localhost:3780" rel="nofollow noopener">https://localhost:3780</a></li>
+<li>Complete the setup wizard with license key</li>
+<li>Configure database settings (embedded PostgreSQL recommended)</li>
+<li>Set administrator credentials</li>
+<li>Activate Insight Platform connection for cloud analytics</li>
+</ol>
+<h3 id="s-step-2-deploy-distributed-scan-engines">Step 2: Deploy Distributed Scan Engines</h3>
+<pre tabindex="0"><code># Install Scan Engine on remote server
+./Rapid7Setup-Linux64.bin -c
+
+# During installation, select &quot;Scan Engine only&quot;
+# Pair with Security Console using shared secret
+
+# Docker-based Scan Engine deployment
+docker pull rapid7/insightvm-scan-engine
+docker run -d \
+  --name scan-engine \
+  -p 40814:40814 \
+  -e CONSOLE_HOST=&lt;console-ip&gt; \
+  -e CONSOLE_PORT=3780 \
+  -e ENGINE_NAME=DMZ-Scanner \
+  -e SHARED_SECRET=&lt;pairing-secret&gt; \
+  rapid7/insightvm-scan-engine</code></pre>
+<p>Pair engines in Security Console:</p>
+<ol>
+<li>Administration &gt; Scan Engines &gt; New Scan Engine</li>
+<li>Enter engine hostname/IP and port (default 40814)</li>
+<li>Use shared secret for authentication</li>
+<li>Verify connectivity status shows &quot;Active&quot;</li>
+</ol>
+<h3 id="s-step-3-configure-asset-discovery-sites">Step 3: Configure Asset Discovery Sites</h3>
+<pre tabindex="0"><code>Site Configuration:
+  Name:           Production-Network
+  Scan Engine:    Primary-Engine-01
+  Scan Template:  Full Audit without Web Spider
+
+  Included Assets:
+    - 10.0.0.0/8     (Internal network)
+    - 172.16.0.0/12   (DMZ network)
+
+  Excluded Assets:
+    - 10.0.0.1        (Core router - fragile)
+    - 10.0.100.0/24   (ICS/SCADA segment)
+
+  Schedule:
+    Frequency:    Weekly
+    Day:          Sunday
+    Time:         02:00 AM
+    Max Duration: 8 hours</code></pre>
+<h3 id="s-step-4-configure-authenticated-scanning">Step 4: Configure Authenticated Scanning</h3>
+<h4 id="s-windows-credentials-wmi">Windows Credentials (WMI)</h4>
+<pre tabindex="0"><code>Credential Type:    Microsoft Windows/Samba (SMB/CIFS)
+Domain:             CORP.EXAMPLE.COM
+Username:           svc_insightvm_scan
+Password:           &lt;service-account-password&gt;
+Authentication:     NTLM
+
+Privilege Elevation:
+  Type:   None (use domain admin or local admin)</code></pre>
+<h4 id="s-linux-unix-credentials-ssh">Linux/Unix Credentials (SSH)</h4>
+<pre tabindex="0"><code>Credential Type:    Secure Shell (SSH)
+Username:           insightvm_scan
+Authentication:     SSH Key (preferred) or Password
+SSH Private Key:    /opt/rapid7/.ssh/scan_key
+Port:               22
+
+Privilege Elevation:
+  Type:             sudo
+  sudo User:        root
+  sudo Password:    &lt;sudo-password&gt;</code></pre>
+<h4 id="s-database-credentials">Database Credentials</h4>
+<pre tabindex="0"><code>Credential Type:    Microsoft SQL Server
+Instance:           MSSQLSERVER
+Domain:             CORP
+Username:           insightvm_db_scan
+Authentication:     Windows Authentication
+
+Credential Type:    Oracle
+Port:               1521
+SID:                ORCL
+Username:           insightvm_scan</code></pre>
+<h3 id="s-step-5-configure-scan-templates">Step 5: Configure Scan Templates</h3>
+<p>Custom scan template for balanced scanning:</p>
+<pre tabindex="0"><code>Template Name:      Enterprise-Standard-Scan
+
+Service Discovery:
+  TCP Ports:        Well-known (1-1024) + common services
+  UDP Ports:        DNS(53), SNMP(161), NTP(123), TFTP(69)
+  Method:           SYN scan (stealth)
+
+Vulnerability Checks:
+  Safe checks only: Enabled
+  Skip potential:   Disabled
+  Web spidering:    Disabled (separate template)
+  Policy checks:    Enabled (CIS benchmarks)
+
+Performance:
+  Max parallel assets:     10
+  Max requests per second: 100
+  Timeout per asset:       30 minutes
+  Retries:                 2</code></pre>
+<h3 id="s-step-6-set-up-insight-agent-deployment">Step 6: Set Up Insight Agent Deployment</h3>
+<pre tabindex="0"><code># Windows Agent Installation (via GPO or SCCM)
+msiexec /i agentInstaller-x86_64.msi /quiet /norestart `
+  CUSTOMTOKEN=&lt;platform-token&gt; `
+  CUSTOMCONFIG=&lt;agent-config&gt;</code></pre>
+<pre tabindex="0"><code># Linux Agent Installation
+chmod +x agent_installer.sh
+./agent_installer.sh install_start \
+  --token &lt;platform-token&gt;
+
+# Verify agent connectivity
+# Check InsightVM console: Assets &gt; Agent Management</code></pre>
+<h3 id="s-step-7-configure-remediation-workflows">Step 7: Configure Remediation Workflows</h3>
+<pre tabindex="0"><code>Remediation Project:
+  Name:             Q1-2025-Critical-Remediation
+
+  Scope:
+    Severity:       Critical + High
+    CVSS Score:     &gt;= 7.0
+    Assets:         Production-Network site
+
+  Assignment:
+    Team:           Infrastructure-Ops
+    Due Date:       2025-03-31
+
+  Tracking:
+    Auto-verify:    Enabled (re-scan on next scheduled scan)
+    Notification:   Email on overdue items
+    Escalation:     Manager notification at 75% SLA</code></pre>
+<h3 id="s-step-8-api-integration-for-automation">Step 8: API Integration for Automation</h3>
+<pre tabindex="0"><code>import os
+import requests
+import json
+
+class InsightVMClient:
+    &quot;&quot;&quot;Rapid7 InsightVM API v3 client for automation.&quot;&quot;&quot;
+
+    def __init__(self, console_url, api_key):
+        self.base_url = f&quot;{console_url}/api/3&quot;
+        self.session = requests.Session()
+        self.session.headers.update({
+            &quot;Content-Type&quot;: &quot;application/json&quot;,
+            &quot;Authorization&quot;: f&quot;Bearer {api_key}&quot;
+        })
+        self.session.verify = not os.environ.get(&quot;SKIP_TLS_VERIFY&quot;, &quot;&quot;).lower() == &quot;true&quot;  # Set SKIP_TLS_VERIFY=true for self-signed certs in lab environments
+
+    def get_sites(self):
+        &quot;&quot;&quot;List all configured scan sites.&quot;&quot;&quot;
+        response = self.session.get(f&quot;{self.base_url}/sites&quot;)
+        response.raise_for_status()
+        return response.json().get(&quot;resources&quot;, [])
+
+    def start_scan(self, site_id, engine_id=None, template_id=None):
+        &quot;&quot;&quot;Trigger an ad-hoc scan for a site.&quot;&quot;&quot;
+        payload = {}
+        if engine_id:
+            payload[&quot;engineId&quot;] = engine_id
+        if template_id:
+            payload[&quot;templateId&quot;] = template_id
+
+        response = self.session.post(
+            f&quot;{self.base_url}/sites/{site_id}/scans&quot;,
+            json=payload
+        )
+        response.raise_for_status()
+        return response.json()
+
+    def get_asset_vulnerabilities(self, asset_id):
+        &quot;&quot;&quot;Retrieve vulnerabilities for a specific asset.&quot;&quot;&quot;
+        response = self.session.get(
+            f&quot;{self.base_url}/assets/{asset_id}/vulnerabilities&quot;
+        )
+        response.raise_for_status()
+        return response.json().get(&quot;resources&quot;, [])
+
+    def get_scan_status(self, scan_id):
+        &quot;&quot;&quot;Check the status of a running scan.&quot;&quot;&quot;
+        response = self.session.get(f&quot;{self.base_url}/scans/{scan_id}&quot;)
+        response.raise_for_status()
+        return response.json()
+
+    def create_remediation_project(self, name, description, assets, vulns):
+        &quot;&quot;&quot;Create a remediation tracking project.&quot;&quot;&quot;
+        payload = {
+            &quot;name&quot;: name,
+            &quot;description&quot;: description,
+            &quot;assets&quot;: {&quot;includedTargets&quot;: {&quot;addresses&quot;: assets}},
+            &quot;vulnerabilities&quot;: {&quot;includedVulnerabilities&quot;: vulns}
+        }
+        response = self.session.post(
+            f&quot;{self.base_url}/remediations&quot;,
+            json=payload
+        )
+        response.raise_for_status()
+        return response.json()
+
+
+# Usage
+client = InsightVMClient(&quot;https://insightvm-console:3780&quot;, &quot;api-key-here&quot;)
+sites = client.get_sites()
+for site in sites:
+    print(f&quot;Site: {site['name']} - Assets: {site.get('assets', 0)}&quot;)</code></pre>
+<h2 id="s-best-practices">Best Practices</h2>
+<ol>
+<li>Deploy Scan Engines close to target networks to minimize scan traffic traversing firewalls</li>
+<li>Use Insight Agents for roaming laptops and remote workers that are not always reachable by network scans</li>
+<li>Combine agent-based and engine-based scanning for the most accurate vulnerability view</li>
+<li>Configure scan blackout windows during business-critical hours to avoid operational impact</li>
+<li>Use credential testing before full scans to validate authentication works</li>
+<li>Enable safe checks to prevent accidental denial of service on production systems</li>
+<li>Separate scan sites by network segment, business unit, or compliance scope</li>
+<li>Leverage tag-based asset groups for dynamic reporting and remediation tracking</li>
+</ol>
+<h2 id="s-common-pitfalls">Common Pitfalls</h2>
+<ul>
+<li>Running full scans during business hours causing network congestion or service degradation</li>
+<li>Using unauthenticated scans only, missing 60-80% of local vulnerabilities</li>
+<li>Not excluding fragile devices (printers, ICS/SCADA, medical devices) from aggressive scan templates</li>
+<li>Failing to distribute Scan Engines across network segments, causing firewall bottlenecks</li>
+<li>Ignoring scan engine resource utilization leading to incomplete scans</li>
+<li>Not configuring scan duration limits, allowing runaway scans to consume resources indefinitely</li>
+</ul>
+<h2 id="s-related-skills">Related Skills</h2>
+<ul>
+<li>performing-agentless-vulnerability-scanning</li>
+<li>building-vulnerability-data-pipeline-with-api</li>
+<li>implementing-wazuh-for-vulnerability-detection</li>
+<li>performing-remediation-validation-scanning</li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/vulnerability-management">Vulnerability management</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>implementing-rapid7-insightvm-for-scanning</code></li>
+<li>MITRE ATT&amp;CK: T1190, T1203, T1068</li>
+<li>NIST CSF: ID.RA-01, ID.RA-02, ID.IM-02, ID.RA-06</li>
+<li><a href="/skills/implementing-rapid7-insightvm-for-scanning/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/performing-authenticated-vulnerability-scan">Performing Authenticated Vulnerability Scan</a></li><li><a href="/wiki/guides/implementing-velociraptor-for-ir-collection">Implementing Velociraptor for IR Collection</a></li><li><a href="/wiki/guides/implementing-attack-surface-management">Implementing Attack Surface Management</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/performing-ics-asset-discovery-with-claroty">Performing ICS Asset Discovery with Claroty</a></li><li><a href="/wiki/guides/implementing-vulnerability-management-with-greenbone">Implementing Vulnerability Management with Greenbone</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

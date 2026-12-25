@@ -1,0 +1,479 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Implementing Zero Trust with HashiCorp Boundary | risks.dev</title>
+<meta name="description" content="Installs and configures HashiCorp Boundary as a default-deny, identity-aware proxy for infrastructure access, including controller/worker setup,...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/implementing-zero-trust-with-hashicorp-boundary">
+<meta property="og:title" content="Implementing Zero Trust with HashiCorp Boundary | risks.dev">
+<meta property="og:description" content="Installs and configures HashiCorp Boundary as a default-deny, identity-aware proxy for infrastructure access, including controller/worker setup,...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/implementing-zero-trust-with-hashicorp-boundary">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/zero-trust-architecture">Zero trust architecture</a></nav>
+<h1>Implementing Zero Trust with HashiCorp Boundary</h1>
+<p class="lead">Installs and configures HashiCorp Boundary as a default-deny, identity-aware proxy for infrastructure access, including controller/worker setup, Vault-backed credential brokering, session recording, and OIDC/LDAP auth across an org/project scope hierarchy. Use when replacing VPN or direct network access with just-in-time, credential-less Boundary sessions, or standing up Boundary controllers and workers.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-architecture">Architecture</a></li><li><a href="#s-installation-and-configuration">Installation and Configuration</a></li><li><a href="#s-terraform-configuration">Terraform Configuration</a></li><li><a href="#s-connecting-to-targets">Connecting to Targets</a></li><li><a href="#s-session-recording-and-auditing">Session Recording and Auditing</a></li><li><a href="#s-dynamic-host-catalogs">Dynamic Host Catalogs</a></li><li><a href="#s-security-best-practices">Security Best Practices</a></li><li><a href="#s-references">References</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 19, 2026: replaced apt-key, which current Debian and Ubuntu no longer have.</p>
+</blockquote>
+<h2 id="s-overview">Overview</h2>
+<p>HashiCorp Boundary is an identity-aware proxy that provides secure, zero trust access to infrastructure resources without traditional VPNs or direct network access. Boundary operates on a default-deny model -- users start with no access and must be explicitly granted permissions for specific resources. When integrated with HashiCorp Vault, Boundary can dynamically broker credentials, ensuring users never see or manage underlying secrets. This eliminates credential sprawl and enables just-in-time access with automatic credential revocation when sessions end. Boundary supports session recording for audit compliance, OIDC/LDAP authentication, and manages access through a hierarchical scope model of organizations and projects.</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When deploying or configuring implementing zero trust with hashicorp boundary capabilities in your environment</li>
+<li>When establishing security controls aligned to compliance requirements</li>
+<li>When building or improving security architecture for this domain</li>
+<li>When conducting security assessments that require this implementation</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>HashiCorp Boundary server (self-hosted or HCP Boundary)</li>
+<li>HashiCorp Vault (for credential brokering)</li>
+<li>Identity provider supporting OIDC (Okta, Azure AD, Auth0)</li>
+<li>PostgreSQL database for Boundary&#39;s backend</li>
+<li>TLS certificates for secure communication</li>
+<li>Understanding of PKI and X.509 certificate management</li>
+</ul>
+<h2 id="s-architecture">Architecture</h2>
+<pre tabindex="0"><code>                    Identity Provider (OIDC)
+                           |
+                    Authentication
+                           |
+                  +--------+--------+
+                  |   Boundary      |
+                  |   Controller    |
+                  |  (Control Plane)|
+                  +--------+--------+
+                           |
+              +------------+------------+
+              |                         |
+     +--------+--------+      +--------+--------+
+     | Boundary Worker |      | Boundary Worker |
+     | (Data Plane)    |      | (Data Plane)    |
+     +--------+--------+      +--------+--------+
+              |                         |
+     +--------+--------+      +--------+--------+
+     |  Target Hosts   |      |  Target Hosts   |
+     |  (SSH, RDP,     |      |  (Databases,    |
+     |   K8s, HTTP)    |      |   APIs)         |
+     +-----------------+      +-----------------+
+
+     Vault (Credential Brokering)
+     - Dynamic database credentials
+     - SSH certificate signing
+     - Credential libraries</code></pre>
+<h2 id="s-installation-and-configuration">Installation and Configuration</h2>
+<h3 id="s-boundary-server-setup">Boundary Server Setup</h3>
+<pre tabindex="0"><code># Install Boundary
+curl -fsSL https://apt.releases.hashicorp.com/gpg | sudo gpg --dearmor -o /usr/share/keyrings/hashicorp-archive-keyring.gpg
+echo &quot;deb [arch=amd64 signed-by=/usr/share/keyrings/hashicorp-archive-keyring.gpg] https://apt.releases.hashicorp.com $(lsb_release -cs) main&quot; | sudo tee /etc/apt/sources.list.d/hashicorp.list
+sudo apt-get update &amp;&amp; sudo apt-get install boundary
+
+# Initialize the database
+boundary database init \
+  -config=/etc/boundary/controller.hcl
+
+# Start the controller
+boundary server -config=/etc/boundary/controller.hcl</code></pre>
+<h3 id="s-controller-configuration">Controller Configuration</h3>
+<pre tabindex="0"><code># /etc/boundary/controller.hcl
+controller {
+  name = &quot;boundary-controller-1&quot;
+  description = &quot;Primary Boundary Controller&quot;
+  database {
+    url = &quot;postgresql://boundary:password@localhost:5432/boundary?sslmode=require&quot;
+  }
+  public_cluster_addr = &quot;boundary.example.com&quot;
+}
+
+listener &quot;tcp&quot; {
+  address = &quot;0.0.0.0:9200&quot;
+  purpose = &quot;api&quot;
+  tls_cert_file = &quot;/etc/boundary/tls/cert.pem&quot;
+  tls_key_file  = &quot;/etc/boundary/tls/key.pem&quot;
+}
+
+listener &quot;tcp&quot; {
+  address = &quot;0.0.0.0:9201&quot;
+  purpose = &quot;cluster&quot;
+  tls_cert_file = &quot;/etc/boundary/tls/cert.pem&quot;
+  tls_key_file  = &quot;/etc/boundary/tls/key.pem&quot;
+}
+
+kms &quot;aead&quot; {
+  purpose = &quot;root&quot;
+  aead_type = &quot;aes-gcm&quot;
+  key = &quot;sP1fnF5Xz85RrXM...&quot;  # Use Vault Transit in production
+  key_id = &quot;global_root&quot;
+}
+
+kms &quot;aead&quot; {
+  purpose = &quot;worker-auth&quot;
+  aead_type = &quot;aes-gcm&quot;
+  key = &quot;8fZBjCUfN0TzjEG...&quot;
+  key_id = &quot;global_worker-auth&quot;
+}
+
+kms &quot;aead&quot; {
+  purpose = &quot;recovery&quot;
+  aead_type = &quot;aes-gcm&quot;
+  key = &quot;8fZBjCUfN0TzjEG...&quot;
+  key_id = &quot;global_recovery&quot;
+}</code></pre>
+<h3 id="s-worker-configuration">Worker Configuration</h3>
+<pre tabindex="0"><code># /etc/boundary/worker.hcl
+worker {
+  name = &quot;boundary-worker-1&quot;
+  description = &quot;Worker in production VPC&quot;
+  public_addr = &quot;worker1.example.com&quot;
+
+  controllers = [
+    &quot;boundary.example.com:9201&quot;
+  ]
+
+  tags {
+    type = [&quot;production&quot;]
+    region = [&quot;us-east-1&quot;]
+  }
+}
+
+listener &quot;tcp&quot; {
+  address = &quot;0.0.0.0:9202&quot;
+  purpose = &quot;proxy&quot;
+}
+
+kms &quot;aead&quot; {
+  purpose = &quot;worker-auth&quot;
+  aead_type = &quot;aes-gcm&quot;
+  key = &quot;8fZBjCUfN0TzjEG...&quot;
+  key_id = &quot;global_worker-auth&quot;
+}</code></pre>
+<h2 id="s-terraform-configuration">Terraform Configuration</h2>
+<h3 id="s-scope-and-auth-configuration">Scope and Auth Configuration</h3>
+<pre tabindex="0"><code># main.tf - Boundary resources via Terraform
+terraform {
+  required_providers {
+    boundary = {
+      source  = &quot;hashicorp/boundary&quot;
+      version = &quot;~&gt; 1.1&quot;
+    }
+  }
+}
+
+provider &quot;boundary&quot; {
+  addr             = &quot;https://boundary.example.com:9200&quot;
+  recovery_kms_hcl = file(&quot;recovery_kms.hcl&quot;)
+}
+
+# Organization scope
+resource &quot;boundary_scope&quot; &quot;org&quot; {
+  scope_id                 = &quot;global&quot;
+  name                     = &quot;production-org&quot;
+  description              = &quot;Production organization scope&quot;
+  auto_create_admin_role   = true
+  auto_create_default_role = true
+}
+
+# Project scope
+resource &quot;boundary_scope&quot; &quot;production&quot; {
+  name                     = &quot;production&quot;
+  description              = &quot;Production infrastructure project&quot;
+  scope_id                 = boundary_scope.org.id
+  auto_create_admin_role   = true
+  auto_create_default_role = true
+}
+
+# OIDC Auth Method (Okta example)
+resource &quot;boundary_auth_method_oidc&quot; &quot;okta&quot; {
+  scope_id               = boundary_scope.org.id
+  name                   = &quot;okta&quot;
+  description            = &quot;Okta OIDC authentication&quot;
+  issuer                 = &quot;https://company.okta.com/oauth2/default&quot;
+  client_id              = var.okta_client_id
+  client_secret          = var.okta_client_secret
+  signing_algorithms     = [&quot;RS256&quot;]
+  api_url_prefix         = &quot;https://boundary.example.com:9200&quot;
+  claims_scopes          = [&quot;groups&quot;]
+  account_claim_maps     = [&quot;oid=sub&quot;]
+  is_primary_for_scope   = true
+}
+
+# Managed group for auto-assignment
+resource &quot;boundary_managed_group&quot; &quot;sre_team&quot; {
+  auth_method_id = boundary_auth_method_oidc.okta.id
+  name           = &quot;sre-team&quot;
+  description    = &quot;SRE team members from Okta&quot;
+  filter         = &quot;\&quot;sre-team\&quot; in \&quot;/token/groups\&quot;&quot;
+}
+
+resource &quot;boundary_managed_group&quot; &quot;dev_team&quot; {
+  auth_method_id = boundary_auth_method_oidc.okta.id
+  name           = &quot;dev-team&quot;
+  description    = &quot;Development team from Okta&quot;
+  filter         = &quot;\&quot;dev-team\&quot; in \&quot;/token/groups\&quot;&quot;
+}</code></pre>
+<h3 id="s-host-catalogs-and-targets">Host Catalogs and Targets</h3>
+<pre tabindex="0"><code># Static host catalog for known infrastructure
+resource &quot;boundary_host_catalog_static&quot; &quot;production_servers&quot; {
+  name     = &quot;production-servers&quot;
+  scope_id = boundary_scope.production.id
+}
+
+resource &quot;boundary_host_static&quot; &quot;web_server&quot; {
+  name            = &quot;web-server-1&quot;
+  host_catalog_id = boundary_host_catalog_static.production_servers.id
+  address         = &quot;10.0.1.10&quot;
+}
+
+resource &quot;boundary_host_static&quot; &quot;db_server&quot; {
+  name            = &quot;db-server-1&quot;
+  host_catalog_id = boundary_host_catalog_static.production_servers.id
+  address         = &quot;10.0.2.20&quot;
+}
+
+# Host set grouping
+resource &quot;boundary_host_set_static&quot; &quot;web_servers&quot; {
+  name            = &quot;web-servers&quot;
+  host_catalog_id = boundary_host_catalog_static.production_servers.id
+  host_ids        = [boundary_host_static.web_server.id]
+}
+
+resource &quot;boundary_host_set_static&quot; &quot;db_servers&quot; {
+  name            = &quot;database-servers&quot;
+  host_catalog_id = boundary_host_catalog_static.production_servers.id
+  host_ids        = [boundary_host_static.db_server.id]
+}
+
+# SSH target
+resource &quot;boundary_target&quot; &quot;ssh_production&quot; {
+  name         = &quot;ssh-production-servers&quot;
+  description  = &quot;SSH access to production servers&quot;
+  type         = &quot;ssh&quot;
+  scope_id     = boundary_scope.production.id
+  default_port = 22
+
+  host_source_ids = [
+    boundary_host_set_static.web_servers.id
+  ]
+
+  session_max_seconds          = 3600  # 1 hour max session
+  session_connection_limit     = 1
+  enable_session_recording     = true
+  storage_bucket_id            = boundary_storage_bucket.sessions.id
+
+  injected_application_credential_source_ids = [
+    boundary_credential_library_vault_ssh_certificate.ssh_cert.id
+  ]
+}
+
+# Database target with Vault credential brokering
+resource &quot;boundary_target&quot; &quot;postgres_production&quot; {
+  name         = &quot;postgres-production&quot;
+  description  = &quot;PostgreSQL production database&quot;
+  type         = &quot;tcp&quot;
+  scope_id     = boundary_scope.production.id
+  default_port = 5432
+
+  host_source_ids = [
+    boundary_host_set_static.db_servers.id
+  ]
+
+  session_max_seconds      = 1800  # 30 min max
+  session_connection_limit = 5
+
+  brokered_credential_source_ids = [
+    boundary_credential_library_vault.postgres_creds.id
+  ]
+}</code></pre>
+<h3 id="s-vault-integration-for-credential-brokering">Vault Integration for Credential Brokering</h3>
+<pre tabindex="0"><code># Vault credential store
+resource &quot;boundary_credential_store_vault&quot; &quot;vault&quot; {
+  name        = &quot;vault-store&quot;
+  scope_id    = boundary_scope.production.id
+  address     = &quot;https://vault.example.com:8200&quot;
+  token       = var.vault_token
+  namespace   = &quot;production&quot;
+}
+
+# Dynamic database credentials from Vault
+resource &quot;boundary_credential_library_vault&quot; &quot;postgres_creds&quot; {
+  name                = &quot;postgres-dynamic-creds&quot;
+  credential_store_id = boundary_credential_store_vault.vault.id
+  path                = &quot;database/creds/readonly&quot;
+  http_method         = &quot;GET&quot;
+  credential_type     = &quot;username_password&quot;
+}
+
+# SSH certificate signing via Vault
+resource &quot;boundary_credential_library_vault_ssh_certificate&quot; &quot;ssh_cert&quot; {
+  name                = &quot;ssh-certificate&quot;
+  credential_store_id = boundary_credential_store_vault.vault.id
+  path                = &quot;ssh-client-signer/sign/production&quot;
+  username            = &quot;admin&quot;
+  key_type            = &quot;ed25519&quot;
+  key_bits            = 256
+  extensions = {
+    &quot;permit-pty&quot; = &quot;&quot;
+  }
+}
+
+# Session recording storage
+resource &quot;boundary_storage_bucket&quot; &quot;sessions&quot; {
+  name        = &quot;session-recordings&quot;
+  scope_id    = &quot;global&quot;
+  plugin_name = &quot;aws&quot;
+  bucket_name = &quot;boundary-session-recordings&quot;
+  attributes_json = jsonencode({
+    &quot;region&quot;                      = &quot;us-east-1&quot;
+    &quot;disable_credential_rotation&quot; = true
+  })
+  secrets_json = jsonencode({
+    &quot;access_key_id&quot;     = var.aws_access_key
+    &quot;secret_access_key&quot; = var.aws_secret_key
+  })
+}</code></pre>
+<h3 id="s-role-based-access-control">Role-Based Access Control</h3>
+<pre tabindex="0"><code># SRE team role - full production access
+resource &quot;boundary_role&quot; &quot;sre_production&quot; {
+  name          = &quot;sre-production-access&quot;
+  scope_id      = boundary_scope.production.id
+  grant_strings = [
+    &quot;ids=*;type=target;actions=list,read,authorize-session&quot;,
+    &quot;ids=*;type=session;actions=list,read,cancel&quot;,
+    &quot;ids=*;type=host;actions=list,read&quot;,
+  ]
+  principal_ids = [
+    boundary_managed_group.sre_team.id
+  ]
+}
+
+# Dev team role - limited access
+resource &quot;boundary_role&quot; &quot;dev_staging&quot; {
+  name          = &quot;dev-staging-access&quot;
+  scope_id      = boundary_scope.production.id
+  grant_strings = [
+    &quot;ids=${boundary_target.ssh_production.id};type=target;actions=read,authorize-session&quot;,
+  ]
+  principal_ids = [
+    boundary_managed_group.dev_team.id
+  ]
+}</code></pre>
+<h2 id="s-connecting-to-targets">Connecting to Targets</h2>
+<pre tabindex="0"><code># Authenticate via OIDC
+boundary authenticate oidc \
+  -auth-method-id amoidc_xxxxx
+
+# List available targets
+boundary targets list -scope-id p_xxxxx
+
+# Connect to SSH target (credentials injected by Vault)
+boundary connect ssh \
+  -target-id ttcp_xxxxx
+
+# Connect to database (credentials brokered by Vault)
+boundary connect postgres \
+  -target-id ttcp_xxxxx \
+  -dbname production
+
+# Use Boundary Desktop client for GUI access
+# Download from: https://developer.hashicorp.com/boundary/install</code></pre>
+<h2 id="s-session-recording-and-auditing">Session Recording and Auditing</h2>
+<pre tabindex="0"><code># List session recordings
+boundary session-recordings list \
+  -scope-id p_xxxxx
+
+# Download session recording for review
+boundary session-recordings download \
+  -id sr_xxxxx \
+  -output recording.cast
+
+# Play back with asciinema
+asciinema play recording.cast</code></pre>
+<h2 id="s-dynamic-host-catalogs">Dynamic Host Catalogs</h2>
+<pre tabindex="0"><code># AWS dynamic host catalog - auto-discovers EC2 instances
+resource &quot;boundary_host_catalog_plugin&quot; &quot;aws_catalog&quot; {
+  scope_id    = boundary_scope.production.id
+  name        = &quot;aws-production&quot;
+  plugin_name = &quot;aws&quot;
+
+  attributes_json = jsonencode({
+    &quot;region&quot;                      = &quot;us-east-1&quot;
+    &quot;disable_credential_rotation&quot; = true
+  })
+
+  secrets_json = jsonencode({
+    &quot;access_key_id&quot;     = var.aws_access_key
+    &quot;secret_access_key&quot; = var.aws_secret_key
+  })
+}
+
+resource &quot;boundary_host_set_plugin&quot; &quot;web_tier&quot; {
+  host_catalog_id = boundary_host_catalog_plugin.aws_catalog.id
+  name            = &quot;web-tier&quot;
+  attributes_json = jsonencode({
+    &quot;filters&quot; = [
+      &quot;tag:Environment=production&quot;,
+      &quot;tag:Tier=web&quot;
+    ]
+  })
+}</code></pre>
+<h2 id="s-security-best-practices">Security Best Practices</h2>
+<ol>
+<li><strong>Use Vault KMS for key management</strong> instead of static AEAD keys in production</li>
+<li><strong>Enable session recording</strong> for all privileged access targets</li>
+<li><strong>Set session time limits</strong> appropriate to the resource sensitivity</li>
+<li><strong>Use OIDC managed groups</strong> for automatic role assignment from IdP</li>
+<li><strong>Deploy multi-hop workers</strong> for accessing resources across network boundaries</li>
+<li><strong>Rotate Vault tokens</strong> used by credential stores regularly</li>
+<li><strong>Enable audit logging</strong> on both controllers and workers</li>
+<li><strong>Use credential injection</strong> (SSH certificates) over brokering when possible</li>
+<li><strong>Implement least-privilege grants</strong> -- avoid wildcard permissions</li>
+<li><strong>Review session recordings</strong> regularly for compliance and incident response</li>
+</ol>
+<h2 id="s-references">References</h2>
+<ul>
+<li><a href="https://developer.hashicorp.com/boundary/docs" rel="nofollow noopener">HashiCorp Boundary Documentation</a></li>
+<li><a href="https://developer.hashicorp.com/boundary/docs/concepts/credential-management" rel="nofollow noopener">Boundary and Vault Integration</a></li>
+<li><a href="https://www.hashicorp.com/en/blog/from-zero-to-hero-hashicorp-boundary" rel="nofollow noopener">From Zero to Hero with Boundary</a></li>
+<li><a href="https://registry.terraform.io/providers/hashicorp/boundary/latest/docs" rel="nofollow noopener">Boundary Terraform Provider</a></li>
+<li><a href="https://www.hashicorp.com/en/resources/zero-trust-security-with-hashicorp-vault-consul-and-boundary" rel="nofollow noopener">Zero Trust with Vault, Consul, and Boundary</a></li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/zero-trust-architecture">Zero trust architecture</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>implementing-zero-trust-with-hashicorp-boundary</code></li>
+<li>MITRE ATT&amp;CK: T1078, T1190, T1059, T1003, T1110</li>
+<li>NIST CSF: PR.AA-01, PR.AA-05, PR.IR-01, GV.PO-01</li>
+<li><a href="/skills/implementing-zero-trust-with-hashicorp-boundary/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/implementing-privileged-access-workstation">Implementing Privileged Access Workstation</a></li><li><a href="/wiki/guides/implementing-privileged-session-monitoring">Implementing Privileged Session Monitoring</a></li><li><a href="/wiki/guides/performing-service-account-credential-rotation">Performing Service Account Credential Rotation</a></li><li><a href="/wiki/guides/configuring-identity-aware-proxy-with-google-iap">Configuring Identity-Aware Proxy with Google IAP</a></li><li><a href="/wiki/guides/implementing-beyondcorp-zero-trust-access-model">Implementing BeyondCorp Zero Trust Access Model</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

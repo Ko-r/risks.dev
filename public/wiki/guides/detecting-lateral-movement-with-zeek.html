@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Detecting Lateral Movement with Zeek | risks.dev</title>
+<meta name="description" content="Detect lateral movement in network traffic using Zeek (formerly Bro) log analysis. Parses conn.log, smb_mapping.log, smb_files.log, dce_rpc.log,...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/detecting-lateral-movement-with-zeek">
+<meta property="og:title" content="Detecting Lateral Movement with Zeek | risks.dev">
+<meta property="og:description" content="Detect lateral movement in network traffic using Zeek (formerly Bro) log analysis. Parses conn.log, smb_mapping.log, smb_files.log, dce_rpc.log,...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/detecting-lateral-movement-with-zeek">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/network-security">Network security</a></nav>
+<h1>Detecting Lateral Movement with Zeek</h1>
+<p class="lead">Detect lateral movement in network traffic using Zeek (formerly Bro) log analysis. Parses conn.log, smb_mapping.log, smb_files.log, dce_rpc.log, kerberos.log, and ntlm.log to identify SMB file transfers, NTLM account spray activity, remote service execution, and anomalous internal connections.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-verification">Verification</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 20, 2026: corrected a Zeek script that waited for an event that doesn&#39;t exist. It mentions helper files that aren&#39;t included here. Get them from the <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills/tree/87435c9b130524649ac81fbc06a886d074600ba5/skills/detecting-lateral-movement-with-zeek" rel="nofollow noopener">original library</a>, and review any script before you run it.</p>
+</blockquote>
+<p>Analyze Zeek network logs to identify lateral movement techniques including
+SMB admin share access, DCE/RPC remote service creation, NTLM account spray,
+Kerberos ticket anomalies, and large internal data transfers indicative
+of staging or exfiltration between hosts.</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>Hunting for lateral movement after an initial compromise indicator is found on one endpoint</li>
+<li>Investigating suspected NTLM account spray or Pass-the-Ticket attacks across the internal network</li>
+<li>Monitoring SMB traffic for unauthorized file transfers to admin shares (C$, ADMIN$, IPC$)</li>
+<li>Detecting remote service execution via DCE/RPC (PsExec, schtasks, WMI lateral patterns)</li>
+<li>Building alerting rules for internal network anomalies in a Zeek-based NSMP deployment</li>
+<li>Performing post-incident timeline reconstruction using Zeek logs as a network-level evidence source</li>
+</ul>
+<p><strong>Do not use</strong> as a standalone detection mechanism. Zeek sees network traffic only; combine with endpoint telemetry (Sysmon, EDR) for full visibility. Encrypted SMB3 traffic may limit Zeek&#39;s visibility into file-level details.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Zeek 6.0+ deployed on a network tap or SPAN port monitoring internal VLAN traffic</li>
+<li>Zeek SMB analyzer enabled (loaded by default: <code>@load base/protocols/smb</code>)</li>
+<li>Zeek DCE/RPC analyzer enabled (<code>@load base/protocols/dce-rpc</code>)</li>
+<li>Zeek Kerberos analyzer enabled (<code>@load base/protocols/krb</code>)</li>
+<li>Python 3.8+ (standard library only)</li>
+<li>Access to Zeek log directory (default: <code>/opt/zeek/logs/current/</code>)</li>
+<li>Familiarity with Zeek TSV log format (fields separated by <code>\t</code>, header lines prefixed with <code>#</code>)</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-verify-zeek-log-collection">Step 1: Verify Zeek Log Collection</h3>
+<p>Confirm that Zeek is producing the required log files for lateral movement detection:</p>
+<pre tabindex="0"><code># Check that all required analyzers are producing logs
+ls -la /opt/zeek/logs/current/conn.log
+ls -la /opt/zeek/logs/current/smb_mapping.log
+ls -la /opt/zeek/logs/current/smb_files.log
+ls -la /opt/zeek/logs/current/dce_rpc.log
+ls -la /opt/zeek/logs/current/kerberos.log
+ls -la /opt/zeek/logs/current/ntlm.log
+
+# Quick field check on conn.log
+zeek-cut id.orig_h id.resp_h id.resp_p proto service &lt; /opt/zeek/logs/current/conn.log | head -20</code></pre>
+<h3 id="s-step-2-parse-conn-log-for-internal-lateral-patterns">Step 2: Parse conn.log for Internal Lateral Patterns</h3>
+<p>Identify connections between internal hosts on lateral-movement-associated ports:</p>
+<pre tabindex="0"><code># Extract SMB connections (port 445) between internal hosts
+zeek-cut ts id.orig_h id.orig_p id.resp_h id.resp_p proto service duration orig_bytes resp_bytes \
+  &lt; /opt/zeek/logs/current/conn.log \
+  | awk '$5 == 445 &amp;&amp; $7 == &quot;smb&quot;'
+
+# Extract DCE/RPC connections (port 135)
+zeek-cut ts id.orig_h id.resp_h id.resp_p service \
+  &lt; /opt/zeek/logs/current/conn.log \
+  | awk '$4 == 135'
+
+# Extract WinRM connections (port 5985/5986)
+zeek-cut ts id.orig_h id.resp_h id.resp_p service \
+  &lt; /opt/zeek/logs/current/conn.log \
+  | awk '$4 == 5985 || $4 == 5986'</code></pre>
+<h3 id="s-step-3-analyze-smb-admin-share-access">Step 3: Analyze SMB Admin Share Access</h3>
+<p>Detect access to administrative shares (C$, ADMIN$, IPC$) which is the primary vector for tools like PsExec:</p>
+<pre tabindex="0"><code># Check smb_mapping.log for admin share access
+zeek-cut ts id.orig_h id.resp_h path share_type \
+  &lt; /opt/zeek/logs/current/smb_mapping.log \
+  | grep -iE '(C\$|ADMIN\$|IPC\$)'
+
+# Check smb_files.log for file writes to admin shares
+zeek-cut ts id.orig_h id.resp_h action path name size \
+  &lt; /opt/zeek/logs/current/smb_files.log \
+  | grep -i 'SMB::FILE_WRITE'</code></pre>
+<p>Deploy the following Zeek script to generate <code>notice.log</code> alerts on admin share access:</p>
+<pre tabindex="0"><code>@load base/protocols/smb
+@load base/frameworks/notice
+
+redef enum Notice::Type += {
+    Admin_Share_Access
+};
+
+event smb1_tree_connect_andx_request(c: connection, hdr: SMB1::Header, path: string, service: string) {
+    if ( /\$/ in path )
+        NOTICE([$note=Admin_Share_Access,
+                $msg=fmt(&quot;Admin share access: %s -&gt; %s (%s)&quot;, c$id$orig_h, c$id$resp_h, path),
+                $conn=c]);
+}</code></pre>
+<h3 id="s-step-4-detect-dce-rpc-remote-service-operations">Step 4: Detect DCE/RPC Remote Service Operations</h3>
+<p>Monitor for remote service creation and scheduled task registration via DCE/RPC:</p>
+<pre tabindex="0"><code># Look for service control manager operations (PsExec pattern)
+zeek-cut ts id.orig_h id.resp_h endpoint operation \
+  &lt; /opt/zeek/logs/current/dce_rpc.log \
+  | grep -iE '(svcctl|atsvc|ITaskSchedulerService)'</code></pre>
+<h3 id="s-step-5-detect-ntlm-account-spray">Step 5: Detect NTLM Account Spray</h3>
+<p>Analyze ntlm.log for authentication anomalies indicating credential reuse.
+Zeek&#39;s ntlm.log does not expose password hashes, so this detection identifies
+a single account authenticating to many hosts in a short window — the network
+signature of credential spraying tools like CrackMapExec:</p>
+<pre tabindex="0"><code># Extract NTLM authentications
+zeek-cut ts id.orig_h id.resp_h username domainname server_nb_computer_name success \
+  &lt; /opt/zeek/logs/current/ntlm.log
+
+# Failed NTLM authentications (brute force or credential testing)
+zeek-cut ts id.orig_h id.resp_h username success \
+  &lt; /opt/zeek/logs/current/ntlm.log \
+  | awk '$5 == &quot;F&quot;'
+
+# Sort by timestamp for timeline analysis
+zeek-cut ts id.orig_h id.resp_h username success \
+  &lt; /opt/zeek/logs/current/ntlm.log \
+  | sort -k1,1</code></pre>
+<p>Deploy the following Zeek script to generate <code>notice.log</code> alerts when a single
+account touches more hosts than the threshold in a rolling window:</p>
+<pre tabindex="0"><code>@load base/protocols/ntlm
+@load base/frameworks/notice
+
+redef enum Notice::Type += {
+    NTLM_Account_Spray
+};
+
+global ntlm_tracker: table[string] of set[addr] &amp;create_expire=5min;
+const spray_threshold = 3 &amp;redef;
+
+event ntlm_authenticate(c: connection, request: NTLM::Authenticate) {
+    if ( ! request?$user_name || request$user_name == &quot;&quot; )
+        return;
+    if ( request$user_name !in ntlm_tracker )
+        ntlm_tracker[request$user_name] = set();
+    add ntlm_tracker[request$user_name][c$id$resp_h];
+    if ( |ntlm_tracker[request$user_name]| &gt;= spray_threshold )
+        NOTICE([$note=NTLM_Account_Spray,
+                $msg=fmt(&quot;NTLM account spray: %s -&gt; %d hosts&quot;, request$user_name, |ntlm_tracker[request$user_name]|),
+                $sub=request$user_name,
+                $conn=c]);
+}</code></pre>
+<h3 id="s-step-6-run-the-automated-analysis-agent">Step 6: Run the Automated Analysis Agent</h3>
+<p>Use the provided agent.py for comprehensive lateral movement detection:</p>
+<pre tabindex="0"><code>python3 agent.py /opt/zeek/logs/current/
+python3 agent.py /opt/zeek/logs/2026-03-18/  # Analyze a specific date</code></pre>
+<h2 id="s-verification">Verification</h2>
+<ul>
+<li>Confirm conn.log captures internal SMB (port 445) and DCE/RPC (port 135) connections with correct field parsing</li>
+<li>Verify smb_mapping.log correctly logs admin share paths (C$, ADMIN$, IPC$)</li>
+<li>Test with a known PsExec execution in a lab: expect to see SMB FILE_WRITE of the service binary followed by DCE/RPC svcctl CreateService</li>
+<li>Validate NTLM log parsing by performing a test authentication and confirming username, domain, and success fields are captured; verify the NTLM Account Spray Zeek script generates a <code>notice.log</code> entry when the spray threshold is exceeded</li>
+<li>Cross-reference Zeek alerts with Sysmon Event ID 1 (Process Creation) on the target host to confirm end-to-end detection</li>
+<li>Verify the agent correctly handles both TSV and JSON Zeek log formats</li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/network-security">Network security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>detecting-lateral-movement-with-zeek</code></li>
+<li>MITRE ATT&amp;CK: T1046, T1040, T1557, T1071, T1021</li>
+<li>NIST CSF: PR.IR-01, DE.CM-01, ID.AM-03, PR.DS-02</li>
+<li><a href="/skills/detecting-lateral-movement-with-zeek/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/moving-laterally-with-netexec">Moving Laterally with NetExec</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/performing-lateral-movement-detection">Performing Lateral Movement Detection</a></li><li><a href="/wiki/guides/exploiting-smb-vulnerabilities-with-metasploit">Exploiting SMB Vulnerabilities with Metasploit</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/exploiting-ms17-010-eternalblue-vulnerability">Exploiting MS17-010 EternalBlue Vulnerability</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/analyzing-network-traffic-for-incidents">Analyzing Network Traffic for Incidents</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

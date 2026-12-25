@@ -1,0 +1,406 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Extracting Windows Event Logs Artifacts | risks.dev</title>
+<meta name="description" content="Extract, parse, and analyze Windows Event Logs (EVTX) using Chainsaw, Hayabusa, and EvtxECmd to detect lateral movement, persistence, and privilege...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/extracting-windows-event-logs-artifacts">
+<meta property="og:title" content="Extracting Windows Event Logs Artifacts | risks.dev">
+<meta property="og:description" content="Extract, parse, and analyze Windows Event Logs (EVTX) using Chainsaw, Hayabusa, and EvtxECmd to detect lateral movement, persistence, and privilege...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/extracting-windows-event-logs-artifacts">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/digital-forensics">Digital forensics</a></nav>
+<h1>Extracting Windows Event Logs Artifacts</h1>
+<p class="lead">Extract, parse, and analyze Windows Event Logs (EVTX) using Chainsaw, Hayabusa, and EvtxECmd to detect lateral movement, persistence, and privilege escalation.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 19, 2026: installs now use fixed versions and check downloads before running them.</p>
+</blockquote>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When investigating security incidents on Windows systems through event log analysis</li>
+<li>For detecting lateral movement, privilege escalation, and persistence mechanisms</li>
+<li>When performing threat hunting across Windows event log data</li>
+<li>During compliance audits requiring review of authentication and access events</li>
+<li>When building forensic timelines from Windows system activity</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Windows Event Log files (EVTX format) from forensic image or live system</li>
+<li>Chainsaw, Hayabusa, or EvtxECmd for parsing and detection</li>
+<li>Sigma rules for automated threat detection</li>
+<li>Understanding of critical Windows Event IDs</li>
+<li>Python with python-evtx or evtx library for custom parsing</li>
+<li>PowerShell for live system analysis (if applicable)</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-collect-windows-event-log-files">Step 1: Collect Windows Event Log Files</h3>
+<pre tabindex="0"><code># Extract EVTX files from forensic image
+mount -o ro,loop,offset=$((2048*512)) /cases/case-2024-001/images/evidence.dd /mnt/evidence
+
+mkdir -p /cases/case-2024-001/evtx/
+cp /mnt/evidence/Windows/System32/winevt/Logs/*.evtx /cases/case-2024-001/evtx/
+
+# Key event logs to prioritize
+# Security.evtx - Authentication, authorization, audit events
+# System.evtx - System services, drivers, hardware events
+# Application.evtx - Application errors and events
+# Microsoft-Windows-Sysmon%4Operational.evtx - Detailed process/network monitoring
+# Microsoft-Windows-PowerShell%4Operational.evtx - PowerShell activity
+# Microsoft-Windows-TerminalServices-LocalSessionManager%4Operational.evtx - RDP sessions
+# Microsoft-Windows-TaskScheduler%4Operational.evtx - Scheduled tasks
+# Microsoft-Windows-WinRM%4Operational.evtx - Windows Remote Management
+# Microsoft-Windows-Bits-Client%4Operational.evtx - BITS transfers
+# Microsoft-Windows-Windows Defender%4Operational.evtx - AV detections
+
+# List available log files and sizes
+ls -lhS /cases/case-2024-001/evtx/ | head -20
+
+# Hash for integrity
+sha256sum /cases/case-2024-001/evtx/*.evtx &gt; /cases/case-2024-001/evtx/evtx_hashes.txt</code></pre>
+<h3 id="s-step-2-run-chainsaw-for-sigma-based-detection">Step 2: Run Chainsaw for Sigma-Based Detection</h3>
+<pre tabindex="0"><code># Install Chainsaw
+# Download a fixed release, and only unpack it if the SHA-256 matches
+# To use a newer release, change the version and the SHA-256 together, using the maker's release page.
+curl -fsSL -o chainsaw.zip &quot;https://github.com/WithSecureOpenSource/chainsaw/releases/download/v2.18.1/chainsaw_all_platforms%2Brules.zip&quot;
+echo &quot;d6626cef5f48e93f1b7f93b5e7eccdf39098c07bc1e555553f4e870bb6a4adf8  chainsaw.zip&quot; | sha256sum -c - &amp;&amp; \
+  sudo unzip -q chainsaw.zip -d /opt &amp;&amp; \
+  sudo install -m 755 /opt/chainsaw/chainsaw_x86_64-unknown-linux-gnu /opt/chainsaw/chainsaw
+
+# Run Chainsaw with bundled Sigma rules
+/opt/chainsaw/chainsaw hunt /cases/case-2024-001/evtx/ \
+   -s /opt/chainsaw/sigma/rules/ \
+   --mapping /opt/chainsaw/mappings/sigma-event-logs-all.yml \
+   --output /cases/case-2024-001/analysis/chainsaw_results.txt
+
+# Run with CSV output for easier analysis
+/opt/chainsaw/chainsaw hunt /cases/case-2024-001/evtx/ \
+   -s /opt/chainsaw/sigma/rules/ \
+   --mapping /opt/chainsaw/mappings/sigma-event-logs-all.yml \
+   --csv \
+   --output /cases/case-2024-001/analysis/chainsaw_results/
+
+# Run with JSON output
+/opt/chainsaw/chainsaw hunt /cases/case-2024-001/evtx/ \
+   -s /opt/chainsaw/sigma/rules/ \
+   --mapping /opt/chainsaw/mappings/sigma-event-logs-all.yml \
+   --json \
+   --output /cases/case-2024-001/analysis/chainsaw_results.json
+
+# Search for specific keywords
+/opt/chainsaw/chainsaw search /cases/case-2024-001/evtx/ \
+   -s &quot;mimikatz&quot; --json
+
+# Search for specific event IDs
+/opt/chainsaw/chainsaw search /cases/case-2024-001/evtx/ \
+   -e 4688 --json | head -100</code></pre>
+<h3 id="s-step-3-run-hayabusa-for-fast-timeline-generation">Step 3: Run Hayabusa for Fast Timeline Generation</h3>
+<pre tabindex="0"><code># Install Hayabusa
+# Download a fixed release, and only unpack it if the SHA-256 matches
+curl -fsSLO https://github.com/Yamato-Security/hayabusa/releases/download/v4.5.2/hayabusa-4.5.2-lin-x64-musl.zip
+echo &quot;cc9c2e6fd45157f471ba5b79863f0e1981457ee965b1ce99273d46bf88b01274  hayabusa-4.5.2-lin-x64-musl.zip&quot; | sha256sum -c - &amp;&amp; \
+  sudo unzip -q hayabusa-4.5.2-lin-x64-musl.zip -d /opt/hayabusa &amp;&amp; \
+  sudo install -m 755 /opt/hayabusa/hayabusa-4.5.2-lin-x64-musl /opt/hayabusa/hayabusa
+
+# Generate CSV timeline with all detection rules
+/opt/hayabusa/hayabusa csv-timeline \
+   -d /cases/case-2024-001/evtx/ \
+   -o /cases/case-2024-001/analysis/hayabusa_timeline.csv \
+   -p verbose
+
+# Generate JSON timeline
+/opt/hayabusa/hayabusa json-timeline \
+   -d /cases/case-2024-001/evtx/ \
+   -o /cases/case-2024-001/analysis/hayabusa_timeline.json
+
+# Run with only critical and high severity detections
+/opt/hayabusa/hayabusa csv-timeline \
+   -d /cases/case-2024-001/evtx/ \
+   -o /cases/case-2024-001/analysis/hayabusa_critical.csv \
+   -p verbose \
+   --min-level critical
+
+# Generate detection summary (metrics)
+/opt/hayabusa/hayabusa metrics \
+   -d /cases/case-2024-001/evtx/ \
+   -o /cases/case-2024-001/analysis/hayabusa_metrics.csv
+
+# Logon summary
+/opt/hayabusa/hayabusa logon-summary \
+   -d /cases/case-2024-001/evtx/ \
+   -o /cases/case-2024-001/analysis/logon_summary.csv</code></pre>
+<h3 id="s-step-4-parse-specific-critical-event-ids">Step 4: Parse Specific Critical Event IDs</h3>
+<pre tabindex="0"><code># Extract authentication events with python-evtx
+pip install evtx
+
+python3 &lt;&lt; 'PYEOF'
+import json
+from evtx import PyEvtxParser
+
+parser = PyEvtxParser(&quot;/cases/case-2024-001/evtx/Security.evtx&quot;)
+
+# Critical Event IDs mapping
+critical_events = {
+    '4624': 'Successful Logon',
+    '4625': 'Failed Logon',
+    '4634': 'Logoff',
+    '4648': 'Explicit Credential Logon',
+    '4672': 'Special Privileges Assigned',
+    '4688': 'Process Created',
+    '4689': 'Process Exited',
+    '4697': 'Service Installed',
+    '4698': 'Scheduled Task Created',
+    '4720': 'User Account Created',
+    '4724': 'Password Reset Attempted',
+    '4728': 'Member Added to Global Group',
+    '4732': 'Member Added to Local Group',
+    '4756': 'Member Added to Universal Group',
+    '1102': 'Audit Log Cleared',
+    '4688': 'New Process Created'
+}
+
+results = {eid: [] for eid in critical_events}
+
+for record in parser.records_json():
+    data = json.loads(record['data'])
+    event_id = str(data['Event']['System']['EventID'])
+
+    if event_id in critical_events:
+        event_data = data['Event'].get('EventData', {})
+        results[event_id].append({
+            'timestamp': data['Event']['System']['TimeCreated']['#attributes']['SystemTime'],
+            'event_id': event_id,
+            'description': critical_events[event_id],
+            'data': event_data
+        })
+
+# Print summary
+for eid, events in results.items():
+    if events:
+        print(f&quot;\n[{eid}] {critical_events[eid]}: {len(events)} events&quot;)
+        for e in events[:3]:
+            print(f&quot;  {e['timestamp']}: {json.dumps(e['data'], default=str)[:200]}&quot;)
+        if len(events) &gt; 3:
+            print(f&quot;  ... and {len(events)-3} more&quot;)
+
+# Save full results
+with open('/cases/case-2024-001/analysis/critical_events.json', 'w') as f:
+    json.dump(results, f, indent=2, default=str)
+PYEOF</code></pre>
+<h3 id="s-step-5-detect-specific-attack-patterns">Step 5: Detect Specific Attack Patterns</h3>
+<pre tabindex="0"><code># Detect Pass-the-Hash (Logon Type 9 with NTLM)
+python3 &lt;&lt; 'PYEOF'
+import json
+from evtx import PyEvtxParser
+
+parser = PyEvtxParser(&quot;/cases/case-2024-001/evtx/Security.evtx&quot;)
+
+print(&quot;=== PASS-THE-HASH INDICATORS ===&quot;)
+print(&quot;Looking for: Event 4624, Logon Type 9, NTLM authentication\n&quot;)
+
+for record in parser.records_json():
+    data = json.loads(record['data'])
+    event_id = str(data['Event']['System']['EventID'])
+
+    if event_id == '4624':
+        event_data = data['Event'].get('EventData', {})
+        logon_type = str(event_data.get('LogonType', ''))
+        auth_package = str(event_data.get('AuthenticationPackageName', ''))
+        logon_process = str(event_data.get('LogonProcessName', ''))
+
+        # Pass-the-Hash indicators
+        if logon_type == '9' and 'NTLM' in auth_package:
+            timestamp = data['Event']['System']['TimeCreated']['#attributes']['SystemTime']
+            target = event_data.get('TargetUserName', 'Unknown')
+            source_ip = event_data.get('IpAddress', 'N/A')
+            print(f&quot;  [{timestamp}] PtH: User={target}, IP={source_ip}, Auth={auth_package}&quot;)
+
+        # Network logon with NTLM (lateral movement)
+        if logon_type == '3' and 'NTLM' in auth_package:
+            timestamp = data['Event']['System']['TimeCreated']['#attributes']['SystemTime']
+            target = event_data.get('TargetUserName', 'Unknown')
+            source_ip = event_data.get('IpAddress', 'N/A')
+            workstation = event_data.get('WorkstationName', 'N/A')
+            print(f&quot;  [{timestamp}] Network NTLM: User={target}, IP={source_ip}, WS={workstation}&quot;)
+PYEOF
+
+# Detect log clearing / anti-forensics
+python3 &lt;&lt; 'PYEOF'
+import json
+from evtx import PyEvtxParser
+
+for log_file in ['Security.evtx', 'System.evtx']:
+    path = f&quot;/cases/case-2024-001/evtx/{log_file}&quot;
+    try:
+        parser = PyEvtxParser(path)
+        for record in parser.records_json():
+            data = json.loads(record['data'])
+            event_id = str(data['Event']['System']['EventID'])
+            if event_id in ('1102', '104'):  # Security log cleared, System log cleared
+                timestamp = data['Event']['System']['TimeCreated']['#attributes']['SystemTime']
+                print(f&quot;LOG CLEARED: [{timestamp}] EventID {event_id} in {log_file}&quot;)
+    except Exception as e:
+        print(f&quot;Error parsing {log_file}: {e}&quot;)
+PYEOF</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Concept</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>EVTX format</td>
+<td>Binary XML-based Windows Event Log format introduced in Vista/Server 2008</td>
+</tr>
+<tr>
+<td>Event ID</td>
+<td>Numeric identifier for specific event types (e.g., 4624 = successful logon)</td>
+</tr>
+<tr>
+<td>Logon types</td>
+<td>Classification of authentication methods (2=interactive, 3=network, 10=RDP)</td>
+</tr>
+<tr>
+<td>Sigma rules</td>
+<td>Generic detection signatures that map to specific SIEM/log queries</td>
+</tr>
+<tr>
+<td>Sysmon</td>
+<td>Microsoft system monitoring driver providing detailed process and network events</td>
+</tr>
+<tr>
+<td>Audit policy</td>
+<td>GPO settings controlling which events Windows records</td>
+</tr>
+<tr>
+<td>Event forwarding (WEF)</td>
+<td>Windows mechanism for centralized event log collection</td>
+</tr>
+<tr>
+<td>EVTX channels</td>
+<td>Separate log files for different event categories and applications</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Tool</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Chainsaw</td>
+<td>Sigma-based EVTX analysis and threat hunting tool</td>
+</tr>
+<tr>
+<td>Hayabusa</td>
+<td>Fast Windows Event Log forensic timeline generator</td>
+</tr>
+<tr>
+<td>EvtxECmd</td>
+<td>Eric Zimmerman command-line EVTX parser with CSV/JSON output</td>
+</tr>
+<tr>
+<td>python-evtx</td>
+<td>Python library for EVTX file parsing</td>
+</tr>
+<tr>
+<td>LogParser</td>
+<td>Microsoft SQL-like query engine for Windows logs</td>
+</tr>
+<tr>
+<td>Event Log Explorer</td>
+<td>GUI tool for browsing and analyzing EVTX files</td>
+</tr>
+<tr>
+<td>KAPE</td>
+<td>Automated triage collection including event logs</td>
+</tr>
+<tr>
+<td>Velociraptor</td>
+<td>Endpoint agent with EVTX collection and hunting artifacts</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<p><strong>Scenario 1: Detecting Lateral Movement</strong>
+Filter for Event 4624 with Logon Type 3 (network) and Type 10 (RDP), identify unusual source-destination pairs, check for Event 4648 (explicit credentials) indicating pass-the-hash, correlate with process creation events (4688) on target systems.</p>
+<p><strong>Scenario 2: Privilege Escalation Detection</strong>
+Search for Event 4672 (special privileges assigned) for unexpected users, check for Event 4728/4732 (group membership changes) adding users to admin groups, look for Event 4697 (service installed) indicating new system-level access, correlate with 4720 (account creation).</p>
+<p><strong>Scenario 3: PowerShell Attack Detection</strong>
+Analyze PowerShell Operational log for Script Block Logging (Event 4104), search for encoded commands in Event 4688 (process creation with command line), detect AMSI bypass attempts, identify download cradles and invocation of known attack tools.</p>
+<p><strong>Scenario 4: Ransomware Incident Reconstruction</strong>
+Build timeline starting from initial access (4624 from external IP), trace privilege escalation through group membership changes, identify service installations for persistence, find process creation events for encryption executable, detect volume shadow copy deletion in System log.</p>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>Windows Event Log Analysis Summary:
+  System: DC01.corp.local (Windows Server 2019)
+  Log Files Analyzed: 15 EVTX files
+  Total Events: 2,456,789
+  Analysis Period: 2024-01-10 to 2024-01-20
+
+  Chainsaw Detections:
+    Critical:  12 (Mimikatz usage, PsExec, log clearing)
+    High:      34 (Network NTLM logons, encoded PowerShell)
+    Medium:    89 (Unusual service installations, scheduled tasks)
+    Low:       234 (Informational)
+
+  Hayabusa Timeline:
+    Total Alerts: 369
+    Unique Rules Triggered: 45
+    Top Rules:
+      - Suspicious NTLM Authentication (34 hits)
+      - PowerShell Download Cradle (12 hits)
+      - Service Installation Suspicious Path (8 hits)
+
+  Critical Findings:
+    2024-01-15 14:32 - RDP brute force (234 failed, 1 success from 203.0.113.45)
+    2024-01-15 14:45 - Admin account created (svcbackup) - Event 4720
+    2024-01-16 02:30 - PsExec service installed on DC01 - Event 4697
+    2024-01-18 03:00 - Security log cleared - Event 1102
+
+  Reports:
+    Chainsaw: /analysis/chainsaw_results/
+    Hayabusa: /analysis/hayabusa_timeline.csv
+    Critical Events: /analysis/critical_events.json</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/digital-forensics">Digital forensics</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>extracting-windows-event-logs-artifacts</code></li>
+<li>MITRE ATT&amp;CK: T1005, T1074, T1119, T1070, T1021</li>
+<li>NIST CSF: RS.AN-03, DE.AE-02, RS.MA-01</li>
+<li>Tools: <a href="/wiki/security-tools#t-chainsaw">Chainsaw</a>, <a href="/wiki/security-tools#t-hayabusa">Hayabusa</a>, <a href="/wiki/security-tools#t-evtxecmd">EvtxECmd</a>, <a href="/wiki/security-tools#t-python-evtx">python-evtx</a>, <a href="/wiki/security-tools#t-logparser">LogParser</a>, <a href="/wiki/security-tools#t-event-log-explorer">Event Log Explorer</a>, <a href="/wiki/security-tools#t-kape">KAPE</a>, <a href="/wiki/security-tools#t-velociraptor">Velociraptor</a></li>
+<li><a href="/skills/extracting-windows-event-logs-artifacts/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/generating-forensic-timelines-with-hayabusa">Generating Forensic Timelines with Hayabusa</a></li><li><a href="/wiki/guides/hunting-evtx-with-chainsaw">Hunting EVTX with Chainsaw</a></li><li><a href="/wiki/guides/detecting-living-off-the-land-with-lolbas">Detecting Living Off the Land with LOLBAS</a></li><li><a href="/wiki/guides/hunting-for-anomalous-powershell-execution">Hunting for Anomalous PowerShell Execution</a></li><li><a href="/wiki/guides/detecting-rdp-brute-force-attacks">Detecting RDP Brute Force Attacks</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

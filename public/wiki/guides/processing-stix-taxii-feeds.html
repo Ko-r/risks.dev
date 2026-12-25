@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Processing STIX/TAXII Feeds | risks.dev</title>
+<meta name="description" content="Processes STIX 2.1 threat intelligence bundles delivered via TAXII 2.1 servers, normalizing objects into platform-native schemas and routing them to...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/processing-stix-taxii-feeds">
+<meta property="og:title" content="Processing STIX/TAXII Feeds | risks.dev">
+<meta property="og:description" content="Processes STIX 2.1 threat intelligence bundles delivered via TAXII 2.1 servers, normalizing objects into platform-native schemas and routing them to...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/processing-stix-taxii-feeds">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/threat-intelligence">Threat intelligence</a></nav>
+<h1>Processing STIX/TAXII Feeds</h1>
+<p class="lead">Processes STIX 2.1 threat intelligence bundles delivered via TAXII 2.1 servers, normalizing objects into platform-native schemas and routing them to appropriate consuming systems. Use when onboarding new TAXII collection endpoints, automating bi-directional intelligence sharing with ISACs, or building pipeline validation for malformed STIX bundles. Activates for requests involving OASIS STIX, TAXII server configuration, MISP TAXII, or Cortex XSOAR feed integrations.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-pitfalls">Common Pitfalls</a></li></ul></details>
+<h2 id="s-when-to-use">When to Use</h2>
+<p>Use this skill when:</p>
+<ul>
+<li>Onboarding a new TAXII 2.1 collection from a government feed (CISA AIS, FS-ISAC) or commercial provider</li>
+<li>Validating that ingested STIX bundles conform to the OASIS STIX 2.1 specification before import</li>
+<li>Building automated pipelines that parse STIX relationship objects to reconstruct campaign context</li>
+</ul>
+<p><strong>Do not use</strong> this skill for proprietary vendor feed formats (Recorded Future JSON, CrowdStrike IOC lists) that require vendor-specific parsers rather than STIX processing.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Python 3.9+ with <code>stix2</code> library (pip install stix2) and <code>taxii2-client</code> library</li>
+<li>Network access to TAXII 2.1 server endpoint with valid credentials</li>
+<li>Target TIP or SIEM with import API (MISP, OpenCTI, or Splunk ES)</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-discover-taxii-server-collections">Step 1: Discover TAXII Server Collections</h3>
+<pre tabindex="0"><code>from taxii2client.v21 import Server, as_pages
+
+server = Server(&quot;https://cti.example.com/taxii/&quot;,
+                user=&quot;apiuser&quot;, password=&quot;apikey&quot;)
+api_root = server.api_roots[0]
+for collection in api_root.collections:
+    print(collection.id, collection.title, collection.can_read)</code></pre>
+<p>Select collections relevant to your threat profile. CISA AIS provides collections segmented by sector (financial, energy, healthcare).</p>
+<h3 id="s-step-2-fetch-stix-bundles-with-pagination">Step 2: Fetch STIX Bundles with Pagination</h3>
+<pre tabindex="0"><code>from taxii2client.v21 import Collection
+from datetime import datetime, timedelta, timezone
+
+collection = Collection(
+    &quot;https://cti.example.com/taxii/api1/collections/&lt;id&gt;/objects/&quot;,
+    user=&quot;apiuser&quot;, password=&quot;apikey&quot;)
+
+# Fetch only objects added in the last 24 hours
+added_after = datetime.now(timezone.utc) - timedelta(hours=24)
+for bundle_page in as_pages(collection.get_objects,
+                             added_after=added_after, per_request=100):
+    process_bundle(bundle_page)</code></pre>
+<h3 id="s-step-3-parse-and-validate-stix-objects">Step 3: Parse and Validate STIX Objects</h3>
+<pre tabindex="0"><code>import stix2
+
+def process_bundle(bundle_dict):
+    bundle = stix2.parse(bundle_dict, allow_custom=True)
+    for obj in bundle.objects:
+        if obj.type == &quot;indicator&quot;:
+            validate_indicator(obj)
+        elif obj.type == &quot;threat-actor&quot;:
+            upsert_threat_actor(obj)
+        elif obj.type == &quot;relationship&quot;:
+            link_objects(obj)
+
+def validate_indicator(indicator):
+    required = [&quot;id&quot;, &quot;type&quot;, &quot;spec_version&quot;, &quot;created&quot;,
+                &quot;modified&quot;, &quot;pattern&quot;, &quot;pattern_type&quot;, &quot;valid_from&quot;]
+    for field in required:
+        if not hasattr(indicator, field):
+            raise ValueError(f&quot;Missing required field: {field}&quot;)
+    # Check confidence range
+    if hasattr(indicator, &quot;confidence&quot;):
+        assert 0 &lt;= indicator.confidence &lt;= 100</code></pre>
+<h3 id="s-step-4-route-objects-to-consuming-platforms">Step 4: Route Objects to Consuming Platforms</h3>
+<p>Map STIX object types to destination systems:</p>
+<ul>
+<li><code>indicator</code> objects → SIEM lookup tables and firewall blocklists</li>
+<li><code>malware</code> objects → EDR threat intelligence library</li>
+<li><code>threat-actor</code> / <code>campaign</code> objects → TIP for analyst context</li>
+<li><code>course-of-action</code> objects → Security team wiki or SOAR playbook triggers</li>
+</ul>
+<p>Use TLP marking definitions to enforce sharing restrictions:</p>
+<pre tabindex="0"><code>for marking in obj.get(&quot;object_marking_refs&quot;, []):
+    if &quot;tlp-red&quot; in marking:
+        route_to_restricted_platform_only(obj)</code></pre>
+<h3 id="s-step-5-publish-back-to-taxii-bi-directional-sharing">Step 5: Publish Back to TAXII (Bi-directional Sharing)</h3>
+<pre tabindex="0"><code># Add validated local intelligence back to shared collection
+new_indicator = stix2.Indicator(
+    name=&quot;Malicious C2 Domain&quot;,
+    pattern=&quot;[domain-name:value = 'evil-c2.example.com']&quot;,
+    pattern_type=&quot;stix&quot;,
+    valid_from=&quot;2025-01-15T00:00:00Z&quot;,
+    confidence=80,
+    labels=[&quot;malicious-activity&quot;],
+    object_marking_refs=[&quot;marking-definition--34098fce-860f-479c-ae...&quot;]  # TLP:GREEN
+)
+collection.add_objects(stix2.Bundle(new_indicator))</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>STIX Bundle</strong></td>
+<td>Top-level STIX container object (type: &quot;bundle&quot;) holding any number of STIX Domain Objects (SDOs) and STIX Relationship Objects (SROs)</td>
+</tr>
+<tr>
+<td><strong>SDO</strong></td>
+<td>STIX Domain Object — core intelligence types: indicator, threat-actor, malware, campaign, attack-pattern, course-of-action</td>
+</tr>
+<tr>
+<td><strong>SRO</strong></td>
+<td>STIX Relationship Object — links two SDOs with a labeled relationship (e.g., &quot;uses&quot;, &quot;attributed-to&quot;, &quot;indicates&quot;)</td>
+</tr>
+<tr>
+<td><strong>Pattern Language</strong></td>
+<td>STIX pattern syntax for indicator conditions: <code>[network-traffic:dst_port = 443 AND ipv4-addr:value = '10.0.0.1']</code></td>
+</tr>
+<tr>
+<td><strong>Marking Definition</strong></td>
+<td>STIX object encoding TLP or statement restrictions on intelligence sharing</td>
+</tr>
+<tr>
+<td><strong>added_after</strong></td>
+<td>TAXII 2.1 filter parameter (RFC 3339 timestamp) for incremental polling of new objects</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>stix2 (Python)</strong>: Official OASIS Python library for creating, parsing, and validating STIX 2.0/2.1 objects</li>
+<li><strong>taxii2-client (Python)</strong>: Client library for TAXII 2.0/2.1 server discovery, collection enumeration, and object retrieval</li>
+<li><strong>MISP</strong>: Open-source TIP with native TAXII 2.1 server and client; MISP-TAXII-Server plugin for publishing MISP events</li>
+<li><strong>OpenCTI</strong>: CTI platform with built-in TAXII 2.1 connector; supports STIX 2.1 import/export natively</li>
+<li><strong>Cabby</strong>: Legacy Python TAXII 1.x client for older government feeds still on TAXII 1.1</li>
+</ul>
+<h2 id="s-common-pitfalls">Common Pitfalls</h2>
+<ul>
+<li><strong>Ignoring <code>spec_version</code> field</strong>: STIX 2.0 and 2.1 have incompatible schemas (2.1 adds <code>confidence</code>, <code>object_marking_refs</code> at bundle level). Always check <code>spec_version</code> before parsing.</li>
+<li><strong>No pagination handling</strong>: TAXII servers cap responses at 100–1000 objects per request. Missing pagination (via <code>next</code> link header) causes silent data loss.</li>
+<li><strong>Clock skew on <code>added_after</code></strong>: Server and client time misalignment causes missed objects at interval boundaries. Use UTC exclusively and add 5-minute overlap windows.</li>
+<li><strong>Storing raw STIX blobs without indexing</strong>: Storing bundles as opaque JSON prevents querying by indicator type or campaign. Parse into relational or graph database.</li>
+<li><strong>Sharing TLP:RED content inadvertently</strong>: Automated pipelines must filter marking definitions before routing to any shared platform or SIEM with broad analyst access.</li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/threat-intelligence">Threat intelligence</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>processing-stix-taxii-feeds</code></li>
+<li>MITRE ATT&amp;CK: T1591, T1592, T1593, T1589</li>
+<li>NIST CSF: ID.RA-01, ID.RA-05, DE.CM-01, DE.AE-02</li>
+<li>Tools: <a href="/wiki/security-tools#t-stix2-python">stix2 (Python)</a>, <a href="/wiki/security-tools#t-taxii2-client-python">taxii2-client (Python)</a>, <a href="/wiki/security-tools#t-misp">MISP</a>, <a href="/wiki/security-tools#t-opencti">OpenCTI</a>, <a href="/wiki/security-tools#t-cabby">Cabby</a></li>
+<li><a href="/skills/processing-stix-taxii-feeds/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/implementing-stix-taxii-feed-integration">Implementing STIX/TAXII Feed Integration</a></li><li><a href="/wiki/guides/managing-intelligence-lifecycle">Managing Intelligence Lifecycle</a></li><li><a href="/wiki/guides/building-threat-intelligence-platform">Building Threat Intelligence Platform</a></li><li><a href="/wiki/guides/collecting-threat-intelligence-with-misp">Collecting Threat Intelligence with MISP</a></li><li><a href="/wiki/guides/analyzing-threat-intelligence-feeds">Analyzing Threat Intelligence Feeds</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

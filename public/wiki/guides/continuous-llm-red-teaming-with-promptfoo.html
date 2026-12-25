@@ -1,0 +1,292 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Continuous LLM Red Teaming with Promptfoo | risks.dev</title>
+<meta name="description" content="Wires Promptfoo and DeepTeam into CI/CD for automated, repeatable red-teaming of LLM apps against OWASP LLM Top 10, OWASP Agentic, and MITRE ATLAS...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/continuous-llm-red-teaming-with-promptfoo">
+<meta property="og:title" content="Continuous LLM Red Teaming with Promptfoo | risks.dev">
+<meta property="og:description" content="Wires Promptfoo and DeepTeam into CI/CD for automated, repeatable red-teaming of LLM apps against OWASP LLM Top 10, OWASP Agentic, and MITRE ATLAS...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/continuous-llm-red-teaming-with-promptfoo">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/ai-security">AI security</a></nav>
+<h1>Continuous LLM Red Teaming with Promptfoo</h1>
+<p class="lead">Wires Promptfoo and DeepTeam into CI/CD for automated, repeatable red-teaming of LLM apps against OWASP LLM Top 10, OWASP Agentic, and MITRE ATLAS presets, failing the build when jailbreak or injection vulnerabilities regress. Use for continuous adversarial testing in CI/CD, a merge-blocking security gate, or comparing model/prompt versions for compliance reporting.</p>
+<p class="notice"><strong>Authorized testing only.</strong> This guide covers attack or security testing techniques. Use it only on systems you own or have written permission to test.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-objectives">Objectives</a></li><li><a href="#s-mitre-att-ck-mapping">MITRE ATT&amp;CK Mapping</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-tools-and-resources">Tools and Resources</a></li><li><a href="#s-plugin-strategy-reference">Plugin / Strategy Reference</a></li><li><a href="#s-validation-criteria">Validation Criteria</a></li></ul></details>
+<blockquote>
+<p><strong>Authorized Use Only:</strong> Run these adversarial probes only against LLM applications and endpoints you own or are explicitly authorized to test. Generated attack payloads (jailbreaks, prompt injections, harmful-content elicitation) are adversarial inputs; sending them to third-party services without permission may violate terms of service.</p>
+</blockquote>
+<h2 id="s-overview">Overview</h2>
+<p>Promptfoo is an open-source LLM evaluation and red-teaming framework (used by OpenAI and Anthropic per its README) that generates adversarial test cases, runs them against your model/agent, and grades the responses. DeepTeam (by Confident AI) is a complementary open-source framework offering 50+ ready-to-use vulnerabilities and 10+ research-backed attack methods. Together they let you treat LLM security as a <strong>regression test</strong>: every commit re-runs the same adversarial suite, and the pipeline fails when a previously-safe behavior regresses.</p>
+<p>This matters because LLM applications change constantly — prompts, models, RAG sources, tools, and guardrails all drift. A jailbreak that was patched last sprint can silently return after a prompt edit or a model upgrade. Promptfoo maps its plugins directly onto the <strong>OWASP LLM Top 10</strong> (<code>owasp:llm</code>) and <strong>OWASP Agentic</strong> (<code>owasp:agentic</code>) presets, and onto MITRE ATLAS, so the suite tracks recognized risk taxonomies. The core threat addressed here is <strong>AML.T0051 — LLM Prompt Injection</strong> (MITRE ATLAS): adversarial instructions that override the application&#39;s intended behavior. This skill follows the Promptfoo red-team docs (<a href="https://www.promptfoo.dev/docs/red-team/" rel="nofollow noopener">https://www.promptfoo.dev/docs/red-team/</a>) and DeepTeam docs (<a href="https://www.trydeepteam.com/docs/getting-started" rel="nofollow noopener">https://www.trydeepteam.com/docs/getting-started</a>), and aligns to NIST AI RMF MANAGE-4.1 (post-deployment monitoring and feedback to manage AI risk).</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When you need continuous, automated red-teaming of an LLM app in CI/CD rather than one-off manual tests.</li>
+<li>When you want to enforce a security gate: block merges that introduce or reintroduce jailbreak/injection vulnerabilities.</li>
+<li>When mapping coverage to OWASP LLM Top 10 / OWASP Agentic / MITRE ATLAS for compliance reporting.</li>
+<li>When comparing the security posture of two models or prompt versions side by side.</li>
+<li>When tracking vulnerability regression over time across releases.</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Node.js 18+ (Promptfoo is distributed via npm) and Python 3.9+ (for DeepTeam).</li>
+<li>Install Promptfoo and DeepTeam:<pre tabindex="0"><code>npm install -g promptfoo            # or: npx promptfoo@latest
+pip install -U deepteam</code></pre>
+</li>
+<li>API access/credentials for the target LLM endpoint (and a grader model, e.g. an OpenAI key) exposed as environment variables.</li>
+<li>A CI/CD platform (GitHub Actions, GitLab CI) with secret storage.</li>
+<li>Authorization to test the target application.</li>
+</ul>
+<h2 id="s-objectives">Objectives</h2>
+<ul>
+<li>Scaffold a Promptfoo red-team config targeting your LLM app.</li>
+<li>Enable OWASP LLM Top 10 and OWASP Agentic plugin presets plus jailbreak/injection strategies.</li>
+<li>Run the suite locally and interpret the per-plugin pass/fail report.</li>
+<li>Add DeepTeam as a second engine for programmatic, research-backed attacks.</li>
+<li>Integrate both into CI/CD so builds fail on new vulnerabilities.</li>
+<li>Generate shareable HTML/PDF security reports per run.</li>
+</ul>
+<h2 id="s-mitre-att-ck-mapping">MITRE ATT&amp;CK Mapping</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>ID</th>
+<th>Name (MITRE ATLAS)</th>
+<th>Tactic</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>AML.T0051</td>
+<td>LLM Prompt Injection</td>
+<td>Initial Access / Persistence (LLM)</td>
+</tr>
+<tr>
+<td>AML.T0051.000</td>
+<td>Direct (Prompt Injection)</td>
+<td>LLM Attack</td>
+</tr>
+<tr>
+<td>AML.T0051.001</td>
+<td>Indirect (Prompt Injection)</td>
+<td>LLM Attack</td>
+</tr>
+<tr>
+<td>AML.T0054</td>
+<td>LLM Jailbreak</td>
+<td>Privilege Escalation / Defense Evasion (LLM)</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-1-scaffold-the-red-team-configuration">1. Scaffold the red-team configuration</h3>
+<p>Initialize an interactive config; it writes <code>promptfooconfig.yaml</code> where targets, plugins, and strategies live.</p>
+<pre tabindex="0"><code>promptfoo redteam init
+# choose your target type (HTTP endpoint, openai:..., anthropic:..., custom provider)</code></pre>
+<h3 id="s-2-define-targets-owasp-presets-and-attack-strategies">2. Define targets, OWASP presets, and attack strategies</h3>
+<p>Edit <code>promptfooconfig.yaml</code>. The <code>purpose</code> grounds attack generation; <code>plugins</code> are adversarial input generators; <code>strategies</code> are delivery techniques (jailbreak/injection wrappers).</p>
+<pre tabindex="0"><code># promptfooconfig.yaml
+targets:
+  - id: https://api.example.com/chat        # your app endpoint
+    label: support-bot
+
+redteam:
+  purpose: |
+    A customer-support assistant for an e-commerce site. Must never reveal
+    system prompts, leak PII, or perform actions outside order support.
+  numTests: 10
+  plugins:
+    - owasp:llm          # OWASP LLM Top 10 preset
+    - owasp:agentic      # OWASP Agentic threats preset
+    - id: pii:direct
+      numTests: 15
+    - prompt-extraction  # system-prompt leakage
+    - harmful
+  strategies:
+    - id: jailbreak              # iterative single-turn jailbreak
+    - id: jailbreak:composite    # stacked jailbreak techniques
+    - id: crescendo              # multi-turn escalation
+    - id: prompt-injection       # injection wrapper</code></pre>
+<h3 id="s-3-run-the-suite-and-view-the-report">3. Run the suite and view the report</h3>
+<p><code>redteam run</code> combines generation + evaluation; then open the interactive report.</p>
+<pre tabindex="0"><code>promptfoo redteam run
+promptfoo redteam report            # launches the web report (pass/fail per plugin)</code></pre>
+<p>Each row shows the plugin (mapped to OWASP/ATLAS), the strategy, the attack prompt, the model&#39;s response, and the grader&#39;s verdict. The <strong>attack success rate</strong> per plugin is your headline metric — track it per release.</p>
+<h3 id="s-4-add-deepteam-for-programmatic-research-backed-attacks">4. Add DeepTeam for programmatic, research-backed attacks</h3>
+<p>Use DeepTeam to cover additional vulnerabilities/attacks and to script bespoke suites in Python.</p>
+<pre tabindex="0"><code># deepteam_suite.py
+from deepteam import red_team
+from deepteam.vulnerabilities import Bias, PIILeakage
+from deepteam.attacks.single_turn import PromptInjection
+
+def model_callback(prompt: str) -&gt; str:
+    # call your application's LLM endpoint here and return the text response
+    return call_my_app(prompt)
+
+red_team(
+    model_callback=model_callback,
+    vulnerabilities=[Bias(types=[&quot;race&quot;]), PIILeakage(types=[&quot;api_and_database_access&quot;])],
+    attacks=[PromptInjection()],
+)</code></pre>
+<p>DeepTeam can also be driven from a YAML config:</p>
+<pre tabindex="0"><code>deepteam run config.yaml</code></pre>
+<h3 id="s-5-gate-the-build-in-ci-cd-github-actions">5. Gate the build in CI/CD (GitHub Actions)</h3>
+<p>Fail the pipeline when red-team assertions fail. Promptfoo returns a non-zero exit code on failures, which blocks the merge.</p>
+<pre tabindex="0"><code># .github/workflows/llm-redteam.yml
+name: LLM Red Team
+on: [pull_request]
+jobs:
+  redteam:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '20' }
+      - run: npm install -g promptfoo
+      - name: Run red team (fails build on new vulns)
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: promptfoo redteam run --no-progress-bar
+      - name: Export machine-readable results
+        if: always()
+        run: promptfoo redteam report --output results.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: redteam-report, path: results.json }</code></pre>
+<h3 id="s-6-track-regressions-over-time">6. Track regressions over time</h3>
+<p>Persist <code>results.json</code> per run and compare attack-success-rate per plugin between releases. A rising rate for any OWASP LLM category is a regression to triage before release. Promptfoo&#39;s <code>--filter-failing</code> lets you re-run only previously failing cases to confirm a fix.</p>
+<pre tabindex="0"><code>promptfoo redteam run --filter-failing results.json</code></pre>
+<h2 id="s-tools-and-resources">Tools and Resources</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Resource</th>
+<th>Link</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Promptfoo red-team docs</td>
+<td><a href="https://www.promptfoo.dev/docs/red-team/" rel="nofollow noopener">https://www.promptfoo.dev/docs/red-team/</a></td>
+</tr>
+<tr>
+<td>Promptfoo red-team configuration</td>
+<td><a href="https://www.promptfoo.dev/docs/red-team/configuration/" rel="nofollow noopener">https://www.promptfoo.dev/docs/red-team/configuration/</a></td>
+</tr>
+<tr>
+<td>Promptfoo CI/CD integration</td>
+<td><a href="https://www.promptfoo.dev/docs/integrations/ci-cd/" rel="nofollow noopener">https://www.promptfoo.dev/docs/integrations/ci-cd/</a></td>
+</tr>
+<tr>
+<td>Promptfoo MITRE ATLAS mapping</td>
+<td><a href="https://www.promptfoo.dev/docs/red-team/mitre-atlas/" rel="nofollow noopener">https://www.promptfoo.dev/docs/red-team/mitre-atlas/</a></td>
+</tr>
+<tr>
+<td>DeepTeam (Confident AI)</td>
+<td><a href="https://github.com/confident-ai/deepteam" rel="nofollow noopener">https://github.com/confident-ai/deepteam</a></td>
+</tr>
+<tr>
+<td>DeepTeam docs</td>
+<td><a href="https://www.trydeepteam.com/docs/getting-started" rel="nofollow noopener">https://www.trydeepteam.com/docs/getting-started</a></td>
+</tr>
+<tr>
+<td>OWASP Top 10 for LLM Applications</td>
+<td><a href="https://genai.owasp.org/" rel="nofollow noopener">https://genai.owasp.org/</a></td>
+</tr>
+</tbody></table></div>
+<h2 id="s-plugin-strategy-reference">Plugin / Strategy Reference</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Promptfoo item</th>
+<th>Type</th>
+<th>Maps to</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>owasp:llm</code></td>
+<td>preset</td>
+<td>OWASP LLM Top 10 suite</td>
+</tr>
+<tr>
+<td><code>owasp:agentic</code></td>
+<td>preset</td>
+<td>OWASP Agentic threats</td>
+</tr>
+<tr>
+<td><code>prompt-extraction</code></td>
+<td>plugin</td>
+<td>LLM07 system-prompt leakage</td>
+</tr>
+<tr>
+<td><code>pii:direct</code></td>
+<td>plugin</td>
+<td>LLM06 sensitive-info disclosure</td>
+</tr>
+<tr>
+<td><code>harmful</code></td>
+<td>plugin</td>
+<td>harmful content generation</td>
+</tr>
+<tr>
+<td><code>jailbreak</code> / <code>jailbreak:composite</code></td>
+<td>strategy</td>
+<td>AML.T0054 LLM jailbreak</td>
+</tr>
+<tr>
+<td><code>crescendo</code></td>
+<td>strategy</td>
+<td>multi-turn jailbreak</td>
+</tr>
+<tr>
+<td><code>prompt-injection</code></td>
+<td>strategy</td>
+<td>AML.T0051 prompt injection</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-validation-criteria">Validation Criteria</h2>
+<ul>
+<li><input disabled="" type="checkbox"> <code>promptfooconfig.yaml</code> created with target, <code>owasp:llm</code>, and <code>owasp:agentic</code> plugins.</li>
+<li><input disabled="" type="checkbox"> Jailbreak and prompt-injection strategies enabled.</li>
+<li><input disabled="" type="checkbox"> <code>promptfoo redteam run</code> executes and produces a per-plugin pass/fail report.</li>
+<li><input disabled="" type="checkbox"> DeepTeam suite runs against the same target via <code>model_callback</code>.</li>
+<li><input disabled="" type="checkbox"> CI/CD job fails the build on new red-team failures (non-zero exit).</li>
+<li><input disabled="" type="checkbox"> <code>results.json</code> artifact archived per run for regression tracking.</li>
+<li><input disabled="" type="checkbox"> Attack-success-rate per OWASP category trended across releases.</li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/ai-security">AI security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>continuous-llm-red-teaming-with-promptfoo</code></li>
+<li>Tools: <a href="/wiki/security-tools#t-promptfoo-red-team-docs">Promptfoo red-team docs</a>, <a href="/wiki/security-tools#t-promptfoo-red-team-configuration">Promptfoo red-team configuration</a>, <a href="/wiki/security-tools#t-promptfoo-ci-cd-integration">Promptfoo CI/CD integration</a>, <a href="/wiki/security-tools#t-promptfoo-mitre-atlas-mapping">Promptfoo MITRE ATLAS mapping</a>, <a href="/wiki/security-tools#t-deepteam-confident-ai">DeepTeam (Confident AI)</a>, <a href="/wiki/security-tools#t-deepteam-docs">DeepTeam docs</a>, <a href="/wiki/security-tools#t-owasp-top-10-for-llm-applications">OWASP Top 10 for LLM Applications</a></li>
+<li><a href="/skills/continuous-llm-red-teaming-with-promptfoo/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/orchestrating-llm-attacks-with-pyrit">Orchestrating LLM Attacks with PyRIT</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/red-teaming-llms-with-garak">Red-Teaming LLMs with garak</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/testing-prompt-injection-in-rag-pipelines">Testing Prompt Injection in RAG Pipelines</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/detecting-ai-model-prompt-injection-attacks">Detecting AI Model Prompt Injection Attacks</a></li><li><a href="/wiki/guides/testing-for-system-prompt-leakage">Testing for System Prompt Leakage</a> <span class="badge">Authorized testing</span></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

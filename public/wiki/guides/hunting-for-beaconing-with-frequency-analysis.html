@@ -1,0 +1,258 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hunting for Beaconing with Frequency Analysis | risks.dev</title>
+<meta name="description" content="Identify command-and-control beaconing patterns in network traffic by applying statistical frequency analysis, jitter calculation, and coefficient of...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/hunting-for-beaconing-with-frequency-analysis">
+<meta property="og:title" content="Hunting for Beaconing with Frequency Analysis | risks.dev">
+<meta property="og:description" content="Identify command-and-control beaconing patterns in network traffic by applying statistical frequency analysis, jitter calculation, and coefficient of...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/hunting-for-beaconing-with-frequency-analysis">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/threat-hunting">Threat hunting</a></nav>
+<h1>Hunting for Beaconing with Frequency Analysis</h1>
+<p class="lead">Identify command-and-control beaconing patterns in network traffic by applying statistical frequency analysis, jitter calculation, and coefficient of variation scoring to detect periodic callbacks from compromised endpoints.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-detection-queries">Detection Queries</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 20, 2026: rewrote a Sigma rule in the current correlation format, because current Sigma tools reject the old one.</p>
+</blockquote>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When proactively searching for compromised endpoints calling back to C2 infrastructure</li>
+<li>After threat intelligence reports indicate active C2 frameworks targeting your sector</li>
+<li>When network logs show periodic outbound connections to unfamiliar destinations</li>
+<li>During purple team exercises validating C2 detection capabilities</li>
+<li>When investigating a potential breach and need to identify active C2 channels</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Network proxy/firewall logs with timestamps and destination data (minimum 24 hours)</li>
+<li>Zeek conn.log, dns.log, and ssl.log or equivalent NetFlow/IPFIX data</li>
+<li>SIEM platform with statistical analysis capability (Splunk, Elastic, Microsoft Sentinel)</li>
+<li>RITA (Real Intelligence Threat Analytics) or AC-Hunter for automated beacon analysis</li>
+<li>Threat intelligence feeds for domain/IP reputation enrichment</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<ol>
+<li><strong>Define Beacon Parameters</strong>: Establish detection thresholds -- coefficient of variation (CV) below 0.20 indicates strong periodicity, minimum 50 connections over 24 hours, average interval between 30 seconds and 24 hours.</li>
+<li><strong>Collect Network Telemetry</strong>: Aggregate proxy logs, DNS queries, firewall connection logs, and Zeek metadata into the analysis platform.</li>
+<li><strong>Calculate Connection Intervals</strong>: For each source-destination pair, compute the time delta between consecutive connections and derive mean interval, standard deviation, and CV.</li>
+<li><strong>Apply Jitter Analysis</strong>: Sophisticated C2 frameworks like Cobalt Strike add jitter (randomness) to beacon intervals. The Sunburst backdoor beaconed every 15 minutes plus/minus 90 seconds. Analyze jitter patterns to detect even randomized beaconing.</li>
+<li><strong>Filter Legitimate Periodic Traffic</strong>: Exclude known-good beaconing sources including Windows Update, antivirus definition updates, NTP synchronization, SaaS heartbeat services, and CDN health checks.</li>
+<li><strong>Analyze Data Size Consistency</strong>: C2 heartbeat packets typically have consistent payload sizes. Calculate the CV of bytes transferred per connection -- low variance suggests automated communication.</li>
+<li><strong>Enrich with Threat Intelligence</strong>: Check identified beaconing destinations against VirusTotal, WHOIS registration data (flag domains under 30 days old), certificate transparency logs, and passive DNS history.</li>
+<li><strong>Correlate with Endpoint Telemetry</strong>: Map beaconing source IPs to endpoint hostnames via DHCP logs, then correlate with process creation events (Sysmon Event ID 1, 3) to identify the responsible process.</li>
+<li><strong>Score and Prioritize</strong>: Assign risk scores based on CV value, domain age, TI matches, data size consistency, and suspicious port usage. Escalate high-confidence findings.</li>
+</ol>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Concept</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>T1071.001</td>
+<td>Application Layer Protocol: Web Protocols -- HTTP/HTTPS beaconing</td>
+</tr>
+<tr>
+<td>T1071.004</td>
+<td>Application Layer Protocol: DNS -- DNS-based C2 tunneling</td>
+</tr>
+<tr>
+<td>T1573</td>
+<td>Encrypted Channel -- TLS/SSL encrypted C2 communication</td>
+</tr>
+<tr>
+<td>T1568.002</td>
+<td>Dynamic Resolution: Domain Generation Algorithms</td>
+</tr>
+<tr>
+<td>Coefficient of Variation</td>
+<td>Standard deviation divided by mean; values below 0.20 indicate periodicity</td>
+</tr>
+<tr>
+<td>Jitter</td>
+<td>Random variation added to beacon interval to evade detection</td>
+</tr>
+<tr>
+<td>RITA Beacon Score</td>
+<td>Composite score from connection regularity, data size consistency, and connection count</td>
+</tr>
+<tr>
+<td>JA3/JA4 Fingerprinting</td>
+<td>TLS client fingerprinting to identify C2 framework signatures</td>
+</tr>
+<tr>
+<td>Fast-Flux DNS</td>
+<td>Rapidly changing DNS resolution used to protect C2 infrastructure</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Tool</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>RITA (Real Intelligence Threat Analytics)</td>
+<td>Automated beacon scoring from Zeek logs</td>
+</tr>
+<tr>
+<td>AC-Hunter</td>
+<td>Commercial threat hunting platform with beacon detection</td>
+</tr>
+<tr>
+<td>Splunk</td>
+<td>SPL-based statistical beacon analysis with streamstats</td>
+</tr>
+<tr>
+<td>Elastic Security</td>
+<td>ML anomaly detection for periodic network behavior</td>
+</tr>
+<tr>
+<td>Zeek</td>
+<td>Network metadata collection (conn.log, dns.log, ssl.log)</td>
+</tr>
+<tr>
+<td>Suricata</td>
+<td>Network IDS with JA3/JA4 TLS fingerprint extraction</td>
+</tr>
+<tr>
+<td>FLARE</td>
+<td>C2 profile and beacon pattern detection</td>
+</tr>
+<tr>
+<td>VirusTotal</td>
+<td>Domain and IP reputation enrichment</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-detection-queries">Detection Queries</h2>
+<h3 id="s-splunk-http-s-beacon-frequency-analysis">Splunk -- HTTP/S Beacon Frequency Analysis</h3>
+<pre tabindex="0"><code>index=proxy OR index=firewall
+| where NOT match(dest, &quot;(?i)(microsoft|google|amazonaws|cloudflare|akamai)&quot;)
+| bin _time span=1s
+| stats count by src_ip dest _time
+| streamstats current=f last(_time) as prev_time by src_ip dest
+| eval interval=_time-prev_time
+| stats count avg(interval) as avg_interval stdev(interval) as stdev_interval
+  min(interval) as min_interval max(interval) as max_interval by src_ip dest
+| where count &gt; 50
+| eval cv=stdev_interval/avg_interval
+| where cv &lt; 0.20 AND avg_interval &gt; 30 AND avg_interval &lt; 86400
+| sort cv
+| table src_ip dest count avg_interval stdev_interval cv</code></pre>
+<h3 id="s-kql-microsoft-sentinel-beacon-detection">KQL -- Microsoft Sentinel Beacon Detection</h3>
+<pre tabindex="0"><code>DeviceNetworkEvents
+| where Timestamp &gt; ago(24h)
+| where RemoteIPType == &quot;Public&quot;
+| summarize ConnectionTimes=make_list(Timestamp), Count=count() by DeviceName, RemoteIP, RemoteUrl
+| where Count &gt; 50
+| extend Intervals = array_sort_asc(ConnectionTimes)
+| mv-apply Intervals on (
+    extend NextTime = next(Intervals)
+    | where isnotempty(NextTime)
+    | extend IntervalSec = datetime_diff('second', NextTime, Intervals)
+    | summarize AvgInterval=avg(IntervalSec), StdDev=stdev(IntervalSec)
+)
+| extend CV = StdDev / AvgInterval
+| where CV &lt; 0.2 and AvgInterval &gt; 30
+| sort by CV asc</code></pre>
+<h3 id="s-sigma-rule-beaconing-pattern-detection">Sigma Rule -- Beaconing Pattern Detection</h3>
+<pre tabindex="0"><code>title: Proxy Connection to an External Address
+name: external_proxy_connection
+status: experimental
+logsource:
+    category: proxy
+detection:
+    internal:
+        dst_ip|cidr:
+            - '10.0.0.0/8'
+            - '172.16.0.0/12'
+            - '192.168.0.0/16'
+    condition: not internal
+level: informational
+---
+title: Potential C2 Beaconing Pattern Detected
+status: experimental
+correlation:
+    type: event_count
+    rules:
+        - external_proxy_connection
+    group-by:
+        - src_ip
+        - dst_ip
+    timespan: 24h
+    condition:
+        gt: 50
+level: medium
+tags:
+    - attack.command_and_control
+    - attack.t1071.001</code></pre>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<ol>
+<li><strong>Cobalt Strike Beacon</strong>: Default 60-second interval with configurable 0-50% jitter over HTTPS. Malleable C2 profiles can mimic legitimate traffic patterns.</li>
+<li><strong>Sunburst/SUNSPOT</strong>: 12-14 day dormancy period, then beaconing every 12-14 minutes with randomized jitter, designed to evade frequency analysis.</li>
+<li><strong>DNS Tunneling C2</strong>: Encoded data exfiltration via DNS TXT/CNAME queries to attacker-controlled domains, detectable via high subdomain entropy and query volume.</li>
+<li><strong>Sliver C2</strong>: Modern C2 framework with HTTPS, mTLS, and WireGuard protocols, configurable beacon intervals with built-in jitter support.</li>
+<li><strong>Legitimate Service Abuse</strong>: C2 communication over Slack, Discord, Telegram, or cloud storage APIs, making destination-based filtering ineffective.</li>
+</ol>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>Hunt ID: TH-BEACON-[DATE]-[SEQ]
+Source IP: [Internal IP]
+Source Host: [Hostname from DHCP/DNS]
+Destination: [Domain/IP]
+Protocol: [HTTP/HTTPS/DNS]
+Beacon Interval: [Average seconds]
+Jitter Estimate: [Percentage]
+Coefficient of Variation: [CV value]
+Connection Count: [Total connections in window]
+Data Size CV: [Payload consistency metric]
+Domain Age: [Days since registration]
+TI Match: [Yes/No -- source]
+Risk Score: [0-100]
+Risk Level: [Critical/High/Medium/Low]
+Indicators: [List of triggered risk factors]</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/threat-hunting">Threat hunting</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>hunting-for-beaconing-with-frequency-analysis</code></li>
+<li>MITRE ATT&amp;CK: T1046, T1057, T1082, T1083, T1071</li>
+<li>NIST CSF: DE.CM-01, DE.AE-02, DE.AE-07, ID.RA-05</li>
+<li>Tools: <a href="/wiki/security-tools#t-rita-real-intelligence-threat-analytics">RITA (Real Intelligence Threat Analytics)</a>, <a href="/wiki/security-tools#t-ac-hunter">AC-Hunter</a>, <a href="/wiki/security-tools#t-splunk">Splunk</a>, <a href="/wiki/security-tools#t-elastic-security">Elastic Security</a>, <a href="/wiki/security-tools#t-zeek">Zeek</a>, <a href="/wiki/security-tools#t-suricata">Suricata</a>, <a href="/wiki/security-tools#t-flare">FLARE</a>, <a href="/wiki/security-tools#t-virustotal">VirusTotal</a></li>
+<li><a href="/skills/hunting-for-beaconing-with-frequency-analysis/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/hunting-for-command-and-control-beaconing">Hunting for Command and Control Beaconing</a></li><li><a href="/wiki/guides/hunting-for-domain-fronting-c2-traffic">Hunting for Domain Fronting C2 Traffic</a></li><li><a href="/wiki/guides/analyzing-cobaltstrike-malleable-c2-profiles">Analyzing CobaltStrike Malleable C2 Profiles</a></li><li><a href="/wiki/guides/analyzing-dns-logs-for-exfiltration">Analyzing DNS Logs for Exfiltration</a></li><li><a href="/wiki/guides/analyzing-network-covert-channels-in-malware">Analyzing Network Covert Channels in Malware</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

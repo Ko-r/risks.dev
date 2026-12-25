@@ -1,0 +1,381 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Detecting Shadow API Endpoints | risks.dev</title>
+<meta name="description" content="Discover and inventory shadow API endpoints that operate outside documented OpenAPI/Swagger specs, using traffic analysis against API gateways (Kong,...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/detecting-shadow-api-endpoints">
+<meta property="og:title" content="Detecting Shadow API Endpoints | risks.dev">
+<meta property="og:description" content="Discover and inventory shadow API endpoints that operate outside documented OpenAPI/Swagger specs, using traffic analysis against API gateways (Kong,...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/detecting-shadow-api-endpoints">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/api-security">API security</a></nav>
+<h1>Detecting Shadow API Endpoints</h1>
+<p class="lead">Discover and inventory shadow API endpoints that operate outside documented OpenAPI/Swagger specs, using traffic analysis against API gateways (Kong, AWS API Gateway, Envoy), cloud configuration scanning, and source code repository mining for undocumented routes. Use when assessing API attack surface, auditing for forgotten test environments or deprecated API versions still running, or building an API registration governance policy.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-detection-methods">Detection Methods</a></li><li><a href="#s-prevention-and-governance">Prevention and Governance</a></li><li><a href="#s-references">References</a></li></ul></details>
+<h2 id="s-overview">Overview</h2>
+<p>Shadow APIs are API endpoints operating within an organization&#39;s environment that are not tracked, documented, or secured. They emerge from rapid development cycles, forgotten test environments, deprecated API versions left running, third-party integrations, or developer side projects deployed without governance. Shadow APIs bypass authentication and monitoring controls, creating hidden entry points for attackers. Studies show that up to 30% of API endpoints in large organizations are undocumented, making shadow API detection a critical component of API security posture management.</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When investigating security incidents that require detecting shadow api endpoints</li>
+<li>When building detection rules or threat hunting queries for this domain</li>
+<li>When SOC analysts need structured procedures for this analysis type</li>
+<li>When validating security monitoring coverage for related attack techniques</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>API gateway or reverse proxy with traffic logging (Kong, AWS API Gateway, Envoy)</li>
+<li>Network traffic capture capability (packet broker, port mirroring)</li>
+<li>Access to source code repositories and CI/CD pipeline configurations</li>
+<li>Cloud provider access for configuration scanning (AWS, GCP, Azure)</li>
+<li>API documentation inventory (OpenAPI specs, Swagger docs)</li>
+<li>Python 3.8+ for custom discovery tooling</li>
+</ul>
+<h2 id="s-detection-methods">Detection Methods</h2>
+<h3 id="s-1-traffic-analysis-and-comparison">1. Traffic Analysis and Comparison</h3>
+<p>Compare live API traffic against documented OpenAPI specifications to identify undocumented endpoints:</p>
+<pre tabindex="0"><code>#!/usr/bin/env python3
+&quot;&quot;&quot;Shadow API Endpoint Detector
+
+Compares observed API traffic patterns against documented
+OpenAPI specifications to identify undocumented (shadow) endpoints.
+&quot;&quot;&quot;
+
+import json
+import re
+import yaml
+import sys
+from collections import defaultdict
+from datetime import datetime
+from typing import Dict, List, Set, Tuple, Optional
+from dataclasses import dataclass, field
+
+@dataclass
+class DiscoveredEndpoint:
+    method: str
+    path_pattern: str
+    first_seen: str
+    last_seen: str
+    request_count: int
+    source_ips: Set[str] = field(default_factory=set)
+    status_codes: Set[int] = field(default_factory=set)
+    has_auth_header: bool = False
+    documented: bool = False
+
+class ShadowAPIDetector:
+    # Common patterns for parameterized path segments
+    PARAM_PATTERNS = [
+        (re.compile(r'/\d+'), '/{id}'),
+        (re.compile(r'/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'), '/{uuid}'),
+        (re.compile(r'/[a-zA-Z0-9]{20,40}'), '/{token}'),
+    ]
+
+    def __init__(self):
+        self.documented_endpoints: Set[Tuple[str, str]] = set()
+        self.discovered_endpoints: Dict[Tuple[str, str], DiscoveredEndpoint] = {}
+
+    def load_openapi_spec(self, spec_path: str):
+        &quot;&quot;&quot;Load documented endpoints from OpenAPI specification.&quot;&quot;&quot;
+        with open(spec_path, 'r') as f:
+            if spec_path.endswith('.json'):
+                spec = json.load(f)
+            else:
+                spec = yaml.safe_load(f)
+
+        paths = spec.get('paths', {})
+        for path, methods in paths.items():
+            # Normalize OpenAPI path parameters
+            normalized_path = re.sub(r'\{[^}]+\}', '{id}', path)
+            for method in methods:
+                if method.upper() in ('GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'HEAD', 'OPTIONS'):
+                    self.documented_endpoints.add((method.upper(), normalized_path))
+
+        print(f&quot;Loaded {len(self.documented_endpoints)} documented endpoints from {spec_path}&quot;)
+
+    def normalize_path(self, path: str) -&gt; str:
+        &quot;&quot;&quot;Normalize an observed path by replacing dynamic segments with placeholders.&quot;&quot;&quot;
+        # Remove query string
+        path = path.split('?')[0]
+
+        for pattern, replacement in self.PARAM_PATTERNS:
+            path = pattern.sub(replacement, path)
+
+        return path
+
+    def process_access_log(self, log_file: str, log_format: str = &quot;common&quot;):
+        &quot;&quot;&quot;Process API access logs to discover endpoints.&quot;&quot;&quot;
+        patterns = {
+            &quot;common&quot;: re.compile(
+                r'(?P&lt;ip&gt;[\d.]+)\s+\S+\s+\S+\s+\[(?P&lt;time&gt;[^\]]+)\]\s+'
+                r'&quot;(?P&lt;method&gt;\w+)\s+(?P&lt;path&gt;\S+)\s+\S+&quot;\s+(?P&lt;status&gt;\d+)'
+            ),
+            &quot;json&quot;: None  # Handle JSON logs separately
+        }
+
+        with open(log_file, 'r') as f:
+            for line in f:
+                if log_format == &quot;json&quot;:
+                    try:
+                        entry = json.loads(line)
+                        method = entry.get('method', entry.get('http_method', ''))
+                        path = entry.get('path', entry.get('uri', ''))
+                        status = int(entry.get('status', entry.get('status_code', 0)))
+                        ip = entry.get('remote_addr', entry.get('client_ip', ''))
+                        timestamp = entry.get('timestamp', entry.get('@timestamp', ''))
+                        has_auth = bool(entry.get('authorization', entry.get('auth_header', '')))
+                    except json.JSONDecodeError:
+                        continue
+                else:
+                    match = patterns[log_format].match(line)
+                    if not match:
+                        continue
+                    method = match.group('method')
+                    path = match.group('path')
+                    status = int(match.group('status'))
+                    ip = match.group('ip')
+                    timestamp = match.group('time')
+                    has_auth = 'Authorization' in line
+
+                # Only process API paths
+                if not path.startswith('/api') and not path.startswith('/v'):
+                    continue
+
+                normalized = self.normalize_path(path)
+                key = (method.upper(), normalized)
+
+                if key not in self.discovered_endpoints:
+                    self.discovered_endpoints[key] = DiscoveredEndpoint(
+                        method=method.upper(),
+                        path_pattern=normalized,
+                        first_seen=timestamp,
+                        last_seen=timestamp,
+                        request_count=0,
+                        documented=(key in self.documented_endpoints)
+                    )
+
+                endpoint = self.discovered_endpoints[key]
+                endpoint.request_count += 1
+                endpoint.last_seen = timestamp
+                endpoint.source_ips.add(ip)
+                endpoint.status_codes.add(status)
+                if has_auth:
+                    endpoint.has_auth_header = True
+
+    def identify_shadow_apis(self) -&gt; List[DiscoveredEndpoint]:
+        &quot;&quot;&quot;Identify endpoints that are not in the documented specification.&quot;&quot;&quot;
+        shadows = []
+        for key, endpoint in self.discovered_endpoints.items():
+            if not endpoint.documented:
+                shadows.append(endpoint)
+
+        # Sort by request count descending (most active shadows first)
+        shadows.sort(key=lambda e: e.request_count, reverse=True)
+        return shadows
+
+    def classify_risk(self, endpoint: DiscoveredEndpoint) -&gt; str:
+        &quot;&quot;&quot;Classify the risk level of a shadow endpoint.&quot;&quot;&quot;
+        risk_score = 0
+
+        # No authentication observed
+        if not endpoint.has_auth_header:
+            risk_score += 3
+
+        # High traffic volume
+        if endpoint.request_count &gt; 1000:
+            risk_score += 2
+        elif endpoint.request_count &gt; 100:
+            risk_score += 1
+
+        # Multiple source IPs (wider exposure)
+        if len(endpoint.source_ips) &gt; 10:
+            risk_score += 2
+
+        # Successful responses (endpoint is functional)
+        if 200 in endpoint.status_codes or 201 in endpoint.status_codes:
+            risk_score += 1
+
+        # Write operations are higher risk
+        if endpoint.method in ('POST', 'PUT', 'DELETE', 'PATCH'):
+            risk_score += 2
+
+        # Sensitive path patterns
+        sensitive_patterns = ['admin', 'internal', 'debug', 'test', 'backup',
+                            'config', 'health', 'metrics', 'graphql', 'console']
+        for pattern in sensitive_patterns:
+            if pattern in endpoint.path_pattern.lower():
+                risk_score += 3
+                break
+
+        if risk_score &gt;= 8:
+            return &quot;CRITICAL&quot;
+        elif risk_score &gt;= 5:
+            return &quot;HIGH&quot;
+        elif risk_score &gt;= 3:
+            return &quot;MEDIUM&quot;
+        return &quot;LOW&quot;
+
+    def generate_report(self) -&gt; dict:
+        &quot;&quot;&quot;Generate a comprehensive shadow API discovery report.&quot;&quot;&quot;
+        shadows = self.identify_shadow_apis()
+        total_documented = len(self.documented_endpoints)
+        total_discovered = len(self.discovered_endpoints)
+
+        report = {
+            &quot;scan_date&quot;: datetime.now().isoformat(),
+            &quot;summary&quot;: {
+                &quot;documented_endpoints&quot;: total_documented,
+                &quot;total_discovered_endpoints&quot;: total_discovered,
+                &quot;shadow_endpoints&quot;: len(shadows),
+                &quot;shadow_ratio&quot;: f&quot;{len(shadows)/max(total_discovered,1)*100:.1f}%&quot;,
+            },
+            &quot;shadow_endpoints&quot;: []
+        }
+
+        for endpoint in shadows:
+            risk = self.classify_risk(endpoint)
+            report[&quot;shadow_endpoints&quot;].append({
+                &quot;method&quot;: endpoint.method,
+                &quot;path&quot;: endpoint.path_pattern,
+                &quot;risk_level&quot;: risk,
+                &quot;request_count&quot;: endpoint.request_count,
+                &quot;unique_sources&quot;: len(endpoint.source_ips),
+                &quot;authenticated&quot;: endpoint.has_auth_header,
+                &quot;status_codes&quot;: sorted(endpoint.status_codes),
+                &quot;first_seen&quot;: endpoint.first_seen,
+                &quot;last_seen&quot;: endpoint.last_seen,
+            })
+
+        return report
+
+
+def main():
+    detector = ShadowAPIDetector()
+
+    # Load documented API specifications
+    spec_files = sys.argv[1:] if len(sys.argv) &gt; 1 else [&quot;openapi.yaml&quot;]
+    for spec in spec_files:
+        if spec.endswith(('.yaml', '.yml', '.json')):
+            detector.load_openapi_spec(spec)
+
+    # Process access logs
+    detector.process_access_log(&quot;/var/log/api/access.log&quot;)
+
+    report = detector.generate_report()
+
+    print(f&quot;\n{'='*60}&quot;)
+    print(f&quot;SHADOW API DISCOVERY REPORT&quot;)
+    print(f&quot;{'='*60}&quot;)
+    print(f&quot;Documented: {report['summary']['documented_endpoints']}&quot;)
+    print(f&quot;Discovered: {report['summary']['total_discovered_endpoints']}&quot;)
+    print(f&quot;Shadow: {report['summary']['shadow_endpoints']} ({report['summary']['shadow_ratio']})&quot;)
+    print()
+
+    for ep in report[&quot;shadow_endpoints&quot;]:
+        risk_marker = {&quot;CRITICAL&quot;: &quot;[!!!]&quot;, &quot;HIGH&quot;: &quot;[!!]&quot;, &quot;MEDIUM&quot;: &quot;[!]&quot;, &quot;LOW&quot;: &quot;[.]&quot;}
+        print(f&quot;  {risk_marker.get(ep['risk_level'], '[?]')} {ep['method']} {ep['path']}&quot;)
+        print(f&quot;      Risk: {ep['risk_level']} | Requests: {ep['request_count']} | Auth: {ep['authenticated']}&quot;)
+
+    # Save full report
+    with open(&quot;shadow_api_report.json&quot;, &quot;w&quot;) as f:
+        json.dump(report, f, indent=2, default=str)
+    print(f&quot;\nFull report saved to shadow_api_report.json&quot;)
+
+
+if __name__ == &quot;__main__&quot;:
+    main()</code></pre>
+<h3 id="s-2-cloud-configuration-scanning">2. Cloud Configuration Scanning</h3>
+<pre tabindex="0"><code># AWS: Discover API Gateway endpoints not in documentation
+aws apigateway get-rest-apis --query 'items[*].[name,id]' --output table
+
+# List all routes for each API
+aws apigatewayv2 get-apis --query 'Items[*].[Name,ApiId,ProtocolType]' --output table
+
+# AWS Lambda function URLs (potential shadow APIs)
+aws lambda list-function-url-configs --function-name &quot;*&quot; 2&gt;/dev/null
+
+# Find ALB listener rules routing to undocumented backends
+aws elbv2 describe-rules --listener-arn $LISTENER_ARN \
+  --query 'Rules[*].[Priority,Conditions[0].Values[0],Actions[0].TargetGroupArn]'</code></pre>
+<h3 id="s-3-source-code-repository-mining">3. Source Code Repository Mining</h3>
+<pre tabindex="0"><code># Search for undocumented route definitions in source code
+# Express.js routes
+grep -rn &quot;app\.\(get\|post\|put\|delete\|patch\)&quot; --include=&quot;*.js&quot; --include=&quot;*.ts&quot; src/
+
+# Flask/Django routes
+grep -rn &quot;@app\.route\|@api\.route\|path(&quot; --include=&quot;*.py&quot; src/
+
+# Spring Boot endpoints
+grep -rn &quot;@\(Get\|Post\|Put\|Delete\|Patch\)Mapping\|@RequestMapping&quot; --include=&quot;*.java&quot; src/
+
+# Compare found routes against OpenAPI specification
+diff &lt;(grep -roh &quot;'/api/[^']*'&quot; src/ | sort -u) \
+     &lt;(yq '.paths | keys[]' openapi.yaml | sort -u)</code></pre>
+<h2 id="s-prevention-and-governance">Prevention and Governance</h2>
+<h3 id="s-api-registration-gateway-policy">API Registration Gateway Policy</h3>
+<pre tabindex="0"><code># Kong plugin configuration - reject unregistered routes
+plugins:
+  - name: request-validator
+    config:
+      allowed_content_types:
+        - application/json
+      body_schema: null
+  - name: pre-function
+    config:
+      access:
+        - |
+          -- Block requests to unregistered endpoints
+          local registered = kong.cache:get(&quot;registered_endpoints&quot;)
+          local path = kong.request.get_path()
+          local method = kong.request.get_method()
+          local key = method .. &quot;:&quot; .. path
+          if not registered[key] then
+            kong.log.warn(&quot;Shadow API access attempt: &quot;, key)
+            return kong.response.exit(404, {error = &quot;Endpoint not registered&quot;})
+          end</code></pre>
+<h2 id="s-references">References</h2>
+<ul>
+<li>APIsec Shadow API Best Practices: <a href="https://www.apisec.ai/blog/secure-your-shadow-apis-best-practices-for-api-discovery" rel="nofollow noopener">https://www.apisec.ai/blog/secure-your-shadow-apis-best-practices-for-api-discovery</a></li>
+<li>Wiz Shadow API Guide: <a href="https://www.wiz.io/academy/api-security/shadow-api" rel="nofollow noopener">https://www.wiz.io/academy/api-security/shadow-api</a></li>
+<li>Checkmarx Shadow and Zombie APIs: <a href="https://checkmarx.com/learn/api-security/shadow-zombie-apis-undocumented-api-vulnerabilities-threaten-security-posture/" rel="nofollow noopener">https://checkmarx.com/learn/api-security/shadow-zombie-apis-undocumented-api-vulnerabilities-threaten-security-posture/</a></li>
+<li>Treblle Shadow API Tools: <a href="https://treblle.com/blog/top-tools-for-detecting-shadow-apis-and-how-treblle-differs" rel="nofollow noopener">https://treblle.com/blog/top-tools-for-detecting-shadow-apis-and-how-treblle-differs</a></li>
+<li>SecureLayer7 Shadow APIs: <a href="https://blog.securelayer7.net/shadow-apis-explained-risks-detection-and-prevention/" rel="nofollow noopener">https://blog.securelayer7.net/shadow-apis-explained-risks-detection-and-prevention/</a></li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/api-security">API security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>detecting-shadow-api-endpoints</code></li>
+<li>MITRE ATT&amp;CK: T1190, T1133, T1526, T1213</li>
+<li>NIST CSF: PR.PS-01, ID.RA-01, PR.DS-10, DE.CM-01</li>
+<li><a href="/skills/detecting-shadow-api-endpoints/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/implementing-api-security-posture-management">Implementing API Security Posture Management</a></li><li><a href="/wiki/guides/performing-api-inventory-and-discovery">Performing API Inventory and Discovery</a></li><li><a href="/wiki/guides/detecting-api-enumeration-attacks">Detecting API Enumeration Attacks</a></li><li><a href="/wiki/guides/detecting-broken-object-property-level-authorization">Detecting Broken Object Property Level Authorization</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/exploiting-api-injection-vulnerabilities">Exploiting API Injection Vulnerabilities</a> <span class="badge">Authorized testing</span></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

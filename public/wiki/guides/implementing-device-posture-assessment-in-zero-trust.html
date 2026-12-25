@@ -1,0 +1,469 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Implementing Device Posture Assessment in Zero Trust | risks.dev</title>
+<meta name="description" content="Implements device posture assessment as a zero trust access control by integrating endpoint health signals from CrowdStrike ZTA, Microsoft Intune, and...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/implementing-device-posture-assessment-in-zero-trust">
+<meta property="og:title" content="Implementing Device Posture Assessment in Zero Trust | risks.dev">
+<meta property="og:description" content="Implements device posture assessment as a zero trust access control by integrating endpoint health signals from CrowdStrike ZTA, Microsoft Intune, and...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/implementing-device-posture-assessment-in-zero-trust">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/zero-trust-architecture">Zero trust architecture</a></nav>
+<h1>Implementing Device Posture Assessment in Zero Trust</h1>
+<p class="lead">Implements device posture assessment as a zero trust access control by integrating endpoint health signals from CrowdStrike ZTA, Microsoft Intune, and Jamf into conditional access policies that enforce compliance before granting access. Use when requiring device health checks before app access, wiring posture signals into conditional access, or implementing the CISA Zero Trust device pillar.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 19, 2026: moved the Linux and macOS commands out of the PowerShell example.</p>
+</blockquote>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When enforcing device health as a prerequisite for accessing corporate applications</li>
+<li>When integrating CrowdStrike ZTA scores, Intune compliance, or Jamf device status into access decisions</li>
+<li>When implementing CISA Zero Trust Maturity Model device pillar requirements</li>
+<li>When building conditional access policies that adapt based on real-time endpoint security posture</li>
+<li>When detecting and blocking access from compromised, unmanaged, or non-compliant devices</li>
+</ul>
+<p><strong>Do not use</strong> for IoT or headless devices that cannot run posture agents, as a standalone security control without identity verification, or when real-time posture data is unavailable and stale compliance data would create false trust.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Endpoint Detection and Response (EDR): CrowdStrike Falcon with ZTA module, or Microsoft Defender for Endpoint</li>
+<li>Mobile Device Management (MDM): Microsoft Intune, Jamf Pro, or VMware Workspace ONE</li>
+<li>Identity Provider: Microsoft Entra ID, Okta, or Ping Identity with conditional access capability</li>
+<li>ZTNA Platform: Zscaler ZPA, Cloudflare Access, Palo Alto Prisma Access, or cloud-native IAP</li>
+<li>API access to EDR/MDM platforms for posture signal ingestion</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-define-device-compliance-baselines">Step 1: Define Device Compliance Baselines</h3>
+<p>Establish minimum security requirements for each device category.</p>
+<pre tabindex="0"><code># Microsoft Intune: Create device compliance policy via Graph API
+Connect-MgGraph -Scopes &quot;DeviceManagementConfiguration.ReadWrite.All&quot;
+
+# Windows 10/11 Compliance Policy
+$compliancePolicy = @{
+    &quot;@odata.type&quot; = &quot;#microsoft.graph.windows10CompliancePolicy&quot;
+    displayName = &quot;Zero Trust - Windows Compliance&quot;
+    description = &quot;Minimum device requirements for zero trust access&quot;
+    osMinimumVersion = &quot;10.0.19045&quot;
+    bitLockerEnabled = $true
+    secureBootEnabled = $true
+    codeIntegrityEnabled = $true
+    tpmRequired = $true
+    antivirusRequired = $true
+    antiSpywareRequired = $true
+    defenderEnabled = $true
+    firewallEnabled = $true
+    passwordRequired = $true
+    passwordMinimumLength = 12
+    passwordRequiredType = &quot;alphanumeric&quot;
+    storageRequireEncryption = $true
+    scheduledActionsForRule = @(
+        @{
+            ruleName = &quot;PasswordRequired&quot;
+            scheduledActionConfigurations = @(
+                @{
+                    actionType = &quot;block&quot;
+                    gracePeriodHours = 24
+                    notificationTemplateId = &quot;&quot;
+                    notificationMessageCCList = @()
+                }
+            )
+        }
+    )
+}
+
+New-MgDeviceManagementDeviceCompliancePolicy -BodyParameter $compliancePolicy</code></pre>
+<pre tabindex="0"><code># macOS Compliance Policy via Jamf Pro API
+curl -X POST &quot;https://jamf.company.com/api/v1/compliance-policies&quot; \
+  -H &quot;Authorization: Bearer ${JAMF_TOKEN}&quot; \
+  -H &quot;Content-Type: application/json&quot; \
+  --data '{
+    &quot;name&quot;: &quot;Zero Trust - macOS Compliance&quot;,
+    &quot;rules&quot;: [
+      {&quot;type&quot;: &quot;os_version&quot;, &quot;operator&quot;: &quot;&gt;=&quot;, &quot;value&quot;: &quot;14.0&quot;},
+      {&quot;type&quot;: &quot;filevault_enabled&quot;, &quot;value&quot;: true},
+      {&quot;type&quot;: &quot;firewall_enabled&quot;, &quot;value&quot;: true},
+      {&quot;type&quot;: &quot;gatekeeper_enabled&quot;, &quot;value&quot;: true},
+      {&quot;type&quot;: &quot;sip_enabled&quot;, &quot;value&quot;: true},
+      {&quot;type&quot;: &quot;auto_update_enabled&quot;, &quot;value&quot;: true},
+      {&quot;type&quot;: &quot;screen_lock_timeout&quot;, &quot;operator&quot;: &quot;&lt;=&quot;, &quot;value&quot;: 300},
+      {&quot;type&quot;: &quot;falcon_sensor_running&quot;, &quot;value&quot;: true}
+    ]
+  }'</code></pre>
+<h3 id="s-step-2-configure-crowdstrike-zero-trust-assessment">Step 2: Configure CrowdStrike Zero Trust Assessment</h3>
+<p>Enable ZTA scoring and configure score thresholds for access tiers.</p>
+<pre tabindex="0"><code># CrowdStrike Falcon API: Query ZTA scores for all endpoints
+curl -X GET &quot;https://api.crowdstrike.com/zero-trust-assessment/entities/assessments/v1?ids=${DEVICE_AID}&quot; \
+  -H &quot;Authorization: Bearer ${CS_TOKEN}&quot; \
+  -H &quot;Content-Type: application/json&quot;
+
+# Response includes:
+# {
+#   &quot;aid&quot;: &quot;device-agent-id&quot;,
+#   &quot;assessment&quot;: {
+#     &quot;overall&quot;: 82,
+#     &quot;os&quot;: 90,
+#     &quot;sensor_config&quot;: 85,
+#     &quot;version&quot;: &quot;7.14.16703&quot;
+#   },
+#   &quot;assessment_items&quot;: {
+#     &quot;os_signals&quot;: [
+#       {&quot;signal_id&quot;: &quot;firmware_protection&quot;, &quot;meets_criteria&quot;: &quot;yes&quot;},
+#       {&quot;signal_id&quot;: &quot;disk_encryption&quot;, &quot;meets_criteria&quot;: &quot;yes&quot;},
+#       {&quot;signal_id&quot;: &quot;kernel_protection&quot;, &quot;meets_criteria&quot;: &quot;yes&quot;}
+#     ],
+#     &quot;sensor_signals&quot;: [
+#       {&quot;signal_id&quot;: &quot;sensor_version&quot;, &quot;meets_criteria&quot;: &quot;yes&quot;},
+#       {&quot;signal_id&quot;: &quot;prevention_policies&quot;, &quot;meets_criteria&quot;: &quot;yes&quot;}
+#     ]
+#   }
+# }
+
+# Define ZTA score thresholds for access tiers
+# Tier 1 (Basic Access):      ZTA &gt;= 50
+# Tier 2 (Standard Access):   ZTA &gt;= 65
+# Tier 3 (Sensitive Access):  ZTA &gt;= 80
+# Tier 4 (Critical Access):   ZTA &gt;= 90
+
+# Query devices below minimum threshold
+curl -X GET &quot;https://api.crowdstrike.com/zero-trust-assessment/queries/assessments/v1?filter=assessment.overall:&lt;50&quot; \
+  -H &quot;Authorization: Bearer ${CS_TOKEN}&quot;
+
+# CrowdStrike ZTA signals evaluated:
+# - OS patch level and version
+# - Disk encryption (BitLocker/FileVault)
+# - Sensor version and configuration
+# - Prevention policy enforcement
+# - Firmware protection (Secure Boot)
+# - Kernel protection (SIP, Code Integrity)
+# - Firewall status</code></pre>
+<h3 id="s-step-3-integrate-device-posture-with-entra-id-conditional-access">Step 3: Integrate Device Posture with Entra ID Conditional Access</h3>
+<p>Create conditional access policies that require compliant devices.</p>
+<pre tabindex="0"><code># Create Conditional Access policy requiring compliant device
+Connect-MgGraph -Scopes &quot;Policy.ReadWrite.ConditionalAccess&quot;
+
+$caPolicy = @{
+    displayName = &quot;Zero Trust - Require Compliant Device&quot;
+    state = &quot;enabled&quot;
+    conditions = @{
+        applications = @{
+            includeApplications = @(&quot;All&quot;)
+        }
+        users = @{
+            includeUsers = @(&quot;All&quot;)
+            excludeGroups = @(&quot;BreakGlass-Admins-Group-ID&quot;)
+        }
+        platforms = @{
+            includePlatforms = @(&quot;all&quot;)
+        }
+        clientAppTypes = @(&quot;browser&quot;, &quot;mobileAppsAndDesktopClients&quot;)
+    }
+    grantControls = @{
+        operator = &quot;AND&quot;
+        builtInControls = @(&quot;mfa&quot;, &quot;compliantDevice&quot;)
+    }
+    sessionControls = @{
+        signInFrequency = @{
+            value = 4
+            type = &quot;hours&quot;
+            isEnabled = $true
+            authenticationType = &quot;primaryAndSecondaryAuthentication&quot;
+            frequencyInterval = &quot;timeBased&quot;
+        }
+        persistentBrowser = @{
+            mode = &quot;never&quot;
+            isEnabled = $true
+        }
+    }
+}
+
+New-MgIdentityConditionalAccessPolicy -BodyParameter $caPolicy
+
+# Create risk-based policy using device compliance + sign-in risk
+$riskPolicy = @{
+    displayName = &quot;Zero Trust - Block High Risk Sign-Ins on Non-Compliant Devices&quot;
+    state = &quot;enabled&quot;
+    conditions = @{
+        applications = @{ includeApplications = @(&quot;All&quot;) }
+        users = @{ includeUsers = @(&quot;All&quot;) }
+        signInRiskLevels = @(&quot;high&quot;, &quot;medium&quot;)
+        devices = @{
+            deviceFilter = @{
+                mode = &quot;include&quot;
+                rule = &quot;device.isCompliant -ne True&quot;
+            }
+        }
+    }
+    grantControls = @{
+        operator = &quot;OR&quot;
+        builtInControls = @(&quot;block&quot;)
+    }
+}
+
+New-MgIdentityConditionalAccessPolicy -BodyParameter $riskPolicy</code></pre>
+<h3 id="s-step-4-configure-okta-device-trust-with-crowdstrike-integration">Step 4: Configure Okta Device Trust with CrowdStrike Integration</h3>
+<p>Set up Okta device trust policies using CrowdStrike posture signals.</p>
+<pre tabindex="0"><code># Okta: Configure CrowdStrike device trust integration
+# Admin Console &gt; Security &gt; Device Integrations &gt; Add Integration
+
+# Okta API: Create device assurance policy
+curl -X POST &quot;https://company.okta.com/api/v1/device-assurances&quot; \
+  -H &quot;Authorization: SSWS ${OKTA_API_TOKEN}&quot; \
+  -H &quot;Content-Type: application/json&quot; \
+  --data '{
+    &quot;name&quot;: &quot;Corporate Device Assurance&quot;,
+    &quot;platform&quot;: &quot;WINDOWS&quot;,
+    &quot;osVersion&quot;: {
+      &quot;minimum&quot;: &quot;10.0.19045&quot;
+    },
+    &quot;diskEncryptionType&quot;: {
+      &quot;include&quot;: [&quot;ALL_INTERNAL_VOLUMES&quot;]
+    },
+    &quot;screenLockType&quot;: {
+      &quot;include&quot;: [&quot;BIOMETRIC&quot;, &quot;PASSCODE&quot;]
+    },
+    &quot;secureHardwarePresent&quot;: true,
+    &quot;thirdPartySignalProviders&quot;: {
+      &quot;dtc&quot;: {
+        &quot;browserVersion&quot;: {
+          &quot;minimum&quot;: &quot;120.0&quot;
+        },
+        &quot;builtInDnsClientEnabled&quot;: true,
+        &quot;chromeRemoteDesktopAppBlocked&quot;: true,
+        &quot;crowdStrikeCustomerId&quot;: &quot;CS_CUSTOMER_ID&quot;,
+        &quot;crowdStrikeAgentId&quot;: &quot;REQUIRED&quot;,
+        &quot;crowdStrikeVerifiedState&quot;: {
+          &quot;include&quot;: [&quot;RUNNING&quot;]
+        }
+      }
+    }
+  }'
+
+# Create Okta authentication policy with device assurance
+curl -X POST &quot;https://company.okta.com/api/v1/policies&quot; \
+  -H &quot;Authorization: SSWS ${OKTA_API_TOKEN}&quot; \
+  -H &quot;Content-Type: application/json&quot; \
+  --data '{
+    &quot;name&quot;: &quot;Zero Trust Application Policy&quot;,
+    &quot;type&quot;: &quot;ACCESS_POLICY&quot;,
+    &quot;conditions&quot;: null,
+    &quot;rules&quot;: [
+      {
+        &quot;name&quot;: &quot;Managed Device Access&quot;,
+        &quot;conditions&quot;: {
+          &quot;device&quot;: {
+            &quot;assurance&quot;: {
+              &quot;include&quot;: [&quot;DEVICE_ASSURANCE_POLICY_ID&quot;]
+            },
+            &quot;managed&quot;: true,
+            &quot;registered&quot;: true
+          },
+          &quot;people&quot;: {
+            &quot;groups&quot;: {&quot;include&quot;: [&quot;EMPLOYEES_GROUP_ID&quot;]}
+          }
+        },
+        &quot;actions&quot;: {
+          &quot;appSignOn&quot;: {
+            &quot;access&quot;: &quot;ALLOW&quot;,
+            &quot;verificationMethod&quot;: {
+              &quot;factorMode&quot;: &quot;1FA&quot;,
+              &quot;type&quot;: &quot;ASSURANCE&quot;
+            }
+          }
+        }
+      },
+      {
+        &quot;name&quot;: &quot;Unmanaged Device - Block&quot;,
+        &quot;conditions&quot;: {
+          &quot;device&quot;: { &quot;managed&quot;: false }
+        },
+        &quot;actions&quot;: {
+          &quot;appSignOn&quot;: { &quot;access&quot;: &quot;DENY&quot; }
+        }
+      }
+    ]
+  }'</code></pre>
+<h3 id="s-step-5-implement-continuous-posture-monitoring">Step 5: Implement Continuous Posture Monitoring</h3>
+<p>Set up real-time monitoring of device compliance state changes.</p>
+<pre tabindex="0"><code>#!/usr/bin/env python3
+&quot;&quot;&quot;Monitor device posture compliance drift in real-time.&quot;&quot;&quot;
+
+import requests
+import time
+import json
+from datetime import datetime, timezone
+
+CROWDSTRIKE_BASE = &quot;https://api.crowdstrike.com&quot;
+INTUNE_BASE = &quot;https://graph.microsoft.com/v1.0&quot;
+
+def get_cs_token(client_id: str, client_secret: str) -&gt; str:
+    resp = requests.post(f&quot;{CROWDSTRIKE_BASE}/oauth2/token&quot;, data={
+        &quot;client_id&quot;: client_id,
+        &quot;client_secret&quot;: client_secret
+    })
+    return resp.json()[&quot;access_token&quot;]
+
+def get_low_zta_devices(token: str, threshold: int = 50) -&gt; list:
+    resp = requests.get(
+        f&quot;{CROWDSTRIKE_BASE}/zero-trust-assessment/queries/assessments/v1&quot;,
+        headers={&quot;Authorization&quot;: f&quot;Bearer {token}&quot;},
+        params={&quot;filter&quot;: f&quot;assessment.overall:&lt;{threshold}&quot;, &quot;limit&quot;: 100}
+    )
+    return resp.json().get(&quot;resources&quot;, [])
+
+def get_intune_noncompliant(token: str) -&gt; list:
+    resp = requests.get(
+        f&quot;{INTUNE_BASE}/deviceManagement/managedDevices&quot;,
+        headers={&quot;Authorization&quot;: f&quot;Bearer {token}&quot;},
+        params={
+            &quot;$filter&quot;: &quot;complianceState eq 'noncompliant'&quot;,
+            &quot;$select&quot;: &quot;id,deviceName,userPrincipalName,complianceState,lastSyncDateTime,operatingSystem&quot;
+        }
+    )
+    return resp.json().get(&quot;value&quot;, [])
+
+def check_posture_drift(cs_token: str, intune_token: str):
+    print(f&quot;\n[{datetime.now(timezone.utc).isoformat()}] Device Posture Check&quot;)
+    print(&quot;=&quot; * 60)
+
+    low_zta = get_low_zta_devices(cs_token, threshold=50)
+    print(f&quot;CrowdStrike ZTA &lt; 50: {len(low_zta)} devices&quot;)
+
+    noncompliant = get_intune_noncompliant(intune_token)
+    print(f&quot;Intune Non-Compliant: {len(noncompliant)} devices&quot;)
+
+    for device in noncompliant[:10]:
+        print(f&quot;  - {device['deviceName']} ({device['userPrincipalName']}): &quot;
+              f&quot;{device['complianceState']} | Last sync: {device['lastSyncDateTime']}&quot;)
+
+    return {&quot;low_zta_count&quot;: len(low_zta), &quot;noncompliant_count&quot;: len(noncompliant)}</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Device Posture</td>
+<td>Collection of endpoint security attributes (OS version, encryption, EDR status, patch level) evaluated before granting access</td>
+</tr>
+<tr>
+<td>CrowdStrike ZTA Score</td>
+<td>Numerical score (1-100) calculated by CrowdStrike Falcon assessing endpoint security posture based on OS signals and sensor configuration</td>
+</tr>
+<tr>
+<td>Device Compliance Policy</td>
+<td>MDM-defined rules specifying minimum security requirements (encryption, PIN, OS version) that devices must meet</td>
+</tr>
+<tr>
+<td>Conditional Access</td>
+<td>Policy engine (Entra ID, Okta) that evaluates user identity, device compliance, location, and risk before allowing access</td>
+</tr>
+<tr>
+<td>Device Trust</td>
+<td>Verification that an endpoint is managed, enrolled, and meets security baselines before treating it as trusted</td>
+</tr>
+<tr>
+<td>Posture Drift</td>
+<td>Degradation of device security posture over time (expired patches, disabled encryption) that should trigger access revocation</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>CrowdStrike Falcon ZTA</strong>: Real-time endpoint posture scoring based on OS and sensor security signals</li>
+<li><strong>Microsoft Intune</strong>: MDM platform enforcing device compliance policies and reporting to Entra ID Conditional Access</li>
+<li><strong>Jamf Pro</strong>: Apple device management with compliance rules for macOS and iOS endpoints</li>
+<li><strong>Microsoft Entra ID Conditional Access</strong>: Policy engine consuming Intune compliance and risk signals for access decisions</li>
+<li><strong>Okta Device Trust</strong>: Device assurance policies integrating with CrowdStrike, Chrome Enterprise, and MDM platforms</li>
+<li><strong>Cloudflare Device Posture</strong>: WARP client-based posture checks for disk encryption, OS version, and third-party EDR</li>
+</ul>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<h3 id="s-scenario-enforcing-device-compliance-for-2-000-endpoints-across-windows-and-macos">Scenario: Enforcing Device Compliance for 2,000 Endpoints Across Windows and macOS</h3>
+<p><strong>Context</strong>: A healthcare company with 2,000 endpoints (70% Windows, 30% macOS) must enforce HIPAA-compliant device posture before allowing access to patient data systems. Devices are managed by Intune (Windows) and Jamf (macOS) with CrowdStrike Falcon deployed on all endpoints.</p>
+<p><strong>Approach</strong>:</p>
+<ol>
+<li>Define Windows compliance policy in Intune: BitLocker, Secure Boot, TPM, Defender enabled, OS &gt;= 10.0.19045</li>
+<li>Define macOS compliance policy in Jamf: FileVault, Gatekeeper, SIP, Firewall, OS &gt;= 14.0</li>
+<li>Configure CrowdStrike ZTA thresholds: &gt;= 70 for general apps, &gt;= 85 for patient data systems</li>
+<li>Create Entra ID Conditional Access policies requiring compliant device + MFA for all cloud apps</li>
+<li>Configure 24-hour grace period for newly non-compliant devices before blocking</li>
+<li>Set up weekly compliance report for IT showing non-compliant devices and remediation actions</li>
+<li>Implement automated remediation via Intune: push BitLocker enablement, deploy pending patches</li>
+</ol>
+<p><strong>Pitfalls</strong>: Grace periods must be long enough for IT to remediate but short enough to limit risk exposure. CrowdStrike ZTA scores can fluctuate with sensor updates; avoid setting thresholds too aggressively initially. BYOD devices may lack MDM enrollment; provide a separate Browser Access path with reduced functionality for unmanaged devices.</p>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>Device Posture Assessment Report
+==================================================
+Organization: HealthCorp
+Report Date: 2026-02-23
+Total Managed Devices: 2,000
+
+COMPLIANCE BY PLATFORM:
+  Windows (1,400 devices):
+    Compliant:              1,302 (93.0%)
+    Non-compliant:            98 (7.0%)
+    Top Issue: Missing patches (45), BitLocker disabled (23)
+
+  macOS (600 devices):
+    Compliant:                567 (94.5%)
+    Non-compliant:             33 (5.5%)
+    Top Issue: OS outdated (18), FileVault disabled (8)
+
+CROWDSTRIKE ZTA SCORES:
+  Average Score:              78.4
+  Devices &gt;= 85 (Critical):  1,456 (72.8%)
+  Devices &gt;= 70 (Standard):  1,812 (90.6%)
+  Devices &lt; 50 (Blocked):       34 (1.7%)
+
+CONDITIONAL ACCESS IMPACT (last 7 days):
+  Total sign-in attempts:    45,678
+  Blocked by posture:           312 (0.7%)
+  Remediated within 24h:        289 (92.6%)
+  Still non-compliant:           23
+
+POSTURE DRIFT ALERTS:
+  Encryption disabled:            5
+  EDR sensor stopped:             3
+  OS downgraded:                  1</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/zero-trust-architecture">Zero trust architecture</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>implementing-device-posture-assessment-in-zero-trust</code></li>
+<li>MITRE ATT&amp;CK: T1078, T1190, T1059</li>
+<li>NIST CSF: PR.AA-01, PR.AA-05, PR.IR-01, GV.PO-01</li>
+<li>Tools: <a href="/wiki/security-tools#t-crowdstrike-falcon-zta">CrowdStrike Falcon ZTA</a>, <a href="/wiki/security-tools#t-microsoft-intune">Microsoft Intune</a>, <a href="/wiki/security-tools#t-jamf-pro">Jamf Pro</a>, <a href="/wiki/security-tools#t-microsoft-entra-id-conditional-access">Microsoft Entra ID Conditional Access</a>, <a href="/wiki/security-tools#t-okta-device-trust">Okta Device Trust</a>, <a href="/wiki/security-tools#t-cloudflare-device-posture">Cloudflare Device Posture</a></li>
+<li><a href="/skills/implementing-device-posture-assessment-in-zero-trust/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/configuring-aws-verified-access-for-ztna">Configuring AWS Verified Access for ZTNA</a></li><li><a href="/wiki/guides/implementing-zero-trust-for-saas-applications">Implementing Zero Trust for SaaS Applications</a></li><li><a href="/wiki/guides/implementing-conditional-access-policies-azure-ad">Implementing Conditional Access Policies in Azure AD</a></li><li><a href="/wiki/guides/auditing-azure-active-directory-configuration">Auditing Azure Active Directory Configuration</a></li><li><a href="/wiki/guides/detecting-oauth-token-theft">Detecting OAuth Token Theft</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

@@ -1,0 +1,351 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Detecting Container Runtime Threats with Falco | risks.dev</title>
+<meta name="description" content="Deploys and operates Falco with the modern eBPF driver in Kubernetes and Docker, covering driver selection, Helm installation, output channels, and the...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/detecting-container-runtime-threats-with-falco">
+<meta property="og:title" content="Detecting Container Runtime Threats with Falco | risks.dev">
+<meta property="og:description" content="Deploys and operates Falco with the modern eBPF driver in Kubernetes and Docker, covering driver selection, Helm installation, output channels, and the...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/detecting-container-runtime-threats-with-falco">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/container-security">Container security</a></nav>
+<h1>Detecting Container Runtime Threats with Falco</h1>
+<p class="lead">Deploys and operates Falco with the modern eBPF driver in Kubernetes and Docker, covering driver selection, Helm installation, output channels, and the built-in ruleset that detects container escape, namespace abuse, privileged mounts, and anomalous syscalls. Use when standing Falco up on a cluster, choosing between the eBPF and kernel-module drivers, routing Falco alerts into a SIEM or Falcosidekick, or upgrading an existing deployment. Keywords: Falco, modern_ebpf, kernel module, Helm, Falcosidekick, runtime security, syscall. Do not use for authoring individual escape rules - use detecting-container-escape-with-falco-rules.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-objectives">Objectives</a></li><li><a href="#s-mitre-att-ck-mapping">MITRE ATT&amp;CK Mapping</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-tools-and-resources">Tools and Resources</a></li><li><a href="#s-key-falco-filter-fields">Key Falco Filter Fields</a></li><li><a href="#s-validation-criteria">Validation Criteria</a></li></ul></details>
+<h2 id="s-overview">Overview</h2>
+<p>Falco is the CNCF graduated runtime-security project (originally by Sysdig) that consumes Linux kernel syscalls and Kubernetes audit events through a driver, evaluates them against a YAML rule engine, and emits real-time alerts. It is the de facto open-source detection tool for runtime threats inside containers, including container escape (MITRE ATT&amp;CK T1611, Escape to Host), namespace manipulation (<code>setns</code>), privileged mounts, reverse shells, and unexpected outbound connections.</p>
+<p>Falco supports three drivers: the <strong>modern eBPF</strong> probe (preferred default, requires kernel &gt;= 5.8, shipped directly inside the Falco binary so no init container is needed), the legacy eBPF probe, and the kernel module (<code>kmod</code>). Driver selection is handled by <code>falcoctl driver config --type {kmod|ebpf|modern_ebpf}</code> or <code>driver.kind=modern_ebpf</code> in the Helm chart. On Kubernetes, Falco runs as a DaemonSet so every node is monitored, and <code>falcoctl</code> automatically installs and updates rule artifacts from the Falco rules registry.</p>
+<p>This skill covers authoring and deploying custom Falco rules to detect the container-escape primitives and anomalous-behavior signals that the breakout techniques in this collection produce. Each Falco rule has the fields <code>rule</code>, <code>desc</code>, <code>condition</code>, <code>output</code>, <code>priority</code>, and optional <code>tags</code>; reusable logic is factored into <code>macro</code> and <code>list</code> objects. Source: falco.org official documentation; falcosecurity/rules repository; Sysdig Falco detection research (e.g., CVE-2025-22224).</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>Building runtime detections for a Kubernetes or Docker environment</li>
+<li>Validating that container-escape and lateral-movement attempts generate alerts (purple-team)</li>
+<li>Adding coverage for a newly disclosed runtime CVE</li>
+<li>Hardening a SOC&#39;s container telemetry pipeline (Falco -&gt; Falcosidekick -&gt; SIEM)</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>A Linux host (kernel &gt;= 5.8 for modern eBPF) or Kubernetes cluster you administer</li>
+<li>Falco install:<pre tabindex="0"><code># Helm (Kubernetes, modern eBPF, JSON output for SIEM ingest)
+helm repo add falcosecurity https://falcosecurity.github.io/charts
+helm repo update
+helm install falco falcosecurity/falco \
+  --namespace falco --create-namespace \
+  --set driver.kind=modern_ebpf \
+  --set collectors.containerd.enabled=true \
+  --set falco.json_output=true \
+  --set tty=true
+
+# Linux package install (Debian/Ubuntu)
+curl -fsSL https://falco.org/repo/falcosecurity-packages.asc | \
+  sudo gpg --dearmor -o /usr/share/keyrings/falco-archive-keyring.gpg
+echo &quot;deb [signed-by=/usr/share/keyrings/falco-archive-keyring.gpg] \
+  https://download.falco.org/packages/deb stable main&quot; | \
+  sudo tee /etc/apt/sources.list.d/falcosecurity.list
+sudo apt-get update -y &amp;&amp; sudo apt-get install -y falco</code></pre>
+</li>
+<li>Basic familiarity with Falco fields (<code>evt.type</code>, <code>proc.name</code>, <code>container.id</code>, <code>fd.name</code>)</li>
+</ul>
+<h2 id="s-objectives">Objectives</h2>
+<ul>
+<li>Install Falco with the modern eBPF driver</li>
+<li>Understand the rule/macro/list schema and key Falco filter fields</li>
+<li>Author custom rules for container escape, <code>setns</code>, privileged mounts, sensitive-file reads, and reverse shells</li>
+<li>Load custom rules and validate syntax</li>
+<li>Trigger and confirm detections (purple-team validation)</li>
+<li>Forward alerts to a SIEM via Falcosidekick</li>
+</ul>
+<h2 id="s-mitre-att-ck-mapping">MITRE ATT&amp;CK Mapping</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Technique ID</th>
+<th>Name</th>
+<th>Tactic</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>T1611</td>
+<td>Escape to Host</td>
+<td>Privilege Escalation</td>
+</tr>
+<tr>
+<td>T1059.004</td>
+<td>Command and Scripting Interpreter: Unix Shell</td>
+<td>Execution</td>
+</tr>
+<tr>
+<td>T1610</td>
+<td>Deploy Container</td>
+<td>Defense Evasion / Execution</td>
+</tr>
+<tr>
+<td>T1543</td>
+<td>Create or Modify System Process</td>
+<td>Persistence</td>
+</tr>
+<tr>
+<td>T1071.001</td>
+<td>Application Layer Protocol: Web Protocols</td>
+<td>Command and Control</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-install-falco-and-confirm-the-driver">Step 1: Install Falco and Confirm the Driver</h3>
+<pre tabindex="0"><code># Kubernetes: confirm the DaemonSet is running on every node
+kubectl get pods -n falco -o wide
+kubectl logs -n falco -l app.kubernetes.io/name=falco | grep -i &quot;driver&quot;
+
+# Linux host: configure driver and start
+sudo falcoctl driver config --type modern_ebpf
+sudo systemctl enable --now falco-modern-bpf.service
+sudo systemctl status falco-modern-bpf.service</code></pre>
+<h3 id="s-step-2-learn-the-rule-macro-and-list-schema">Step 2: Learn the Rule, Macro, and List Schema</h3>
+<p>Custom rules live in <code>/etc/falco/falco_rules.local.yaml</code> or <code>/etc/falco/rules.d/</code>, referenced from <code>rules_files</code> in <code>/etc/falco/falco.yaml</code>.</p>
+<pre tabindex="0"><code># /etc/falco/rules.d/custom-escape.yaml
+- list: shell_binaries
+  items: [bash, sh, zsh, dash, ash, ksh]
+
+- macro: spawned_process
+  condition: evt.type in (execve, execveat) and evt.dir = &lt;
+
+- macro: container
+  condition: container.id != host</code></pre>
+<h3 id="s-step-3-write-a-container-escape-detection-rule-release-agent-cgroup">Step 3: Write a Container-Escape Detection Rule (release_agent / cgroup)</h3>
+<pre tabindex="0"><code>- rule: Container Escape via cgroup release_agent
+  desc: &gt;
+    Detect a process inside a container writing to a cgroup release_agent or
+    notify_on_release file, a classic privileged-container breakout primitive.
+  condition: &gt;
+    container
+    and spawned_process
+    and (evt.type in (open, openat, openat2) or evt.type=write)
+    and (fd.name endswith &quot;release_agent&quot;
+         or fd.name endswith &quot;notify_on_release&quot;)
+    and evt.is_open_write=true
+  output: &gt;
+    Container escape attempt via cgroup release_agent
+    (user=%user.name command=%proc.cmdline file=%fd.name
+     container=%container.name image=%container.image.repository)
+  priority: CRITICAL
+  tags: [container, mitre_privilege_escalation, T1611]</code></pre>
+<h3 id="s-step-4-detect-namespace-breakout-setns-nsenter">Step 4: Detect Namespace Breakout (setns / nsenter)</h3>
+<pre tabindex="0"><code>- rule: Namespace Change via setns to Host
+  desc: &gt;
+    Detect setns/nsenter used to enter the host namespace (e.g. nsenter -t 1),
+    a common container-to-host escape technique.
+  condition: &gt;
+    evt.type = setns
+    and container
+    and proc.name in (nsenter, unshare)
+  output: &gt;
+    Namespace breakout via setns/nsenter
+    (user=%user.name proc=%proc.name cmd=%proc.cmdline
+     container=%container.name image=%container.image.repository)
+  priority: CRITICAL
+  tags: [container, mitre_privilege_escalation, T1611]</code></pre>
+<h3 id="s-step-5-detect-privileged-mount-and-docker-socket-abuse">Step 5: Detect Privileged Mount and Docker Socket Abuse</h3>
+<pre tabindex="0"><code>- rule: Mount Launched in Privileged Container
+  desc: Detect the mount binary running inside a privileged container.
+  condition: &gt;
+    spawned_process
+    and container
+    and container.privileged = true
+    and proc.name = mount
+  output: &gt;
+    Mount executed in privileged container
+    (cmd=%proc.cmdline container=%container.name image=%container.image.repository)
+  priority: WARNING
+  tags: [container, mitre_privilege_escalation, T1611]
+
+- rule: Docker Socket Accessed From Container
+  desc: A container process reads/writes the host Docker daemon socket.
+  condition: &gt;
+    container
+    and (evt.type in (open, openat, openat2, connect))
+    and fd.name = /var/run/docker.sock
+  output: &gt;
+    Container touched docker.sock - possible daemon-API escape
+    (proc=%proc.name cmd=%proc.cmdline container=%container.name)
+  priority: CRITICAL
+  tags: [container, mitre_execution, T1610]</code></pre>
+<h3 id="s-step-6-detect-reverse-shells-and-sensitive-file-reads">Step 6: Detect Reverse Shells and Sensitive File Reads</h3>
+<pre tabindex="0"><code>- rule: Reverse Shell From Container
+  desc: A shell in a container with stdin/stdout wired to a network socket.
+  condition: &gt;
+    spawned_process
+    and container
+    and proc.name in (shell_binaries)
+    and (fd.num in (0, 1, 2))
+    and fd.type in (ipv4, ipv6)
+  output: &gt;
+    Reverse shell detected in container
+    (proc=%proc.cmdline connection=%fd.name container=%container.name)
+  priority: CRITICAL
+  tags: [container, mitre_execution, T1059.004]
+
+- rule: Read Sensitive Host File From Container
+  desc: Container reads /etc/shadow or similar after a likely escape.
+  condition: &gt;
+    container
+    and (evt.type in (open, openat, openat2))
+    and evt.is_open_read=true
+    and fd.name in (/etc/shadow, /etc/sudoers, /root/.ssh/id_rsa)
+  output: &gt;
+    Sensitive file read from container (file=%fd.name proc=%proc.cmdline
+     container=%container.name)
+  priority: WARNING
+  tags: [container, mitre_credential_access]</code></pre>
+<h3 id="s-step-7-validate-rule-syntax-and-load">Step 7: Validate Rule Syntax and Load</h3>
+<pre tabindex="0"><code># Dry-run validate a rules file without starting the engine
+sudo falco --validate /etc/falco/rules.d/custom-escape.yaml
+
+# Run Falco with only the custom rules to test
+sudo falco -r /etc/falco/rules.d/custom-escape.yaml
+
+# Helm: ship custom rules via values (mounted into /etc/falco/rules.d)
+helm upgrade falco falcosecurity/falco -n falco --reuse-values \
+  --set-file &quot;customRules.custom-escape\.yaml&quot;=./custom-escape.yaml</code></pre>
+<h3 id="s-step-8-trigger-and-confirm-purple-team">Step 8: Trigger and Confirm (Purple-Team)</h3>
+<pre tabindex="0"><code># In a test container, trigger the setns rule
+kubectl run pwn --rm -it --image=alpine --overrides='
+{&quot;spec&quot;:{&quot;hostPID&quot;:true,&quot;containers&quot;:[{&quot;name&quot;:&quot;pwn&quot;,&quot;image&quot;:&quot;alpine&quot;,
+&quot;securityContext&quot;:{&quot;privileged&quot;:true},&quot;stdin&quot;:true,&quot;tty&quot;:true,
+&quot;command&quot;:[&quot;sh&quot;]}]}}' -- sh -c 'nsenter -t 1 -m -u -i -n -p -- id'
+
+# Confirm the alert fired
+kubectl logs -n falco -l app.kubernetes.io/name=falco | grep -i &quot;Namespace breakout&quot;</code></pre>
+<h3 id="s-step-9-forward-alerts-to-a-siem">Step 9: Forward Alerts to a SIEM</h3>
+<pre tabindex="0"><code># Deploy Falcosidekick to fan out alerts (Elastic, Slack, Splunk, etc.)
+helm upgrade falco falcosecurity/falco -n falco --reuse-values \
+  --set falcosidekick.enabled=true \
+  --set falcosidekick.config.elasticsearch.hostport=https://elastic:9200 \
+  --set falcosidekick.config.elasticsearch.index=falco</code></pre>
+<h2 id="s-tools-and-resources">Tools and Resources</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Tool</th>
+<th>Purpose</th>
+<th>Source</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Falco</td>
+<td>Runtime syscall detection engine</td>
+<td><a href="https://falco.org" rel="nofollow noopener">https://falco.org</a></td>
+</tr>
+<tr>
+<td>falcoctl</td>
+<td>Driver + rules artifact manager</td>
+<td><a href="https://github.com/falcosecurity/falcoctl" rel="nofollow noopener">https://github.com/falcosecurity/falcoctl</a></td>
+</tr>
+<tr>
+<td>falcosecurity/rules</td>
+<td>Maintained default ruleset</td>
+<td><a href="https://github.com/falcosecurity/rules" rel="nofollow noopener">https://github.com/falcosecurity/rules</a></td>
+</tr>
+<tr>
+<td>Falcosidekick</td>
+<td>Alert fan-out to SIEM/chat</td>
+<td><a href="https://github.com/falcosecurity/falcosidekick" rel="nofollow noopener">https://github.com/falcosecurity/falcosidekick</a></td>
+</tr>
+<tr>
+<td>Falco Helm chart</td>
+<td>Kubernetes DaemonSet deploy</td>
+<td><a href="https://github.com/falcosecurity/charts" rel="nofollow noopener">https://github.com/falcosecurity/charts</a></td>
+</tr>
+</tbody></table></div>
+<h2 id="s-key-falco-filter-fields">Key Falco Filter Fields</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Field</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>evt.type</code></td>
+<td>Syscall name (execve, setns, open, connect)</td>
+</tr>
+<tr>
+<td><code>evt.dir</code></td>
+<td>Event direction (<code>&lt;</code> exit, <code>&gt;</code> enter)</td>
+</tr>
+<tr>
+<td><code>proc.name</code> / <code>proc.cmdline</code></td>
+<td>Process name / full command line</td>
+</tr>
+<tr>
+<td><code>container.id</code> / <code>container.privileged</code></td>
+<td>Container identity / privileged flag</td>
+</tr>
+<tr>
+<td><code>container.image.repository</code></td>
+<td>Image name</td>
+</tr>
+<tr>
+<td><code>fd.name</code> / <code>fd.type</code></td>
+<td>File/socket path / type (ipv4, ipv6)</td>
+</tr>
+<tr>
+<td><code>evt.is_open_write</code> / <code>evt.is_open_read</code></td>
+<td>Open intent</td>
+</tr>
+<tr>
+<td><code>user.name</code></td>
+<td>Acting user</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-validation-criteria">Validation Criteria</h2>
+<ul>
+<li><input disabled="" type="checkbox"> Falco installed with the modern eBPF driver (DaemonSet on all nodes)</li>
+<li><input disabled="" type="checkbox"> Custom rules file validated with <code>falco --validate</code></li>
+<li><input disabled="" type="checkbox"> release_agent / setns / privileged-mount / docker.sock rules loaded</li>
+<li><input disabled="" type="checkbox"> Reverse-shell and sensitive-file-read rules loaded</li>
+<li><input disabled="" type="checkbox"> Each rule triggered in a lab and the alert confirmed in logs</li>
+<li><input disabled="" type="checkbox"> Priorities set appropriately (CRITICAL for escape primitives)</li>
+<li><input disabled="" type="checkbox"> Alerts forwarded to the SIEM via Falcosidekick</li>
+<li><input disabled="" type="checkbox"> Rule tags include the relevant MITRE technique IDs</li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/container-security">Container security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>detecting-container-runtime-threats-with-falco</code></li>
+<li>MITRE ATT&amp;CK: T1611</li>
+<li>NIST CSF: DE.CM-01</li>
+<li>Tools: <a href="/wiki/security-tools#t-falco">Falco</a>, <a href="/wiki/security-tools#t-falcoctl">falcoctl</a>, <a href="/wiki/security-tools#t-falcosecurity-rules">falcosecurity/rules</a>, <a href="/wiki/security-tools#t-falcosidekick">Falcosidekick</a>, <a href="/wiki/security-tools#t-falco-helm-chart">Falco Helm chart</a></li>
+<li><a href="/skills/detecting-container-runtime-threats-with-falco/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/detecting-container-escape-with-falco-rules">Detecting Container Escape with Falco Rules</a></li><li><a href="/wiki/guides/performing-cloud-native-forensics-with-falco">Performing Cloud Native Forensics with Falco</a></li><li><a href="/wiki/guides/implementing-runtime-security-with-tetragon">Implementing Runtime Security with Tetragon</a></li><li><a href="/wiki/guides/implementing-ebpf-security-monitoring">Implementing eBPF Security Monitoring</a></li><li><a href="/wiki/guides/detecting-container-drift-at-runtime">Detecting Container Drift at Runtime</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

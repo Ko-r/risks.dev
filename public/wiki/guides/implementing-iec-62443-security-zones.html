@@ -1,0 +1,544 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Implementing IEC 62443 Security Zones | risks.dev</title>
+<meta name="description" content="Designs security zones and conduits for industrial control systems (IACS) per IEC 62443-3-2 — risk-based zone partitioning, Security Level target...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/implementing-iec-62443-security-zones">
+<meta property="og:title" content="Implementing IEC 62443 Security Zones | risks.dev">
+<meta property="og:description" content="Designs security zones and conduits for industrial control systems (IACS) per IEC 62443-3-2 — risk-based zone partitioning, Security Level target...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/implementing-iec-62443-security-zones">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/ot-ics-security">OT and ICS security</a></nav>
+<h1>Implementing IEC 62443 Security Zones</h1>
+<p class="lead">Designs security zones and conduits for industrial control systems (IACS) per IEC 62443-3-2 — risk-based zone partitioning, Security Level target (SL-T) assignment, conduit controls, and firewall microsegmentation validated against the Purdue Reference Model. Use when designing OT network zones for a new facility, retrofitting zones into a flat OT network, or upgrading VLAN-only segmentation for IEC 62443-3-2 compliance.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When designing a greenfield OT network architecture for a new industrial facility</li>
+<li>When retrofitting security zones into an existing flat OT network after an assessment finding</li>
+<li>When implementing network segmentation to comply with IEC 62443-3-2 certification requirements</li>
+<li>When upgrading from basic VLAN segmentation to policy-enforced zone/conduit architecture</li>
+<li>When an IT/OT convergence project requires defining security boundaries between enterprise and operational networks</li>
+</ul>
+<p><strong>Do not use</strong> for IT-only network segmentation (see implementing-network-microsegmentation), for cloud-native workload segmentation (see securing-kubernetes-on-cloud), or for physical security zone design without a cyber component.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Completed OT network security assessment with asset inventory and traffic flow analysis</li>
+<li>Understanding of IEC 62443-3-2 zone/conduit design process and the Purdue Reference Model</li>
+<li>Industrial firewalls capable of deep packet inspection for OT protocols (Palo Alto with OT Security, Fortinet OT, Cisco ISA-3000)</li>
+<li>Network switches supporting VLANs, 802.1Q trunking, and port security</li>
+<li>Approval from operations management for network architecture changes during maintenance windows</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-perform-zone-partitioning-based-on-risk-assessment">Step 1: Perform Zone Partitioning Based on Risk Assessment</h3>
+<p>Partition the IACS into zones based on functional requirements, security requirements, criticality, and consequence of compromise. Each zone contains assets with common security requirements.</p>
+<pre tabindex="0"><code># IEC 62443-3-2 Zone Definition Document
+facility: &quot;Petrochemical Refinery - Unit 3&quot;
+assessment_date: &quot;2026-02-23&quot;
+standard: &quot;IEC 62443-3-2:2020&quot;
+
+zones:
+  - zone_id: &quot;Z1-SIS&quot;
+    name: &quot;Safety Instrumented Systems&quot;
+    purdue_level: 1
+    security_level_target: &quot;SL 3&quot;
+    criticality: &quot;Safety Critical&quot;
+    assets:
+      - &quot;Triconex 3008 Safety Controller (SIS-01)&quot;
+      - &quot;Triconex 3008 Safety Controller (SIS-02)&quot;
+      - &quot;SIS Engineering Workstation&quot;
+    security_requirements:
+      - &quot;Physically isolated from all other zones (air-gapped)&quot;
+      - &quot;Dedicated engineering workstation with removable media controls&quot;
+      - &quot;No remote access permitted under any circumstances&quot;
+      - &quot;Change management requires dual authorization&quot;
+    allowed_conduits: []  # No network conduits - fully air-gapped
+
+  - zone_id: &quot;Z2-BPCS&quot;
+    name: &quot;Basic Process Control System&quot;
+    purdue_level: &quot;1-2&quot;
+    security_level_target: &quot;SL 2&quot;
+    criticality: &quot;High&quot;
+    assets:
+      - &quot;Allen-Bradley ControlLogix PLCs (PLC-01 through PLC-12)&quot;
+      - &quot;Rockwell FactoryTalk View HMIs (HMI-01 through HMI-06)&quot;
+      - &quot;Engineering Workstation (EWS-01)&quot;
+    security_requirements:
+      - &quot;Industrial firewall at zone boundary with protocol inspection&quot;
+      - &quot;Read-only access from Level 3 for data acquisition&quot;
+      - &quot;Write access restricted to engineering workstation subnet&quot;
+      - &quot;USB ports disabled on HMIs&quot;
+    allowed_conduits: [&quot;C1-BPCS-OPS&quot;]
+
+  - zone_id: &quot;Z3-OPS&quot;
+    name: &quot;Site Operations&quot;
+    purdue_level: 3
+    security_level_target: &quot;SL 2&quot;
+    criticality: &quot;Medium&quot;
+    assets:
+      - &quot;OSIsoft PI Historian (HIST-01)&quot;
+      - &quot;OPC UA Server (OPC-01)&quot;
+      - &quot;MES Application Server (MES-01)&quot;
+      - &quot;Alarm Management Server (ALM-01)&quot;
+    security_requirements:
+      - &quot;Firewall between operations and control zones&quot;
+      - &quot;Firewall between operations and DMZ&quot;
+      - &quot;No direct internet access&quot;
+      - &quot;Antivirus with OT-approved signatures&quot;
+    allowed_conduits: [&quot;C1-BPCS-OPS&quot;, &quot;C2-OPS-DMZ&quot;]
+
+  - zone_id: &quot;Z4-DMZ&quot;
+    name: &quot;Industrial Demilitarized Zone&quot;
+    purdue_level: 3.5
+    security_level_target: &quot;SL 2&quot;
+    criticality: &quot;Medium&quot;
+    assets:
+      - &quot;PI-to-PI Interface (DMZ-HIST-01)&quot;
+      - &quot;Patch Management Server (DMZ-WSUS-01)&quot;
+      - &quot;Remote Access Jump Server (DMZ-JUMP-01)&quot;
+      - &quot;Data Diode - Waterfall Security (DMZ-DD-01)&quot;
+    security_requirements:
+      - &quot;Dual-homed firewalls on both sides&quot;
+      - &quot;No direct traffic traversal - all connections terminate in DMZ&quot;
+      - &quot;Data diode for unidirectional historian replication&quot;
+      - &quot;Jump server with MFA for remote access&quot;
+    allowed_conduits: [&quot;C2-OPS-DMZ&quot;, &quot;C3-DMZ-ENT&quot;]
+
+  - zone_id: &quot;Z5-ENT&quot;
+    name: &quot;Enterprise Network&quot;
+    purdue_level: 4
+    security_level_target: &quot;SL 1&quot;
+    criticality: &quot;Low (from OT perspective)&quot;
+    assets:
+      - &quot;Corporate systems accessing OT data&quot;
+    security_requirements:
+      - &quot;Firewall between enterprise and DMZ&quot;
+      - &quot;No direct access to any OT zone below DMZ&quot;
+    allowed_conduits: [&quot;C3-DMZ-ENT&quot;]
+
+conduits:
+  - conduit_id: &quot;C1-BPCS-OPS&quot;
+    name: &quot;Control-to-Operations Conduit&quot;
+    connects: [&quot;Z2-BPCS&quot;, &quot;Z3-OPS&quot;]
+    security_level: &quot;SL 2&quot;
+    protocols_allowed:
+      - protocol: &quot;OPC UA&quot;
+        port: 4840
+        direction: &quot;Z2 -&gt; Z3 (read only)&quot;
+        security_mode: &quot;SignAndEncrypt&quot;
+      - protocol: &quot;Modbus/TCP&quot;
+        port: 502
+        direction: &quot;Z3 -&gt; Z2 (read only, FC 3/4 only)&quot;
+        security_mode: &quot;Firewall-enforced function code filtering&quot;
+    controls:
+      - &quot;Industrial firewall with OT protocol DPI&quot;
+      - &quot;Allowlisted source/destination IP pairs&quot;
+      - &quot;Function code filtering (block all write operations from L3)&quot;
+      - &quot;Connection rate limiting&quot;
+
+  - conduit_id: &quot;C2-OPS-DMZ&quot;
+    name: &quot;Operations-to-DMZ Conduit&quot;
+    connects: [&quot;Z3-OPS&quot;, &quot;Z4-DMZ&quot;]
+    security_level: &quot;SL 2&quot;
+    protocols_allowed:
+      - protocol: &quot;PI-to-PI&quot;
+        port: 5450
+        direction: &quot;Z3 -&gt; Z4 (unidirectional via data diode)&quot;
+      - protocol: &quot;HTTPS&quot;
+        port: 443
+        direction: &quot;Z4 -&gt; Z3 (patch downloads only)&quot;
+    controls:
+      - &quot;Data diode for historian replication (Waterfall Security)&quot;
+      - &quot;Firewall with application-layer inspection&quot;
+      - &quot;Patch server pulls only from approved vendor repositories&quot;
+
+  - conduit_id: &quot;C3-DMZ-ENT&quot;
+    name: &quot;DMZ-to-Enterprise Conduit&quot;
+    connects: [&quot;Z4-DMZ&quot;, &quot;Z5-ENT&quot;]
+    security_level: &quot;SL 1&quot;
+    protocols_allowed:
+      - protocol: &quot;HTTPS&quot;
+        port: 443
+        direction: &quot;Z5 -&gt; Z4 (historian read, remote access portal)&quot;
+      - protocol: &quot;RDP&quot;
+        port: 3389
+        direction: &quot;Z5 -&gt; Z4 (jump server with MFA)&quot;
+    controls:
+      - &quot;Next-gen firewall with SSL inspection&quot;
+      - &quot;MFA required for all remote access sessions&quot;
+      - &quot;Session recording on jump server&quot;</code></pre>
+<h3 id="s-step-2-configure-industrial-firewalls-for-zone-boundaries">Step 2: Configure Industrial Firewalls for Zone Boundaries</h3>
+<p>Deploy and configure industrial-grade firewalls at each zone boundary with OT protocol-aware deep packet inspection.</p>
+<pre tabindex="0"><code># Cisco ISA-3000 Industrial Firewall Configuration
+# Conduit C1: BPCS (Zone 2) &lt;-&gt; Operations (Zone 3)
+
+# Define zone interfaces
+interface GigabitEthernet1/1
+  nameif zone-bpcs
+  security-level 90
+  ip address 10.20.1.1 255.255.0.0
+
+interface GigabitEthernet1/2
+  nameif zone-ops
+  security-level 70
+  ip address 10.30.1.1 255.255.0.0
+
+# OPC UA from BPCS to Operations (read-only data flow)
+access-list BPCS-to-OPS extended permit tcp 10.20.0.0 255.255.0.0 host 10.30.1.50 eq 4840
+# Modbus read from Operations historian to PLCs (FC 3,4 only)
+access-list OPS-to-BPCS extended permit tcp host 10.30.1.50 10.20.0.0 255.255.0.0 eq 502
+
+# Deny all other traffic between zones
+access-list BPCS-to-OPS extended deny ip any any log
+access-list OPS-to-BPCS extended deny ip any any log
+
+# Apply access lists
+access-group BPCS-to-OPS in interface zone-bpcs
+access-group OPS-to-BPCS in interface zone-ops
+
+# Enable Modbus protocol inspection with function code filtering
+policy-map type inspect modbus MODBUS-INSPECT
+  parameters
+    # Allow read operations only from Operations zone
+    match func-code read-coils
+    match func-code read-discrete-inputs
+    match func-code read-holding-registers
+    match func-code read-input-registers
+    # Block all write function codes
+    match func-code force-single-coil  action drop log
+    match func-code preset-single-register  action drop log
+    match func-code force-multiple-coils  action drop log
+    match func-code preset-multiple-registers  action drop log
+
+# Apply to service policy
+policy-map global_policy
+  class inspection_default
+    inspect modbus MODBUS-INSPECT
+
+# Logging to OT SIEM
+logging host zone-ops 10.30.1.60
+logging trap informational
+logging enable</code></pre>
+<h3 id="s-step-3-implement-vlan-segmentation-at-switch-level">Step 3: Implement VLAN Segmentation at Switch Level</h3>
+<p>Configure network switches to enforce zone boundaries at Layer 2, preventing broadcast domain overlap between Purdue levels.</p>
+<pre tabindex="0"><code># Cisco Industrial Ethernet Switch Configuration
+# Zone-based VLAN assignment
+
+# VLAN definitions aligned with zones
+vlan 10
+  name Z1-SIS-Safety
+vlan 20
+  name Z2-BPCS-Control
+vlan 30
+  name Z3-OPS-Operations
+vlan 35
+  name Z4-DMZ
+vlan 40
+  name Z5-Enterprise
+
+# PLC ports - Zone 2 BPCS
+interface range GigabitEthernet1/0/1-12
+  description PLC connections - Zone 2
+  switchport mode access
+  switchport access vlan 20
+  switchport port-security
+  switchport port-security maximum 1
+  switchport port-security mac-address sticky
+  switchport port-security violation shutdown
+  spanning-tree portfast
+  spanning-tree bpduguard enable
+  no cdp enable
+  no lldp transmit
+
+# HMI ports - Zone 2 BPCS
+interface range GigabitEthernet1/0/13-18
+  description HMI connections - Zone 2
+  switchport mode access
+  switchport access vlan 20
+  switchport port-security
+  switchport port-security maximum 1
+  switchport port-security mac-address sticky
+  switchport port-security violation restrict
+  spanning-tree portfast
+
+# Trunk to industrial firewall
+interface GigabitEthernet1/0/24
+  description Trunk to ISA-3000 Firewall
+  switchport mode trunk
+  switchport trunk allowed vlan 20,30,35
+  switchport trunk native vlan 999
+
+# Disable unused ports
+interface range GigabitEthernet1/0/19-23
+  shutdown
+  switchport access vlan 999</code></pre>
+<h3 id="s-step-4-deploy-data-diode-for-unidirectional-historian-replication">Step 4: Deploy Data Diode for Unidirectional Historian Replication</h3>
+<p>Install a hardware-enforced data diode between the operations zone and DMZ to ensure unidirectional data flow from OT to IT. Data diodes physically prevent any data from flowing back into the OT network.</p>
+<pre tabindex="0"><code>#!/usr/bin/env python3
+&quot;&quot;&quot;Data Diode Configuration Validator.
+
+Validates that historian replication across the data diode
+(Waterfall Security, Owl Cyber Defense, or Siemens) is
+functioning correctly with unidirectional enforcement.
+&quot;&quot;&quot;
+
+import socket
+import struct
+import time
+import json
+from datetime import datetime
+
+
+class DataDiodeValidator:
+    &quot;&quot;&quot;Validates data diode unidirectional enforcement.&quot;&quot;&quot;
+
+    def __init__(self, diode_tx_ip, diode_rx_ip, historian_port=5450):
+        self.tx_ip = diode_tx_ip  # OT side (transmit)
+        self.rx_ip = diode_rx_ip  # IT/DMZ side (receive)
+        self.port = historian_port
+        self.results = []
+
+    def test_forward_flow(self):
+        &quot;&quot;&quot;Verify data flows from OT (TX) to DMZ (RX) through diode.&quot;&quot;&quot;
+        test_payload = f&quot;DIODE_TEST_{datetime.now().isoformat()}&quot;
+
+        try:
+            # Send test data to TX interface
+            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            sock.settimeout(5)
+            sock.sendto(test_payload.encode(), (self.tx_ip, self.port))
+            sock.close()
+
+            self.results.append({
+                &quot;test&quot;: &quot;forward_flow&quot;,
+                &quot;status&quot;: &quot;PASS&quot;,
+                &quot;detail&quot;: f&quot;Data sent to TX interface {self.tx_ip}:{self.port}&quot;,
+            })
+        except Exception as e:
+            self.results.append({
+                &quot;test&quot;: &quot;forward_flow&quot;,
+                &quot;status&quot;: &quot;FAIL&quot;,
+                &quot;detail&quot;: f&quot;Cannot reach TX interface: {e}&quot;,
+            })
+
+    def test_reverse_flow_blocked(self):
+        &quot;&quot;&quot;Verify reverse flow (DMZ to OT) is physically blocked by diode.&quot;&quot;&quot;
+        try:
+            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            sock.settimeout(3)
+            result = sock.connect_ex((self.tx_ip, self.port))
+            sock.close()
+
+            if result != 0:
+                self.results.append({
+                    &quot;test&quot;: &quot;reverse_flow_blocked&quot;,
+                    &quot;status&quot;: &quot;PASS&quot;,
+                    &quot;detail&quot;: &quot;Reverse connection to OT side correctly rejected&quot;,
+                })
+            else:
+                self.results.append({
+                    &quot;test&quot;: &quot;reverse_flow_blocked&quot;,
+                    &quot;status&quot;: &quot;CRITICAL_FAIL&quot;,
+                    &quot;detail&quot;: &quot;REVERSE FLOW POSSIBLE - Data diode bypass detected!&quot;,
+                })
+        except (socket.timeout, ConnectionRefusedError):
+            self.results.append({
+                &quot;test&quot;: &quot;reverse_flow_blocked&quot;,
+                &quot;status&quot;: &quot;PASS&quot;,
+                &quot;detail&quot;: &quot;Reverse connection timed out (expected with hardware diode)&quot;,
+            })
+
+    def test_historian_replication_latency(self):
+        &quot;&quot;&quot;Measure replication latency across the data diode.&quot;&quot;&quot;
+        try:
+            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            sock.settimeout(10)
+            start = time.time()
+            sock.connect((self.rx_ip, self.port))
+            latency = (time.time() - start) * 1000
+            sock.close()
+
+            status = &quot;PASS&quot; if latency &lt; 1000 else &quot;WARN&quot;
+            self.results.append({
+                &quot;test&quot;: &quot;replication_latency&quot;,
+                &quot;status&quot;: status,
+                &quot;detail&quot;: f&quot;Replication endpoint latency: {latency:.1f}ms&quot;,
+            })
+        except Exception as e:
+            self.results.append({
+                &quot;test&quot;: &quot;replication_latency&quot;,
+                &quot;status&quot;: &quot;FAIL&quot;,
+                &quot;detail&quot;: f&quot;Cannot reach RX historian: {e}&quot;,
+            })
+
+    def run_all_tests(self):
+        &quot;&quot;&quot;Run complete data diode validation suite.&quot;&quot;&quot;
+        print(&quot;=&quot; * 60)
+        print(&quot;DATA DIODE VALIDATION REPORT&quot;)
+        print(&quot;=&quot; * 60)
+
+        self.test_forward_flow()
+        self.test_reverse_flow_blocked()
+        self.test_historian_replication_latency()
+
+        for r in self.results:
+            status_icon = &quot;+&quot; if r[&quot;status&quot;] == &quot;PASS&quot; else &quot;-&quot;
+            print(f&quot;  [{status_icon}] {r['test']}: {r['status']}&quot;)
+            print(f&quot;      {r['detail']}&quot;)
+
+        return self.results
+
+
+if __name__ == &quot;__main__&quot;:
+    validator = DataDiodeValidator(
+        diode_tx_ip=&quot;10.30.1.100&quot;,   # Operations zone TX
+        diode_rx_ip=&quot;172.16.1.100&quot;,  # DMZ zone RX
+    )
+    validator.run_all_tests()</code></pre>
+<h3 id="s-step-5-validate-zone-architecture">Step 5: Validate Zone Architecture</h3>
+<p>After implementation, validate the zone architecture by verifying that only authorized conduit traffic passes between zones and that all prohibited cross-zone paths are blocked.</p>
+<pre tabindex="0"><code># Validation test from Enterprise zone - should be blocked from reaching BPCS
+nmap -sT -p 502,44818,102,4840 10.20.0.0/16 --reason
+# Expected: All ports filtered/closed
+
+# Validation test from Operations zone - read-only Modbus should work
+python3 -c &quot;
+from pymodbus.client import ModbusTcpClient
+client = ModbusTcpClient('10.20.1.10', port=502)
+client.connect()
+# Read should succeed
+result = client.read_holding_registers(0, 10, slave=1)
+print(f'Read test: {\&quot;PASS\&quot; if not result.isError() else \&quot;FAIL\&quot;}')
+# Write should be blocked by firewall
+result = client.write_register(0, 100, slave=1)
+print(f'Write blocked: {\&quot;PASS\&quot; if result.isError() else \&quot;FAIL - WRITE PERMITTED!\&quot;}')
+client.close()
+&quot;
+
+# Verify data diode blocks reverse traffic
+ping -c 3 10.30.1.100  # From DMZ to OT - should timeout
+# Expected: 100% packet loss (hardware diode blocks ICMP)</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Security Zone</td>
+<td>A grouping of logical or physical assets that share common security requirements, as defined by IEC 62443-3-2</td>
+</tr>
+<tr>
+<td>Conduit</td>
+<td>A logical grouping of communication channels connecting two or more zones, subject to common security policies</td>
+</tr>
+<tr>
+<td>Security Level Target (SL-T)</td>
+<td>The desired security level for a zone, ranging from SL 1 (casual violation) to SL 4 (state-sponsored attack)</td>
+</tr>
+<tr>
+<td>Data Diode</td>
+<td>Hardware-enforced unidirectional network gateway that physically prevents data from flowing in the reverse direction</td>
+</tr>
+<tr>
+<td>Microsegmentation</td>
+<td>Granular network segmentation at the device level, managing communication device-by-device based on roles and functions</td>
+</tr>
+<tr>
+<td>Deep Packet Inspection (DPI)</td>
+<td>Firewall capability to inspect industrial protocol payloads (Modbus function codes, OPC UA service calls) beyond Layer 4</td>
+</tr>
+<tr>
+<td>Defense in Depth</td>
+<td>Layered security approach where multiple security controls protect assets at different levels of the architecture</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>Cisco ISA-3000</strong>: Industrial security appliance providing OT-aware firewall, IPS, and VPN capabilities with Modbus, DNP3, and EtherNet/IP inspection</li>
+<li><strong>Fortinet FortiGate Rugged</strong>: Ruggedized next-gen firewall with OT protocol support for industrial environments</li>
+<li><strong>Palo Alto IoT/OT Security</strong>: Cloud-delivered OT security subscription providing device identification and protocol-aware policy enforcement</li>
+<li><strong>Waterfall Security Solutions</strong>: Hardware-enforced unidirectional security gateways (data diodes) for OT-to-IT data transfer</li>
+<li><strong>Tofino Xenon</strong>: Industrial security appliance providing deep packet inspection for Modbus, OPC, and EtherNet/IP protocols</li>
+</ul>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<h3 id="s-scenario-migrating-flat-ot-network-to-zone-architecture">Scenario: Migrating Flat OT Network to Zone Architecture</h3>
+<p><strong>Context</strong>: A manufacturing plant operates all OT devices on a single VLAN (10.10.0.0/16) with no segmentation between PLCs, HMIs, historians, and the corporate network. An IEC 62443 gap assessment identified this as a critical finding requiring zone implementation.</p>
+<p><strong>Approach</strong>:</p>
+<ol>
+<li>Capture complete traffic baseline for 4 weeks using passive monitoring to identify all legitimate communication flows</li>
+<li>Classify all assets into Purdue levels and group into logical zones based on function and security requirements</li>
+<li>Design VLAN architecture with one VLAN per zone and inter-zone firewall rules based on observed legitimate traffic</li>
+<li>Deploy industrial firewalls at zone boundaries with initial &quot;monitor only&quot; mode (log but do not block)</li>
+<li>Analyze firewall logs for 2 weeks to identify any legitimate traffic that would be blocked</li>
+<li>Switch firewalls to enforcement mode during a scheduled maintenance window</li>
+<li>Validate that all process control communications function correctly post-segmentation</li>
+<li>Implement data diode between operations and DMZ for historian replication</li>
+</ol>
+<p><strong>Pitfalls</strong>: Implementing zone firewalls without a complete traffic baseline will break unknown but legitimate communication paths. Scheduling zone cutover during production instead of maintenance windows risks process disruptions. Placing SIS controllers in the same zone as BPCS violates IEC 62443 safety system isolation requirements.</p>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>IEC 62443 Zone Implementation Report
+=====================================
+Facility: [Name]
+Implementation Date: YYYY-MM-DD
+Standard: IEC 62443-3-2/3-3
+
+ZONE ARCHITECTURE:
+  Zone [ID]: [Name] (SL-T: [1-4])
+    Assets: [count]
+    Conduits: [list]
+    Controls: [firewall type, data diode, etc.]
+
+CONDUIT CONFIGURATION:
+  Conduit [ID]: [Zone A] &lt;-&gt; [Zone B]
+    Protocols: [allowed protocols with direction]
+    Firewall Rules: [count allow / count deny]
+    DPI Enabled: Yes/No
+
+VALIDATION RESULTS:
+  Cross-zone tests: [pass/fail count]
+  Prohibited path tests: [all blocked / exceptions]
+  Protocol enforcement: [function code filtering verified]</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/ot-ics-security">OT and ICS security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>implementing-iec-62443-security-zones</code></li>
+<li>MITRE ATT&amp;CK: T1078, T1190, T1059, T0816, T0836</li>
+<li>NIST CSF: PR.IR-01, DE.CM-01, ID.AM-05, GV.OC-02</li>
+<li>Tools: <a href="/wiki/security-tools#t-cisco-isa-3000">Cisco ISA-3000</a>, <a href="/wiki/security-tools#t-fortinet-fortigate-rugged">Fortinet FortiGate Rugged</a>, <a href="/wiki/security-tools#t-palo-alto-iot-ot-security">Palo Alto IoT/OT Security</a>, <a href="/wiki/security-tools#t-waterfall-security-solutions">Waterfall Security Solutions</a>, <a href="/wiki/security-tools#t-tofino-xenon">Tofino Xenon</a></li>
+<li><a href="/skills/implementing-iec-62443-security-zones/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/implementing-network-segmentation-for-ot">Implementing Network Segmentation for OT</a></li><li><a href="/wiki/guides/implementing-purdue-model-network-segmentation">Implementing Purdue Model Network Segmentation</a></li><li><a href="/wiki/guides/detecting-anomalies-in-industrial-control-systems">Detecting Anomalies in Industrial Control Systems</a></li><li><a href="/wiki/guides/detecting-attacks-on-scada-systems">Detecting Attacks on SCADA Systems</a></li><li><a href="/wiki/guides/detecting-modbus-protocol-anomalies">Detecting Modbus Protocol Anomalies</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

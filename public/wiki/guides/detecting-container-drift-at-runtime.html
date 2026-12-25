@@ -1,0 +1,235 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Detecting Container Drift at Runtime | risks.dev</title>
+<meta name="description" content="Detects unauthorized runtime drift in containers by monitoring binary execution, filesystem changes, and configuration deviation from the original...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/detecting-container-drift-at-runtime">
+<meta property="og:title" content="Detecting Container Drift at Runtime | risks.dev">
+<meta property="og:description" content="Detects unauthorized runtime drift in containers by monitoring binary execution, filesystem changes, and configuration deviation from the original...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/detecting-container-drift-at-runtime">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/container-security">Container security</a></nav>
+<h1>Detecting Container Drift at Runtime</h1>
+<p class="lead">Detects unauthorized runtime drift in containers by monitoring binary execution, filesystem changes, and configuration deviation from the original immutable image, using Falco and Microsoft Defender for Containers. Use when validating immutable-infrastructure controls, hunting for unexpected package installs or binaries written inside a running container, or determining whether a container diverged from the image it was built from. Keywords: drift, immutable infrastructure, new binary executed, package install, image mismatch, Falco. Do not use for detecting breakout from the container to the host - use detecting-container-escape-attempts.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-core-concepts">Core Concepts</a></li><li><a href="#s-implementation-with-falco">Implementation with Falco</a></li><li><a href="#s-implementation-with-kubernetes-enforcement">Implementation with Kubernetes Enforcement</a></li><li><a href="#s-image-digest-verification">Image Digest Verification</a></li><li><a href="#s-microsoft-defender-for-containers-integration">Microsoft Defender for Containers Integration</a></li><li><a href="#s-drift-response-playbook">Drift Response Playbook</a></li><li><a href="#s-references">References</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 19, 2026: added the selector that Kubernetes requires.</p>
+</blockquote>
+<h2 id="s-overview">Overview</h2>
+<p>Container drift occurs when running containers deviate from their original image state through unauthorized file modifications, unexpected binary execution, configuration changes, or package installations. Since containers should be treated as immutable infrastructure, any drift is a potential indicator of compromise. Detection techniques leverage the DIE (Detect, Isolate, Evict) model -- an immutable workload should not change during runtime, so any observed change is potentially evidence of malicious activity.</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When investigating security incidents that require detecting container drift at runtime</li>
+<li>When building detection rules or threat hunting queries for this domain</li>
+<li>When SOC analysts need structured procedures for this analysis type</li>
+<li>When validating security monitoring coverage for related attack techniques</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Kubernetes cluster v1.24+ with runtime security tooling</li>
+<li>Falco or Sysdig for runtime drift detection</li>
+<li>Container image registry with image manifests available</li>
+<li>Familiarity with Linux filesystem layers and OverlayFS</li>
+</ul>
+<h2 id="s-core-concepts">Core Concepts</h2>
+<h3 id="s-types-of-container-drift">Types of Container Drift</h3>
+<ol>
+<li><strong>Binary drift</strong>: Execution of binaries not present in the original image (downloaded malware, compiled tools)</li>
+<li><strong>File drift</strong>: Creation, modification, or deletion of files in the container filesystem</li>
+<li><strong>Configuration drift</strong>: Changes to environment variables, mounted secrets, or runtime parameters</li>
+<li><strong>Package drift</strong>: Installation of new packages via apt, yum, pip, or npm at runtime</li>
+<li><strong>Network drift</strong>: New listening ports or outbound connections not expected for the workload</li>
+</ol>
+<h3 id="s-detection-methods">Detection Methods</h3>
+<p><strong>Image-Based Comparison</strong>: Compare the running container&#39;s filesystem against its source image to identify added, modified, or removed files.</p>
+<p><strong>Behavioral Monitoring</strong>: Use eBPF or kernel-level monitoring to detect process execution, file access, and network activity that deviates from expected behavior.</p>
+<p><strong>Digest Verification</strong>: Continuously verify that running container image digests match the approved deployment manifests.</p>
+<h2 id="s-implementation-with-falco">Implementation with Falco</h2>
+<h3 id="s-detecting-new-binary-execution">Detecting New Binary Execution</h3>
+<pre tabindex="0"><code>- rule: Drift Detected (Container Image Modified Binary)
+  desc: Detect execution of a binary not present in the original container image
+  condition: &gt;
+    spawned_process and
+    container and
+    not proc.pname in (container_entrypoint) and
+    proc.is_exe_upper_layer = true
+  output: &gt;
+    Drift detected: new binary executed in container
+    (user=%user.name command=%proc.cmdline container=%container.name
+     image=%container.image.repository:%container.image.tag
+     exe_path=%proc.exepath)
+  priority: WARNING
+  tags: [container, drift]
+
+- rule: Container Shell Spawned
+  desc: Detect interactive shell in a container that should be immutable
+  condition: &gt;
+    spawned_process and
+    container and
+    proc.name in (bash, sh, dash, zsh, csh, ksh) and
+    not proc.pname in (container_entrypoint)
+  output: &gt;
+    Shell spawned in container (user=%user.name shell=%proc.name
+     container=%container.name image=%container.image.repository)
+  priority: WARNING
+  tags: [container, drift, shell]</code></pre>
+<h3 id="s-detecting-package-manager-usage">Detecting Package Manager Usage</h3>
+<pre tabindex="0"><code>- rule: Package Manager Execution in Container
+  desc: Detect use of package managers indicating drift
+  condition: &gt;
+    spawned_process and
+    container and
+    proc.name in (apt, apt-get, yum, dnf, apk, pip, pip3, npm, gem, cargo)
+  output: &gt;
+    Package manager executed in container (user=%user.name
+     command=%proc.cmdline container=%container.name
+     image=%container.image.repository)
+  priority: ERROR
+  tags: [container, drift, package-manager]</code></pre>
+<h3 id="s-detecting-file-system-modifications">Detecting File System Modifications</h3>
+<pre tabindex="0"><code>- rule: Container File System Write
+  desc: Detect writes to container upper layer filesystem
+  condition: &gt;
+    open_write and
+    container and
+    fd.typechar = 'f' and
+    not fd.name startswith /tmp and
+    not fd.name startswith /var/log and
+    not fd.name startswith /proc
+  output: &gt;
+    File write in container (user=%user.name file=%fd.name
+     container=%container.name)
+  priority: NOTICE
+  tags: [container, drift, filesystem]</code></pre>
+<h2 id="s-implementation-with-kubernetes-enforcement">Implementation with Kubernetes Enforcement</h2>
+<h3 id="s-read-only-root-filesystem">Read-Only Root Filesystem</h3>
+<p>Prevent drift by making container filesystems immutable:</p>
+<pre tabindex="0"><code>apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: immutable-app
+spec:
+  selector:
+    matchLabels:
+      app: immutable-app
+  template:
+    metadata:
+      labels:
+        app: immutable-app
+    spec:
+      containers:
+        - name: app
+          image: app:v1.0@sha256:abc123...
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            runAsNonRoot: true
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            - name: cache
+              mountPath: /var/cache
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 100Mi
+        - name: cache
+          emptyDir:
+            sizeLimit: 50Mi</code></pre>
+<h3 id="s-pod-security-standards-enforcement">Pod Security Standards Enforcement</h3>
+<pre tabindex="0"><code>apiVersion: v1
+kind: Namespace
+metadata:
+  name: production
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/warn: restricted</code></pre>
+<h2 id="s-image-digest-verification">Image Digest Verification</h2>
+<h3 id="s-continuous-digest-monitoring">Continuous Digest Monitoring</h3>
+<pre tabindex="0"><code>#!/bin/bash
+# Compare running container digests against approved manifest
+
+NAMESPACE=&quot;production&quot;
+
+kubectl get pods -n &quot;$NAMESPACE&quot; -o json | jq -r '
+  .items[] |
+  .spec.containers[] |
+  &quot;\(.image) \(.imageID)&quot;
+' | while read IMAGE IMAGE_ID; do
+  APPROVED_DIGEST=$(kubectl get deploy -n &quot;$NAMESPACE&quot; -o json | \
+    jq -r &quot;.items[].spec.template.spec.containers[] | select(.image==\&quot;$IMAGE\&quot;) | .image&quot;)
+
+  if [[ &quot;$IMAGE&quot; != *&quot;@sha256:&quot;* ]]; then
+    echo &quot;[WARN] Container using mutable tag: $IMAGE&quot;
+  fi
+done</code></pre>
+<h2 id="s-microsoft-defender-for-containers-integration">Microsoft Defender for Containers Integration</h2>
+<p>For Azure Kubernetes environments, Microsoft Defender provides built-in binary drift detection:</p>
+<pre tabindex="0"><code>{
+  &quot;alertType&quot;: &quot;K8S.NODE_ImageBinaryDrift&quot;,
+  &quot;severity&quot;: &quot;Medium&quot;,
+  &quot;description&quot;: &quot;Binary executed that was not part of the original container image&quot;,
+  &quot;remediationSteps&quot;: [
+    &quot;Investigate the binary origin and purpose&quot;,
+    &quot;Check if the container was compromised&quot;,
+    &quot;Rebuild the container from a clean image&quot;,
+    &quot;Enable readOnlyRootFilesystem&quot;
+  ]
+}</code></pre>
+<h2 id="s-drift-response-playbook">Drift Response Playbook</h2>
+<ol>
+<li><strong>Detect</strong>: Alert fires on drift event (Falco, Defender, Sysdig)</li>
+<li><strong>Validate</strong>: Confirm the drift is not from an approved process (init containers, config reloads)</li>
+<li><strong>Isolate</strong>: Apply a deny-all NetworkPolicy to the affected pod</li>
+<li><strong>Investigate</strong>: Capture container filesystem diff and process list</li>
+<li><strong>Evict</strong>: Delete the drifted pod (ReplicaSet will recreate from clean image)</li>
+<li><strong>Remediate</strong>: Fix the root cause (patch vulnerability, update image, tighten RBAC)</li>
+</ol>
+<h2 id="s-references">References</h2>
+<ul>
+<li><a href="https://www.sysdig.com/blog/container-drift-detection-with-falco" rel="nofollow noopener">Container Drift Detection with Falco - Sysdig</a></li>
+<li><a href="https://techcommunity.microsoft.com/blog/microsoftdefendercloudblog/detect-container-drift-with-microsoft-defender-for-containers/4232044" rel="nofollow noopener">Microsoft Defender for Containers Drift Detection</a></li>
+<li><a href="https://notes.kodekloud.com/docs/Certified-Kubernetes-Security-Specialist-CKS/Monitoring-Logging-and-Runtime-Security/Ensure-Immutability-of-Containers-at-Runtime/" rel="nofollow noopener">Ensure Immutability of Containers at Runtime</a></li>
+<li><a href="https://falco.org/" rel="nofollow noopener">Falco Runtime Security</a></li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/container-security">Container security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>detecting-container-drift-at-runtime</code></li>
+<li>MITRE ATT&amp;CK: T1610, T1611, T1609, T1525</li>
+<li>NIST CSF: PR.PS-01, PR.IR-01, ID.AM-08, DE.CM-01</li>
+<li><a href="/skills/detecting-container-drift-at-runtime/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/detecting-container-escape-with-falco-rules">Detecting Container Escape with Falco Rules</a></li><li><a href="/wiki/guides/detecting-container-runtime-threats-with-falco">Detecting Container Runtime Threats with Falco</a></li><li><a href="/wiki/guides/configuring-windows-defender-advanced-settings">Configuring Windows Defender Advanced Settings</a></li><li><a href="/wiki/guides/securing-azure-with-microsoft-defender">Securing Azure with Microsoft Defender</a></li><li><a href="/wiki/guides/implementing-runtime-security-with-tetragon">Implementing Runtime Security with Tetragon</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

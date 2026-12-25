@@ -1,0 +1,301 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Analyzing SBOM for Supply Chain Vulnerabilities | risks.dev</title>
+<meta name="description" content="Parses Software Bill of Materials (SBOM) in CycloneDX and SPDX JSON formats to identify supply chain vulnerabilities by correlating components against...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/analyzing-sbom-for-supply-chain-vulnerabilities">
+<meta property="og:title" content="Analyzing SBOM for Supply Chain Vulnerabilities | risks.dev">
+<meta property="og:description" content="Parses Software Bill of Materials (SBOM) in CycloneDX and SPDX JSON formats to identify supply chain vulnerabilities by correlating components against...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/analyzing-sbom-for-supply-chain-vulnerabilities">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/supply-chain-security">Supply chain security</a></nav>
+<h1>Analyzing SBOM for Supply Chain Vulnerabilities</h1>
+<p class="lead">Parses Software Bill of Materials (SBOM) in CycloneDX and SPDX JSON formats to identify supply chain vulnerabilities by correlating components against the NVD CVE database via the NVD 2.0 API. Builds dependency graphs, calculates risk scores, identifies transitive vulnerability paths, and generates compliance reports. Activates for requests involving SBOM analysis, software composition analysis, supply chain security assessment, dependency vulnerability scanning, CycloneDX/SPDX parsing, or CVE correlation.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li></ul></details>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>A new regulatory requirement (EO 14028, EU CRA) mandates SBOM analysis for software deliveries</li>
+<li>Security team needs to assess third-party risk by scanning vendor-provided SBOMs</li>
+<li>CI/CD pipeline requires automated vulnerability checks against generated SBOMs</li>
+<li>Incident response needs to determine if a newly disclosed CVE affects deployed software</li>
+<li>Procurement team requires supply chain risk assessment for a software acquisition</li>
+</ul>
+<p><strong>Do not use</strong> for runtime vulnerability scanning of live systems; use container scanning tools (Trivy, Grype CLI) or host-based vulnerability scanners (Nessus, Qualys) instead.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>SBOM file in CycloneDX JSON (v1.4+) or SPDX JSON (v2.3+) format</li>
+<li>Python 3.9+ with requests, networkx, and packaging libraries installed</li>
+<li>NVD API key (free, from <a href="https://nvd.nist.gov/developers/request-an-api-key" rel="nofollow noopener">https://nvd.nist.gov/developers/request-an-api-key</a>) for higher rate limits</li>
+<li>Network access to NVD API (<a href="https://services.nvd.nist.gov/rest/json/cves/2.0" rel="nofollow noopener">https://services.nvd.nist.gov/rest/json/cves/2.0</a>)</li>
+<li>Optionally: syft for SBOM generation, grype for cross-validation</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-generate-sbom-if-not-provided">Step 1: Generate SBOM (if not provided)</h3>
+<p>Use syft to create an SBOM from a container image or project directory:</p>
+<pre tabindex="0"><code># Generate CycloneDX JSON from a container image
+syft alpine:latest -o cyclonedx-json &gt; sbom-cyclonedx.json
+
+# Generate SPDX JSON from a project directory
+syft dir:/path/to/project -o spdx-json &gt; sbom-spdx.json
+
+# Generate from a running container
+syft docker:my-app-container -o cyclonedx-json &gt; sbom.json</code></pre>
+<p>Syft supports over 30 package ecosystems including npm, PyPI, Maven, Go modules, apt, apk, and RPM. The generated SBOM includes package names, versions, licenses, CPE identifiers, and PURL (Package URL) references.</p>
+<h3 id="s-step-2-parse-sbom-and-extract-components">Step 2: Parse SBOM and Extract Components</h3>
+<p>Parse the SBOM to extract all software components with their identifiers:</p>
+<p><strong>CycloneDX JSON Structure:</strong></p>
+<pre tabindex="0"><code>{
+  &quot;bomFormat&quot;: &quot;CycloneDX&quot;,
+  &quot;specVersion&quot;: &quot;1.5&quot;,
+  &quot;components&quot;: [
+    {
+      &quot;type&quot;: &quot;library&quot;,
+      &quot;name&quot;: &quot;lodash&quot;,
+      &quot;version&quot;: &quot;4.17.20&quot;,
+      &quot;purl&quot;: &quot;pkg:npm/lodash@4.17.20&quot;,
+      &quot;cpe&quot;: &quot;cpe:2.3:a:lodash:lodash:4.17.20:*:*:*:*:*:*:*&quot;,
+      &quot;licenses&quot;: [{&quot;license&quot;: {&quot;id&quot;: &quot;MIT&quot;}}]
+    }
+  ],
+  &quot;dependencies&quot;: [
+    {&quot;ref&quot;: &quot;pkg:npm/express@4.18.2&quot;, &quot;dependsOn&quot;: [&quot;pkg:npm/lodash@4.17.20&quot;]}
+  ]
+}</code></pre>
+<p><strong>SPDX JSON Structure:</strong></p>
+<pre tabindex="0"><code>{
+  &quot;spdxVersion&quot;: &quot;SPDX-2.3&quot;,
+  &quot;packages&quot;: [
+    {
+      &quot;name&quot;: &quot;lodash&quot;,
+      &quot;versionInfo&quot;: &quot;4.17.20&quot;,
+      &quot;externalRefs&quot;: [
+        {&quot;referenceType&quot;: &quot;purl&quot;, &quot;referenceLocator&quot;: &quot;pkg:npm/lodash@4.17.20&quot;},
+        {&quot;referenceType&quot;: &quot;cpe23Type&quot;, &quot;referenceLocator&quot;: &quot;cpe:2.3:a:lodash:lodash:4.17.20:*:*:*:*:*:*:*&quot;}
+      ],
+      &quot;licenseConcluded&quot;: &quot;MIT&quot;
+    }
+  ],
+  &quot;relationships&quot;: [
+    {&quot;spdxElementId&quot;: &quot;SPDXRef-express&quot;, &quot;relatedSpdxElement&quot;: &quot;SPDXRef-lodash&quot;,
+     &quot;relationshipType&quot;: &quot;DEPENDS_ON&quot;}
+  ]
+}</code></pre>
+<h3 id="s-step-3-correlate-components-with-nvd-cve-database">Step 3: Correlate Components with NVD CVE Database</h3>
+<p>Query the NVD 2.0 API to find known vulnerabilities for each component:</p>
+<pre tabindex="0"><code>import requests
+
+NVD_API = &quot;https://services.nvd.nist.gov/rest/json/cves/2.0&quot;
+
+def search_cves_by_cpe(cpe_name, api_key=None):
+    params = {&quot;cpeName&quot;: cpe_name, &quot;resultsPerPage&quot;: 50}
+    headers = {&quot;apiKey&quot;: api_key} if api_key else {}
+    resp = requests.get(NVD_API, params=params, headers=headers, timeout=30)
+    resp.raise_for_status()
+    return resp.json().get(&quot;vulnerabilities&quot;, [])
+
+def search_cves_by_keyword(keyword, version=None, api_key=None):
+    params = {&quot;keywordSearch&quot;: keyword, &quot;resultsPerPage&quot;: 50}
+    headers = {&quot;apiKey&quot;: api_key} if api_key else {}
+    resp = requests.get(NVD_API, params=params, headers=headers, timeout=30)
+    resp.raise_for_status()
+    return resp.json().get(&quot;vulnerabilities&quot;, [])</code></pre>
+<p>The NVD API supports searching by CPE name (most precise), keyword, CVE ID, and date ranges. Rate limits: 5 requests/30 seconds without API key, 50 requests/30 seconds with key.</p>
+<h3 id="s-step-4-build-dependency-graph-and-identify-transitive-risks">Step 4: Build Dependency Graph and Identify Transitive Risks</h3>
+<p>Construct a directed graph of dependencies to trace vulnerability propagation:</p>
+<pre tabindex="0"><code>import networkx as nx
+
+def build_dependency_graph(sbom):
+    G = nx.DiGraph()
+    # Add nodes for each component
+    for comp in sbom[&quot;components&quot;]:
+        G.add_node(comp[&quot;purl&quot;], name=comp[&quot;name&quot;], version=comp[&quot;version&quot;])
+    # Add edges from dependency relationships
+    for dep in sbom.get(&quot;dependencies&quot;, []):
+        for child in dep.get(&quot;dependsOn&quot;, []):
+            G.add_edge(dep[&quot;ref&quot;], child)
+    return G</code></pre>
+<p>Transitive dependency analysis identifies components that are not directly included but are pulled in through dependency chains. A vulnerability in a deeply nested transitive dependency (e.g., 4 levels deep) still represents risk but may be harder to remediate.</p>
+<p>Key graph metrics for risk assessment:</p>
+<ul>
+<li><strong>In-degree</strong>: How many components depend on this one (high in-degree = high blast radius)</li>
+<li><strong>Shortest path to root</strong>: Distance from application entry point (closer = more exploitable)</li>
+<li><strong>Betweenness centrality</strong>: Components that sit on many dependency paths (bottleneck risk)</li>
+</ul>
+<h3 id="s-step-5-calculate-risk-scores">Step 5: Calculate Risk Scores</h3>
+<p>Aggregate vulnerability data into component and overall risk scores:</p>
+<pre tabindex="0"><code>Risk Score Calculation:
+━━━━━━━━━━━━━━━━━━━━━━
+Component Risk = max(CVSS scores of all CVEs affecting the component)
+
+Weighted Risk = Component Risk * Dependency Factor
+  where Dependency Factor = 1.0 + (0.1 * in_degree)
+  (more dependents = higher organizational impact)
+
+Overall SBOM Risk = weighted average of all component risks
+  weighted by dependency centrality
+
+Risk Levels:
+  CRITICAL: CVSS &gt;= 9.0 or known exploited (CISA KEV)
+  HIGH:     CVSS &gt;= 7.0
+  MEDIUM:   CVSS &gt;= 4.0
+  LOW:      CVSS &lt; 4.0</code></pre>
+<h3 id="s-step-6-cross-validate-with-grype">Step 6: Cross-Validate with Grype</h3>
+<p>Use grype to independently scan the SBOM and compare findings:</p>
+<pre tabindex="0"><code># Scan CycloneDX SBOM with grype
+grype sbom:sbom-cyclonedx.json -o json &gt; grype-results.json
+
+# Scan SPDX SBOM
+grype sbom:sbom-spdx.json -o table
+
+# Filter by severity
+grype sbom:sbom-cyclonedx.json --only-fixed --fail-on critical</code></pre>
+<p>Grype pulls vulnerability data from NVD, GitHub Security Advisories, Alpine SecDB, Red Hat, Debian, Ubuntu, Amazon Linux, and Oracle security databases, providing broader coverage than NVD alone.</p>
+<h3 id="s-step-7-generate-compliance-report">Step 7: Generate Compliance Report</h3>
+<p>Produce a structured report suitable for regulatory compliance:</p>
+<pre tabindex="0"><code>SBOM VULNERABILITY ANALYSIS REPORT
+====================================
+SBOM File:         app-sbom-cyclonedx.json
+Format:            CycloneDX v1.5
+Analysis Date:     2026-03-19
+Total Components:  247
+Total Dependencies: 1,842 (direct: 34, transitive: 213)
+
+VULNERABILITY SUMMARY
+  Critical:  3 components / 5 CVEs
+  High:      11 components / 18 CVEs
+  Medium:    27 components / 41 CVEs
+  Low:       8 components / 12 CVEs
+
+CRITICAL FINDINGS
+1. lodash@4.17.20
+   CVE-2021-23337 (CVSS 7.2) - Command Injection via template
+   CVE-2020-28500 (CVSS 5.3) - ReDoS in trimEnd
+   Dependents: 14 components (high blast radius)
+   Fix: Upgrade to 4.17.21+
+
+2. log4j-core@2.14.1
+   CVE-2021-44228 (CVSS 10.0) - Log4Shell RCE [CISA KEV]
+   CVE-2021-45046 (CVSS 9.0) - Incomplete fix bypass
+   Dependents: 8 components
+   Fix: Upgrade to 2.17.1+
+
+DEPENDENCY GRAPH RISKS
+  Most depended-on: core-util@1.2.3 (47 dependents)
+  Deepest chain: app -&gt; framework -&gt; adapter -&gt; codec -&gt; zlib (5 levels)
+  Bottleneck components: 3 components on &gt;50% of dependency paths
+
+LICENSE COMPLIANCE
+  Copyleft licenses found: 2 (GPL-3.0 in libxml2, AGPL-3.0 in mongodb-driver)
+  Review required for commercial distribution</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>SBOM</strong></td>
+<td>Software Bill of Materials; a formal inventory of all components, libraries, and dependencies in a software product</td>
+</tr>
+<tr>
+<td><strong>CycloneDX</strong></td>
+<td>OWASP-maintained SBOM standard supporting JSON, XML, and protobuf formats with dependency graph and vulnerability data</td>
+</tr>
+<tr>
+<td><strong>SPDX</strong></td>
+<td>Linux Foundation SBOM standard focused on license compliance with support for package, file, and snippet-level detail</td>
+</tr>
+<tr>
+<td><strong>PURL</strong></td>
+<td>Package URL; a standardized scheme for identifying software packages across ecosystems (e.g., pkg:npm/lodash@4.17.21)</td>
+</tr>
+<tr>
+<td><strong>CPE</strong></td>
+<td>Common Platform Enumeration; NIST naming scheme for IT products used to correlate with NVD CVE data</td>
+</tr>
+<tr>
+<td><strong>NVD</strong></td>
+<td>National Vulnerability Database; US government repository of vulnerability data indexed by CVE identifiers</td>
+</tr>
+<tr>
+<td><strong>Transitive Dependency</strong></td>
+<td>A dependency not directly declared but pulled in through the dependency chain of direct dependencies</td>
+</tr>
+<tr>
+<td><strong>CISA KEV</strong></td>
+<td>CISA Known Exploited Vulnerabilities catalog; CVEs confirmed to be actively exploited in the wild</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>syft</strong> (Anchore): Open-source SBOM generator supporting 30+ package ecosystems and CycloneDX/SPDX output</li>
+<li><strong>grype</strong> (Anchore): Vulnerability scanner that accepts SBOMs as input and correlates against multiple advisory databases</li>
+<li><strong>cyclonedx-python-lib</strong>: Python library for creating, parsing, and validating CycloneDX SBOMs programmatically</li>
+<li><strong>lib4sbom</strong>: Python library for parsing both SPDX and CycloneDX format SBOMs</li>
+<li><strong>nvdlib</strong>: Python wrapper for the NVD 2.0 API supporting CVE and CPE queries with rate limit management</li>
+<li><strong>OWASP Dependency-Track</strong>: Platform for continuous SBOM analysis, vulnerability tracking, and policy enforcement</li>
+</ul>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<h3 id="s-scenario-assessing-vendor-software-after-log4shell-disclosure">Scenario: Assessing Vendor Software After Log4Shell Disclosure</h3>
+<p><strong>Context</strong>: After the Log4Shell (CVE-2021-44228) disclosure, the security team needs to determine which vendor-supplied applications contain vulnerable versions of log4j. Several vendors have provided SBOMs per contractual requirements.</p>
+<p><strong>Approach</strong>:</p>
+<ol>
+<li>Collect all vendor SBOMs (CycloneDX or SPDX JSON format)</li>
+<li>Parse each SBOM and search for log4j-core components with versions &lt; 2.17.1</li>
+<li>Query NVD API for the specific CVEs (CVE-2021-44228, CVE-2021-45046, CVE-2021-45105)</li>
+<li>Build dependency graphs to identify which application components depend on log4j</li>
+<li>Calculate blast radius: how many services and endpoints are exposed</li>
+<li>Generate prioritized remediation report sorted by exposure and business criticality</li>
+<li>Cross-validate findings with grype scan of the same SBOMs</li>
+</ol>
+<p><strong>Pitfalls</strong>:</p>
+<ul>
+<li>Vendor SBOMs may be incomplete, missing shaded/bundled JAR files that embed log4j</li>
+<li>SPDX and CycloneDX version differences may affect parser compatibility</li>
+<li>NVD API rate limits can slow analysis when scanning hundreds of components without an API key</li>
+<li>CPE names in SBOMs may not exactly match NVD entries, requiring fuzzy matching</li>
+<li>Transitive dependencies may include log4j even when it is not a direct dependency</li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/supply-chain-security">Supply chain security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>analyzing-sbom-for-supply-chain-vulnerabilities</code></li>
+<li>MITRE ATT&amp;CK: T1195.001, T1195.002, T1554, T1190</li>
+<li>NIST CSF: GV.SC-01, GV.SC-03, GV.SC-06, GV.SC-07</li>
+<li>Tools: <a href="/wiki/security-tools#t-syft">syft</a>, <a href="/wiki/security-tools#t-grype">grype</a>, <a href="/wiki/security-tools#t-cyclonedx-python-lib">cyclonedx-python-lib</a>, <a href="/wiki/security-tools#t-lib4sbom">lib4sbom</a>, <a href="/wiki/security-tools#t-nvdlib">nvdlib</a>, <a href="/wiki/security-tools#t-owasp-dependency-track">OWASP Dependency-Track</a></li>
+<li><a href="/skills/analyzing-sbom-for-supply-chain-vulnerabilities/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/generating-and-analyzing-sboms">Generating and Analyzing SBOMs</a></li><li><a href="/wiki/guides/scanning-container-images-with-grype">Scanning Container Images with Grype</a></li><li><a href="/wiki/guides/implementing-aqua-security-for-container-scanning">Implementing Aqua Security for Container Scanning</a></li><li><a href="/wiki/guides/performing-container-security-scanning-with-trivy">Performing Container Security Scanning with Trivy</a></li><li><a href="/wiki/guides/implementing-supply-chain-security-with-in-toto">Implementing Supply Chain Security with in-toto</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

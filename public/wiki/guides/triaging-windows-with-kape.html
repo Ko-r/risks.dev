@@ -1,0 +1,276 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Triaging Windows with KAPE | risks.dev</title>
+<meta name="description" content="Runs KAPE (Kroll Artifact Parser and Extractor) to collect targeted forensic artifacts (registry hives, $MFT, event logs, prefetch, browser data) via...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/triaging-windows-with-kape">
+<meta property="og:title" content="Triaging Windows with KAPE | risks.dev">
+<meta property="og:description" content="Runs KAPE (Kroll Artifact Parser and Extractor) to collect targeted forensic artifacts (registry hives, $MFT, event logs, prefetch, browser data) via...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/triaging-windows-with-kape">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/digital-forensics">Digital forensics</a></nav>
+<h1>Triaging Windows with KAPE</h1>
+<p class="lead">Runs KAPE (Kroll Artifact Parser and Extractor) to collect targeted forensic artifacts (registry hives, $MFT, event logs, prefetch, browser data) via Targets and parse them with Modules wrapping Eric Zimmerman's EZ Tools (PECmd, MFTECmd, RECmd). Use during early incident containment/triage when full disk imaging is impractical but a defensible, parseable Windows artifact set is needed quickly, including at-scale remote collection.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-objectives">Objectives</a></li><li><a href="#s-mitre-att-ck-mapping">MITRE ATT&amp;CK Mapping</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-tools-and-resources">Tools and Resources</a></li><li><a href="#s-key-switches">Key Switches</a></li><li><a href="#s-validation-criteria">Validation Criteria</a></li></ul></details>
+<blockquote>
+<p><strong>Authorized Use Only:</strong> KAPE collects forensic artifacts from systems. Only run KAPE against systems you own or are explicitly authorized in writing to acquire and analyze. Preserve chain of custody and follow your organization&#39;s evidence-handling procedures.</p>
+</blockquote>
+<h2 id="s-overview">Overview</h2>
+<p>KAPE (Kroll Artifact Parser and Extractor) is a free, Windows-native triage tool authored by Eric Zimmerman and distributed by Kroll. It performs two distinct phases controlled by separate configuration sets:</p>
+<ul>
+<li><strong>Targets</strong> (<code>.tkape</code> files) define <em>what to collect</em>. KAPE uses the raw NTFS file system (via direct volume access) to copy locked/in-use files such as registry hives, <code>$MFT</code>, event logs, prefetch, browser databases, and LNK files without triggering anti-tamper protections. Targets can be chained into &quot;compound&quot; targets (for example <code>KapeTriage</code>, <code>!SANS_Triage</code>) that pull a forensically rich subset in minutes.</li>
+<li><strong>Modules</strong> (<code>.mkape</code> files) define <em>how to process</em> collected (or live) data. Modules wrap external binaries — primarily Eric Zimmerman&#39;s tools (PECmd, MFTECmd, RECmd, etc.) — and emit normalized CSV/JSON output. The <code>!EZParser</code> compound module runs the full EZ Tools suite against a target collection.</li>
+</ul>
+<p>KAPE ships with both a CLI (<code>kape.exe</code>) and a GUI front end (<code>gkape.exe</code>). Because of its speed, KAPE lets responders prioritize which hosts warrant deep forensic imaging, making it a cornerstone of modern remote/at-scale DFIR triage.</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>During the early containment/triage phase of an incident when you need execution, persistence, and account artifacts from one or many hosts quickly.</li>
+<li>When full disk imaging is impractical (large disks, remote sites, time pressure) but you still need a defensible, parseable artifact set.</li>
+<li>When automating collection across a fleet via remote execution (PSExec, EDR live response, SOAR) using batch-mode <code>_kape.cli</code> files.</li>
+<li>When you need to collect from Volume Shadow Copies to recover historical artifact states.</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Windows host (KAPE runs on Windows; EZ Tools modules require the .NET runtime bundled with the tools).</li>
+<li>Download KAPE from the official source (free, registration required): <a href="https://www.kroll.com/kape" rel="nofollow noopener">https://www.kroll.com/kape</a></li>
+<li>Administrator privileges (required for raw volume access and VSS).</li>
+<li>Update Targets, Modules, and the bundled binaries:<pre tabindex="0"><code>REM From the KAPE directory, sync community Targets/Modules from GitHub
+kape.exe --sync
+
+REM Download/update the EZ Tools binaries that Modules invoke
+Get-KAPEUpdate.ps1</code></pre>
+</li>
+<li>A clean, write-protected destination (external drive or network share) separate from the evidence source.</li>
+</ul>
+<h2 id="s-objectives">Objectives</h2>
+<ul>
+<li>Collect a forensically sound triage artifact set from a target volume.</li>
+<li>Optionally include Volume Shadow Copies for historical recovery.</li>
+<li>Package output as a VHDX/ZIP container with hashing for chain of custody.</li>
+<li>Run modules to parse the collection into analyst-ready CSV/JSON.</li>
+<li>Build a repeatable batch-mode collection for fleet deployment.</li>
+</ul>
+<h2 id="s-mitre-att-ck-mapping">MITRE ATT&amp;CK Mapping</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>ID</th>
+<th>Official Technique Name</th>
+<th>Relevance to this skill</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>T1005</td>
+<td>Data from Local System</td>
+<td>KAPE reads artifacts directly from the local file system; defenders use the same capability to forensically acquire that data for analysis.</td>
+</tr>
+</tbody></table></div>
+<p>KAPE is a defensive DFIR tool. The mapping reflects the data-source artifacts (local file system) that adversary actions leave behind and that KAPE preserves for investigation.</p>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-1-sync-configurations-and-update-binaries">1. Sync configurations and update binaries</h3>
+<p>Always work from current Targets/Modules and EZ Tools binaries so parsers match the latest artifact formats.</p>
+<pre tabindex="0"><code>cd C:\KAPE
+kape.exe --sync</code></pre>
+<h3 id="s-2-inventory-available-targets-and-modules">2. Inventory available Targets and Modules</h3>
+<p>List what is available before building a collection so you scope precisely.</p>
+<pre tabindex="0"><code>REM Show all Targets
+kape.exe --tlist
+
+REM Show all Modules
+kape.exe --mlist</code></pre>
+<h3 id="s-3-collect-a-triage-target-set">3. Collect a triage target set</h3>
+<p>Targets require the three switches <code>--tsource</code>, <code>--target</code>, and <code>--tdest</code>. <code>--tflush</code> clears the destination first. Use a compound target such as <code>KapeTriage</code> for a fast, broad pull.</p>
+<pre tabindex="0"><code>kape.exe --tsource C: ^
+         --target KapeTriage ^
+         --tdest E:\kape_out\HOST01\tdest ^
+         --tflush</code></pre>
+<h3 id="s-4-include-volume-shadow-copies">4. Include Volume Shadow Copies</h3>
+<p>Add <code>--vss</code> to also process every VSS snapshot on the source volume, recovering historical artifact states.</p>
+<pre tabindex="0"><code>kape.exe --tsource C: ^
+         --target !SANS_Triage ^
+         --tdest E:\kape_out\HOST01\tdest ^
+         --vss --tflush</code></pre>
+<h3 id="s-5-package-the-collection-as-a-container-with-hashing">5. Package the collection as a container with hashing</h3>
+<p><code>--vhdx</code> (or <code>--zip</code>) wraps the output into a single mountable/transportable container. <code>--vhdx</code> takes a base name (an identifier), NOT a filename. KAPE writes a console log and copy log you should retain.</p>
+<pre tabindex="0"><code>kape.exe --tsource C: ^
+         --target KapeTriage ^
+         --tdest E:\kape_out\HOST01\tdest ^
+         --vhdx HOST01 --tflush --gui</code></pre>
+<h3 id="s-6-process-the-collection-with-modules">6. Process the collection with Modules</h3>
+<p>Modules require <code>--module</code> and <code>--mdest</code>. Point <code>--msource</code> at the collected target output and run <code>!EZParser</code> to parse everything into CSV/JSON.</p>
+<pre tabindex="0"><code>kape.exe --msource E:\kape_out\HOST01\tdest\C ^
+         --mdest E:\kape_out\HOST01\mdest ^
+         --module !EZParser ^
+         --mflush</code></pre>
+<h3 id="s-7-one-shot-collect-parse">7. One-shot collect + parse</h3>
+<p>You can collect and process in a single invocation by supplying both Target and Module switches.</p>
+<pre tabindex="0"><code>kape.exe --tsource C: ^
+         --target KapeTriage ^
+         --tdest E:\kape_out\HOST01\tdest ^
+         --mdest E:\kape_out\HOST01\mdest ^
+         --module !EZParser ^
+         --tflush --mflush --vss</code></pre>
+<h3 id="s-8-build-a-batch-mode-kape-cli-for-fleet-deployment">8. Build a batch-mode <code>_kape.cli</code> for fleet deployment</h3>
+<p>KAPE reads a <code>_kape.cli</code> file (one argument set per line) placed next to <code>kape.exe</code> and executes each line in sequence — ideal for pushing identical collection via EDR/PSExec. Generate the exact CLI from the GUI&#39;s &quot;Copy command line&quot; button, then drop it into <code>_kape.cli</code>.</p>
+<pre tabindex="0"><code>REM Contents of _kape.cli (each line = one full KAPE run):
+--tsource C: --target KapeTriage --tdest %%d\Disk\%%m --vhdx %%m --zv false</code></pre>
+<p><code>%%d</code> resolves to the KAPE directory and <code>%%m</code> to the machine name, so a single CLI auto-names output per host. Launch by running <code>kape.exe</code> with no arguments.</p>
+<h3 id="s-9-verify-integrity">9. Verify integrity</h3>
+<p>Confirm KAPE&#39;s <code>CopyLog</code>, <code>ConsoleLog</code>, and <code>SkipLog</code> CSVs are present in the target output, and validate the SHA-1 hashes KAPE records for each copied file against the source where possible.</p>
+<h2 id="s-tools-and-resources">Tools and Resources</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Resource</th>
+<th>Purpose</th>
+<th>Link</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>KAPE download</td>
+<td>Official Kroll distribution (free)</td>
+<td><a href="https://www.kroll.com/kape" rel="nofollow noopener">https://www.kroll.com/kape</a></td>
+</tr>
+<tr>
+<td>KAPE Documentation</td>
+<td>MDwiki docs for switches and config</td>
+<td><a href="https://ericzimmerman.github.io/KapeDocs/" rel="nofollow noopener">https://ericzimmerman.github.io/KapeDocs/</a></td>
+</tr>
+<tr>
+<td>KapeFiles repo</td>
+<td>Community Targets and Modules</td>
+<td><a href="https://github.com/EricZimmerman/KapeFiles" rel="nofollow noopener">https://github.com/EricZimmerman/KapeFiles</a></td>
+</tr>
+<tr>
+<td>EZ Tools</td>
+<td>Parsers invoked by KAPE Modules</td>
+<td><a href="https://ericzimmerman.github.io/" rel="nofollow noopener">https://ericzimmerman.github.io/</a></td>
+</tr>
+<tr>
+<td>KAPE on SANS</td>
+<td>Background, history, methodology</td>
+<td><a href="https://www.sans.org/tools/kape/" rel="nofollow noopener">https://www.sans.org/tools/kape/</a></td>
+</tr>
+</tbody></table></div>
+<h2 id="s-key-switches">Key Switches</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Switch</th>
+<th>Phase</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>--tsource</code></td>
+<td>Target</td>
+<td>Source volume/drive to collect from</td>
+</tr>
+<tr>
+<td><code>--target</code></td>
+<td>Target</td>
+<td>Target or compound target name</td>
+</tr>
+<tr>
+<td><code>--tdest</code></td>
+<td>Target</td>
+<td>Destination for collected files</td>
+</tr>
+<tr>
+<td><code>--tflush</code></td>
+<td>Target</td>
+<td>Empty <code>--tdest</code> before collecting</td>
+</tr>
+<tr>
+<td><code>--vss</code></td>
+<td>Target</td>
+<td>Process all Volume Shadow Copies</td>
+</tr>
+<tr>
+<td><code>--vhdx</code> / <code>--zip</code></td>
+<td>Target</td>
+<td>Package output into a container (base name)</td>
+</tr>
+<tr>
+<td><code>--module</code></td>
+<td>Module</td>
+<td>Module or compound module name</td>
+</tr>
+<tr>
+<td><code>--msource</code></td>
+<td>Module</td>
+<td>Source data for module processing</td>
+</tr>
+<tr>
+<td><code>--mdest</code></td>
+<td>Module</td>
+<td>Destination for parsed output</td>
+</tr>
+<tr>
+<td><code>--mflush</code></td>
+<td>Module</td>
+<td>Empty <code>--mdest</code> before processing</td>
+</tr>
+<tr>
+<td><code>--sync</code></td>
+<td>Both</td>
+<td>Update Targets/Modules from GitHub</td>
+</tr>
+<tr>
+<td><code>--tlist</code> / <code>--mlist</code></td>
+<td>Both</td>
+<td>List available Targets / Modules</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-validation-criteria">Validation Criteria</h2>
+<ul>
+<li><input disabled="" type="checkbox"> KAPE Targets/Modules and EZ Tools binaries synced to current versions</li>
+<li><input disabled="" type="checkbox"> Triage target collected with <code>--tsource</code>, <code>--target</code>, <code>--tdest</code></li>
+<li><input disabled="" type="checkbox"> Volume Shadow Copies included where historical state is needed</li>
+<li><input disabled="" type="checkbox"> Output packaged as VHDX or ZIP for transport/chain of custody</li>
+<li><input disabled="" type="checkbox"> CopyLog/ConsoleLog/SkipLog present and reviewed</li>
+<li><input disabled="" type="checkbox"> Modules run (<code>!EZParser</code>) producing CSV/JSON in <code>--mdest</code></li>
+<li><input disabled="" type="checkbox"> File hashes recorded and verified against source</li>
+<li><input disabled="" type="checkbox"> Batch <code>_kape.cli</code> validated for fleet deployment where applicable</li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/digital-forensics">Digital forensics</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>triaging-windows-with-kape</code></li>
+<li>MITRE ATT&amp;CK: T1005</li>
+<li>NIST CSF: RS.AN-03</li>
+<li>Tools: <a href="/wiki/security-tools#t-kape-download">KAPE download</a>, <a href="/wiki/security-tools#t-kape-documentation">KAPE Documentation</a>, <a href="/wiki/security-tools#t-kapefiles-repo">KapeFiles repo</a>, <a href="/wiki/security-tools#t-ez-tools">EZ Tools</a>, <a href="/wiki/security-tools#t-kape-on-sans">KAPE on SANS</a></li>
+<li><a href="/skills/triaging-windows-with-kape/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/performing-windows-artifact-analysis-with-eric-zimmerman-tools">Performing Windows Artifact Analysis with Eric Zimmerman Tools</a></li><li><a href="/wiki/guides/parsing-artifacts-with-eric-zimmerman-tools">Parsing Artifacts with Eric Zimmerman Tools</a></li><li><a href="/wiki/guides/analyzing-windows-amcache-artifacts">Analyzing Windows Amcache Artifacts</a></li><li><a href="/wiki/guides/building-super-timelines-with-plaso">Building Super Timelines with Plaso</a></li><li><a href="/wiki/guides/fleet-hunting-with-velociraptor">Fleet Hunting with Velociraptor</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

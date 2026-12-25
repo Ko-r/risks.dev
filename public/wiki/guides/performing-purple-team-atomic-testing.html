@@ -1,0 +1,1012 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Performing Purple Team Atomic Testing | risks.dev</title>
+<meta name="description" content="Executes Atomic Red Team tests mapped to MITRE ATT&amp;CK via Invoke-AtomicRedTeam PowerShell, generates ATT&amp;CK Navigator coverage heatmaps, correlates...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/performing-purple-team-atomic-testing">
+<meta property="og:title" content="Performing Purple Team Atomic Testing | risks.dev">
+<meta property="og:description" content="Executes Atomic Red Team tests mapped to MITRE ATT&amp;CK via Invoke-AtomicRedTeam PowerShell, generates ATT&amp;CK Navigator coverage heatmaps, correlates...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/performing-purple-team-atomic-testing">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/purple-team">Purple team</a></nav>
+<h1>Performing Purple Team Atomic Testing</h1>
+<p class="lead">Executes Atomic Red Team tests mapped to MITRE ATT&amp;CK via Invoke-AtomicRedTeam PowerShell, generates ATT&amp;CK Navigator coverage heatmaps, correlates results against Sigma rules, and runs detection validation loops to measure blue team visibility. Use for purple team exercises, atomic test execution, ATT&amp;CK coverage assessment, or detection engineering validation.</p>
+<p class="notice"><strong>Authorized testing only.</strong> This guide covers attack or security testing techniques. Use it only on systems you own or have written permission to test.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 19, 2026: updated MITRE ATT&amp;CK IDs that MITRE has replaced.</p>
+</blockquote>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>Validating detection coverage against specific MITRE ATT&amp;CK techniques</li>
+<li>Running purple team exercises using Atomic Red Team test library</li>
+<li>Performing ATT&amp;CK coverage gap analysis to identify blind spots in SIEM/EDR</li>
+<li>Building a detection validation loop: execute atomic test, check SIEM, tune rule, retest</li>
+<li>Generating ATT&amp;CK Navigator heatmap layers for executive reporting</li>
+<li>Automating continuous atomic testing in CI/CD or scheduled pipelines</li>
+<li>Mapping threat intelligence reports to executable atomic tests</li>
+</ul>
+<p><strong>Do not use</strong> for full-scope red team engagements requiring custom implants or live adversary simulation beyond atomic tests; use Caldera, SCYTHE, or Cobalt Strike for advanced adversary emulation.</p>
+<p><strong>DISCLAIMER</strong>: Atomic Red Team tests execute real attack techniques. Run only on systems you own or have explicit written authorization to test. Many tests modify system state, create artifacts, or trigger security alerts. Always execute cleanup commands after testing. Never run atomic tests in production without risk acceptance from stakeholders.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Windows host with PowerShell 5.1+ or PowerShell Core 7+ (Linux/macOS supported for cross-platform atomics)</li>
+<li>Invoke-AtomicRedTeam PowerShell module installed from PSGallery</li>
+<li>Atomic Red Team atomics repository cloned locally</li>
+<li>SIEM/EDR with log ingestion from test endpoints (Splunk, Elastic, Microsoft Sentinel, CrowdStrike)</li>
+<li>MITRE ATT&amp;CK Navigator (web-based or local instance) for layer visualization</li>
+<li>Python 3.9+ with <code>mitreattack-python</code>, <code>pyyaml</code>, and <code>requests</code> for automation scripts</li>
+<li>Sigma rules repository for detection correlation</li>
+<li>Administrative/root access on test endpoints</li>
+<li>Isolated test environment (lab, sandbox, or dedicated test range)</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-install-and-configure-invoke-atomicredteam">Step 1: Install and Configure Invoke-AtomicRedTeam</h3>
+<p>Set up the execution framework and download the atomics library:</p>
+<pre tabindex="0"><code># Install the PowerShell execution module
+Install-Module -Name invoke-atomicredteam -Scope CurrentUser -Force
+Install-Module -Name powershell-yaml -Scope CurrentUser -Force
+
+# Import the module
+Import-Module invoke-atomicredteam
+
+# Install atomics to default location (C:\AtomicRedTeam\atomics)
+IEX (IEX (New-Object System.Net.WebClient).DownloadString(
+    'https://raw.githubusercontent.com/redcanaryco/invoke-atomicredteam/master/install-atomicredteam.ps1'
+)); Install-AtomicRedTeam -getAtomics -Force
+
+# Verify installation - list available techniques
+$atomicsPath = &quot;C:\AtomicRedTeam\atomics&quot;
+$techniques = Get-ChildItem $atomicsPath -Directory | Where-Object { $_.Name -match '^T\d{4}' }
+Write-Host &quot;Available techniques: $($techniques.Count)&quot;
+
+# Configure execution logging
+$env:ARTLOG = &quot;C:\AtomicRedTeam\logs&quot;
+if (-not (Test-Path $env:ARTLOG)) { New-Item -Path $env:ARTLOG -ItemType Directory }</code></pre>
+<h3 id="s-step-2-enumerate-and-select-atomic-tests">Step 2: Enumerate and Select Atomic Tests</h3>
+<p>Inventory available tests and select targets based on threat intelligence or gap analysis:</p>
+<pre tabindex="0"><code># List all tests for a specific technique
+Invoke-AtomicTest T1059.001 -ShowDetailsBrief
+
+# Show full details including attack commands and cleanup
+Invoke-AtomicTest T1059.001 -ShowDetails
+
+# List tests for a tactic (e.g., Persistence)
+$persistenceTechniques = @(
+    &quot;T1547.001&quot;,  # Boot or Logon Autostart - Registry Run Keys
+    &quot;T1053.005&quot;,  # Scheduled Task
+    &quot;T1136.001&quot;,  # Create Account - Local Account
+    &quot;T1543.003&quot;,  # Create or Modify System Process - Windows Service
+    &quot;T1546.001&quot;,  # Event Triggered Execution - Change Default File Association
+    &quot;T1574.001&quot;,  # Hijack Execution Flow - DLL Search Order Hijacking
+    &quot;T1197&quot;       # BITS Jobs
+)
+
+foreach ($tech in $persistenceTechniques) {
+    Write-Host &quot;`n=== $tech ===&quot; -ForegroundColor Cyan
+    try {
+        Invoke-AtomicTest $tech -ShowDetailsBrief
+    } catch {
+        Write-Host &quot;  No tests available&quot; -ForegroundColor Yellow
+    }
+}
+
+# Get all atomic techniques from YAML files programmatically
+$allAtomics = Get-ChildItem &quot;$atomicsPath\T*\T*.yaml&quot; -Recurse |
+    ForEach-Object {
+        $yaml = Get-Content $_.FullName -Raw | ConvertFrom-Yaml
+        [PSCustomObject]@{
+            TechniqueId   = $yaml.attack_technique
+            TechniqueName = $yaml.display_name
+            TestCount     = $yaml.atomic_tests.Count
+            Platforms     = ($yaml.atomic_tests.supported_platforms | Sort-Object -Unique) -join &quot;, &quot;
+        }
+    }
+
+$allAtomics | Sort-Object TechniqueId | Format-Table -AutoSize
+Write-Host &quot;Total techniques with tests: $($allAtomics.Count)&quot;
+Write-Host &quot;Total individual tests: $(($allAtomics | Measure-Object -Property TestCount -Sum).Sum)&quot;</code></pre>
+<h3 id="s-step-3-execute-atomic-tests-with-logging">Step 3: Execute Atomic Tests with Logging</h3>
+<p>Run tests with pre/post logging for detection validation:</p>
+<pre tabindex="0"><code># Execute a single test by technique ID (runs all tests for that technique)
+Invoke-AtomicTest T1059.001
+
+# Execute a specific test by number
+Invoke-AtomicTest T1059.001 -TestNumbers 1
+
+# Execute by test name
+Invoke-AtomicTest T1059.001 -TestNames &quot;Mimikatz - Cradled Invoke Expression&quot;
+
+# Execute by GUID
+Invoke-AtomicTest T1059.001 -TestGuids &quot;2e803f96-4e33-4c2c-b0c8-1c10cbb3945f&quot;
+
+# Execute with prerequisite check and installation
+Invoke-AtomicTest T1059.001 -TestNumbers 1 -CheckPrereqs
+Invoke-AtomicTest T1059.001 -TestNumbers 1 -GetPrereqs
+Invoke-AtomicTest T1059.001 -TestNumbers 1
+
+# Execute with timeout (seconds)
+Invoke-AtomicTest T1003.001 -TimeoutSeconds 120
+
+# Cleanup after testing
+Invoke-AtomicTest T1059.001 -TestNumbers 1 -Cleanup
+
+# Execute with full logging wrapper
+function Invoke-AtomicWithLogging {
+    param(
+        [string]$TechniqueId,
+        [int[]]$TestNumbers,
+        [string]$LogPath = &quot;C:\AtomicRedTeam\logs&quot;
+    )
+
+    $timestamp = Get-Date -Format &quot;yyyyMMdd_HHmmss&quot;
+    $logFile = Join-Path $LogPath &quot;${TechniqueId}_${timestamp}.json&quot;
+
+    $result = @{
+        technique_id  = $TechniqueId
+        test_numbers  = $TestNumbers
+        start_time    = (Get-Date).ToString(&quot;o&quot;)
+        hostname      = $env:COMPUTERNAME
+        username      = $env:USERNAME
+        results       = @()
+    }
+
+    foreach ($testNum in $TestNumbers) {
+        $testResult = @{
+            test_number = $testNum
+            status      = &quot;unknown&quot;
+            start_time  = (Get-Date).ToString(&quot;o&quot;)
+        }
+
+        try {
+            # Show what will execute
+            $details = Invoke-AtomicTest $TechniqueId -TestNumbers $testNum -ShowDetails 2&gt;&amp;1
+            $testResult[&quot;details&quot;] = $details | Out-String
+
+            # Execute the test
+            Invoke-AtomicTest $TechniqueId -TestNumbers $testNum -Confirm:$false
+            $testResult[&quot;status&quot;] = &quot;executed&quot;
+        } catch {
+            $testResult[&quot;status&quot;] = &quot;failed&quot;
+            $testResult[&quot;error&quot;] = $_.Exception.Message
+        }
+
+        $testResult[&quot;end_time&quot;] = (Get-Date).ToString(&quot;o&quot;)
+        $result.results += $testResult
+
+        # Wait for SIEM ingestion
+        Start-Sleep -Seconds 30
+    }
+
+    $result[&quot;end_time&quot;] = (Get-Date).ToString(&quot;o&quot;)
+    $result | ConvertTo-Json -Depth 10 | Set-Content $logFile
+    Write-Host &quot;Log written to: $logFile&quot; -ForegroundColor Green
+    return $result
+}
+
+# Usage
+Invoke-AtomicWithLogging -TechniqueId &quot;T1059.001&quot; -TestNumbers @(1, 2, 3)</code></pre>
+<h3 id="s-step-4-validate-detections-in-siem">Step 4: Validate Detections in SIEM</h3>
+<p>Query your SIEM to confirm whether atomic tests generated alerts:</p>
+<pre tabindex="0"><code>Splunk SPL Queries for Detection Validation:
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+-- T1059.001: PowerShell Execution
+index=windows sourcetype=&quot;WinEventLog:Microsoft-Windows-PowerShell/Operational&quot;
+  EventCode=4104
+  | eval script_block=ScriptBlockText
+  | where len(script_block) &gt; 500
+  | stats count by host, script_block
+  | sort -count
+
+-- T1003.001: LSASS Memory Credential Dumping
+index=windows sourcetype=&quot;WinEventLog:Security&quot; EventCode=4663
+  ObjectName=&quot;*lsass*&quot;
+  | stats count by host, SubjectUserName, ProcessName
+  | where count &gt; 0
+
+-- T1547.001: Registry Run Key Persistence
+index=windows sourcetype=&quot;WinEventLog:Microsoft-Windows-Sysmon/Operational&quot;
+  EventCode=13
+  TargetObject=&quot;*\\CurrentVersion\\Run*&quot;
+  | stats count by host, Image, TargetObject, Details
+
+-- T1053.005: Scheduled Task Creation
+index=windows sourcetype=&quot;WinEventLog:Security&quot; EventCode=4698
+  | stats count by host, SubjectUserName, TaskName, TaskContent
+  | sort -count
+
+-- Generic: Hunt for Atomic Red Team artifacts
+index=windows (sourcetype=&quot;WinEventLog:Microsoft-Windows-Sysmon/Operational&quot;
+  OR sourcetype=&quot;WinEventLog:Security&quot;)
+  | search &quot;*AtomicRedTeam*&quot; OR &quot;*atomic*&quot; OR &quot;*Invoke-AtomicTest*&quot;
+  | stats count by sourcetype, EventCode, host</code></pre>
+<pre tabindex="0"><code>Elastic / KQL Queries:
+━━━━━━━━━━━━━━━━━━━━━
+
+-- PowerShell script block logging
+event.code: &quot;4104&quot; and powershell.file.script_block_text: *
+
+-- Sysmon process creation from AtomicRedTeam paths
+event.code: &quot;1&quot; and process.executable: *AtomicRedTeam*
+
+-- Registry modification (persistence)
+event.code: &quot;13&quot; and registry.path: *CurrentVersion\\Run*
+
+-- Credential access indicators
+event.code: &quot;10&quot; and winlog.event_data.TargetImage: *lsass.exe*</code></pre>
+<h3 id="s-step-5-att-ck-coverage-gap-analysis">Step 5: ATT&amp;CK Coverage Gap Analysis</h3>
+<p>Generate a coverage matrix comparing tested vs. detected techniques:</p>
+<pre tabindex="0"><code>#!/usr/bin/env python3
+&quot;&quot;&quot;ATT&amp;CK coverage gap analysis - compares atomic test results against SIEM detections.&quot;&quot;&quot;
+
+import json
+import os
+import yaml
+from pathlib import Path
+from datetime import datetime
+
+
+def load_atomics_inventory(atomics_path):
+    &quot;&quot;&quot;Parse all atomic test YAML files to build technique inventory.&quot;&quot;&quot;
+    inventory = {}
+    atomics_dir = Path(atomics_path)
+
+    for yaml_file in atomics_dir.glob(&quot;T*/T*.yaml&quot;):
+        try:
+            with open(yaml_file, &quot;r&quot;, encoding=&quot;utf-8&quot;) as f:
+                data = yaml.safe_load(f)
+
+            tech_id = data.get(&quot;attack_technique&quot;, &quot;&quot;)
+            if not tech_id:
+                continue
+
+            tests = data.get(&quot;atomic_tests&quot;, [])
+            inventory[tech_id] = {
+                &quot;name&quot;: data.get(&quot;display_name&quot;, &quot;Unknown&quot;),
+                &quot;test_count&quot;: len(tests),
+                &quot;platforms&quot;: list(set(
+                    p for t in tests
+                    for p in t.get(&quot;supported_platforms&quot;, [])
+                )),
+                &quot;tests&quot;: [
+                    {
+                        &quot;name&quot;: t.get(&quot;name&quot;, &quot;Unnamed&quot;),
+                        &quot;description&quot;: t.get(&quot;description&quot;, &quot;&quot;),
+                        &quot;platforms&quot;: t.get(&quot;supported_platforms&quot;, []),
+                        &quot;executor&quot;: t.get(&quot;executor&quot;, {}).get(&quot;name&quot;, &quot;unknown&quot;),
+                    }
+                    for t in tests
+                ],
+            }
+        except Exception as e:
+            print(f&quot;[WARN] Failed to parse {yaml_file}: {e}&quot;)
+
+    return inventory
+
+
+def load_execution_logs(log_dir):
+    &quot;&quot;&quot;Load atomic test execution logs.&quot;&quot;&quot;
+    executed = {}
+    log_path = Path(log_dir)
+
+    if not log_path.exists():
+        return executed
+
+    for log_file in log_path.glob(&quot;T*_*.json&quot;):
+        try:
+            with open(log_file, &quot;r&quot;) as f:
+                data = json.load(f)
+            tech_id = data.get(&quot;technique_id&quot;, &quot;&quot;)
+            if tech_id:
+                if tech_id not in executed:
+                    executed[tech_id] = {
+                        &quot;executions&quot;: [],
+                        &quot;last_executed&quot;: data.get(&quot;end_time&quot;, &quot;&quot;),
+                    }
+                executed[tech_id][&quot;executions&quot;].append({
+                    &quot;timestamp&quot;: data.get(&quot;start_time&quot;, &quot;&quot;),
+                    &quot;results&quot;: data.get(&quot;results&quot;, []),
+                })
+        except Exception as e:
+            print(f&quot;[WARN] Failed to parse {log_file}: {e}&quot;)
+
+    return executed
+
+
+def load_detection_results(detection_file):
+    &quot;&quot;&quot;Load SIEM detection validation results (JSON export from SIEM queries).&quot;&quot;&quot;
+    if not os.path.exists(detection_file):
+        return {}
+
+    with open(detection_file, &quot;r&quot;) as f:
+        data = json.load(f)
+
+    detections = {}
+    for entry in data:
+        tech_id = entry.get(&quot;technique_id&quot;, &quot;&quot;)
+        if tech_id:
+            detections[tech_id] = {
+                &quot;detected&quot;: entry.get(&quot;detected&quot;, False),
+                &quot;alert_count&quot;: entry.get(&quot;alert_count&quot;, 0),
+                &quot;rule_name&quot;: entry.get(&quot;rule_name&quot;, &quot;&quot;),
+                &quot;confidence&quot;: entry.get(&quot;confidence&quot;, &quot;unknown&quot;),
+                &quot;data_sources&quot;: entry.get(&quot;data_sources&quot;, []),
+            }
+
+    return detections
+
+
+# MITRE ATT&amp;CK tactic ordering for structured output
+TACTIC_ORDER = [
+    &quot;reconnaissance&quot;, &quot;resource-development&quot;, &quot;initial-access&quot;,
+    &quot;execution&quot;, &quot;persistence&quot;, &quot;privilege-escalation&quot;,
+    &quot;defense-evasion&quot;, &quot;credential-access&quot;, &quot;discovery&quot;,
+    &quot;lateral-movement&quot;, &quot;collection&quot;, &quot;command-and-control&quot;,
+    &quot;exfiltration&quot;, &quot;impact&quot;,
+]
+
+# Tactic-to-technique mapping for common techniques (subset for illustration)
+TACTIC_TECHNIQUE_MAP = {
+    &quot;execution&quot;: [
+        &quot;T1059&quot;, &quot;T1059.001&quot;, &quot;T1059.003&quot;, &quot;T1059.004&quot;, &quot;T1059.005&quot;,
+        &quot;T1059.006&quot;, &quot;T1059.007&quot;, &quot;T1047&quot;, &quot;T1053&quot;, &quot;T1053.005&quot;,
+        &quot;T1129&quot;, &quot;T1203&quot;, &quot;T1569&quot;, &quot;T1569.002&quot;,
+    ],
+    &quot;persistence&quot;: [
+        &quot;T1547&quot;, &quot;T1547.001&quot;, &quot;T1547.004&quot;, &quot;T1547.009&quot;,
+        &quot;T1053.005&quot;, &quot;T1136&quot;, &quot;T1136.001&quot;, &quot;T1543&quot;, &quot;T1543.003&quot;,
+        &quot;T1546&quot;, &quot;T1546.001&quot;, &quot;T1546.003&quot;, &quot;T1574&quot;, &quot;T1574.001&quot;,
+        &quot;T1197&quot;, &quot;T1505&quot;, &quot;T1505.003&quot;,
+    ],
+    &quot;credential-access&quot;: [
+        &quot;T1003&quot;, &quot;T1003.001&quot;, &quot;T1003.002&quot;, &quot;T1003.003&quot;,
+        &quot;T1003.004&quot;, &quot;T1003.005&quot;, &quot;T1003.006&quot;,
+        &quot;T1110&quot;, &quot;T1110.001&quot;, &quot;T1110.003&quot;,
+        &quot;T1555&quot;, &quot;T1555.003&quot;, &quot;T1552&quot;, &quot;T1552.001&quot;,
+        &quot;T1558&quot;, &quot;T1558.003&quot;,
+    ],
+    &quot;defense-evasion&quot;: [
+        &quot;T1070&quot;, &quot;T1685.005&quot;, &quot;T1070.004&quot;,
+        &quot;T1218&quot;, &quot;T1218.001&quot;, &quot;T1218.003&quot;, &quot;T1218.005&quot;,
+        &quot;T1218.010&quot;, &quot;T1218.011&quot;,
+        &quot;T1027&quot;, &quot;T1140&quot;, &quot;T1685&quot;,
+        &quot;T1036&quot;, &quot;T1036.005&quot;,
+    ],
+    &quot;discovery&quot;: [
+        &quot;T1082&quot;, &quot;T1083&quot;, &quot;T1087&quot;, &quot;T1087.001&quot;, &quot;T1087.002&quot;,
+        &quot;T1016&quot;, &quot;T1049&quot;, &quot;T1057&quot;, &quot;T1069&quot;, &quot;T1069.001&quot;,
+        &quot;T1069.002&quot;, &quot;T1518&quot;, &quot;T1518.001&quot;,
+    ],
+    &quot;lateral-movement&quot;: [
+        &quot;T1021&quot;, &quot;T1021.001&quot;, &quot;T1021.002&quot;, &quot;T1021.003&quot;,
+        &quot;T1021.004&quot;, &quot;T1021.006&quot;, &quot;T1570&quot;,
+    ],
+    &quot;command-and-control&quot;: [
+        &quot;T1071&quot;, &quot;T1071.001&quot;, &quot;T1071.004&quot;,
+        &quot;T1105&quot;, &quot;T1132&quot;, &quot;T1573&quot;, &quot;T1573.001&quot;,
+        &quot;T1219&quot;, &quot;T1090&quot;,
+    ],
+    &quot;exfiltration&quot;: [
+        &quot;T1041&quot;, &quot;T1048&quot;, &quot;T1048.003&quot;, &quot;T1567&quot;,
+    ],
+    &quot;impact&quot;: [
+        &quot;T1485&quot;, &quot;T1486&quot;, &quot;T1489&quot;, &quot;T1490&quot;, &quot;T1491&quot;,
+    ],
+}
+
+
+def generate_coverage_report(atomics_inventory, execution_logs, detection_results):
+    &quot;&quot;&quot;Generate comprehensive coverage gap analysis.&quot;&quot;&quot;
+    report = {
+        &quot;generated_at&quot;: datetime.utcnow().isoformat() + &quot;Z&quot;,
+        &quot;summary&quot;: {},
+        &quot;tactics&quot;: {},
+        &quot;gaps&quot;: [],
+        &quot;recommendations&quot;: [],
+    }
+
+    total_available = len(atomics_inventory)
+    total_executed = len(execution_logs)
+    total_detected = sum(1 for d in detection_results.values() if d.get(&quot;detected&quot;))
+
+    report[&quot;summary&quot;] = {
+        &quot;total_techniques_with_atomics&quot;: total_available,
+        &quot;total_techniques_executed&quot;: total_executed,
+        &quot;total_techniques_detected&quot;: total_detected,
+        &quot;execution_coverage_pct&quot;: round(
+            (total_executed / total_available * 100) if total_available else 0, 1
+        ),
+        &quot;detection_coverage_pct&quot;: round(
+            (total_detected / total_executed * 100) if total_executed else 0, 1
+        ),
+    }
+
+    # Per-tactic analysis
+    for tactic, technique_ids in TACTIC_TECHNIQUE_MAP.items():
+        tactic_data = {
+            &quot;techniques_available&quot;: 0,
+            &quot;techniques_executed&quot;: 0,
+            &quot;techniques_detected&quot;: 0,
+            &quot;gaps&quot;: [],
+        }
+
+        for tech_id in technique_ids:
+            if tech_id in atomics_inventory:
+                tactic_data[&quot;techniques_available&quot;] += 1
+
+                executed = tech_id in execution_logs
+                detected = detection_results.get(tech_id, {}).get(&quot;detected&quot;, False)
+
+                if executed:
+                    tactic_data[&quot;techniques_executed&quot;] += 1
+                if detected:
+                    tactic_data[&quot;techniques_detected&quot;] += 1
+
+                if executed and not detected:
+                    gap = {
+                        &quot;technique_id&quot;: tech_id,
+                        &quot;technique_name&quot;: atomics_inventory[tech_id][&quot;name&quot;],
+                        &quot;tactic&quot;: tactic,
+                        &quot;status&quot;: &quot;BLIND_SPOT&quot;,
+                        &quot;detail&quot;: &quot;Test executed but no detection triggered&quot;,
+                    }
+                    tactic_data[&quot;gaps&quot;].append(gap)
+                    report[&quot;gaps&quot;].append(gap)
+                elif not executed and tech_id in atomics_inventory:
+                    gap = {
+                        &quot;technique_id&quot;: tech_id,
+                        &quot;technique_name&quot;: atomics_inventory[tech_id][&quot;name&quot;],
+                        &quot;tactic&quot;: tactic,
+                        &quot;status&quot;: &quot;NOT_TESTED&quot;,
+                        &quot;detail&quot;: &quot;Atomic test available but not yet executed&quot;,
+                    }
+                    tactic_data[&quot;gaps&quot;].append(gap)
+
+        avail = tactic_data[&quot;techniques_available&quot;]
+        tactic_data[&quot;coverage_pct&quot;] = round(
+            (tactic_data[&quot;techniques_detected&quot;] / avail * 100) if avail else 0, 1
+        )
+        report[&quot;tactics&quot;][tactic] = tactic_data
+
+    # Generate prioritized recommendations
+    blind_spots = [g for g in report[&quot;gaps&quot;] if g[&quot;status&quot;] == &quot;BLIND_SPOT&quot;]
+    if blind_spots:
+        report[&quot;recommendations&quot;].append({
+            &quot;priority&quot;: &quot;CRITICAL&quot;,
+            &quot;action&quot;: f&quot;Write detection rules for {len(blind_spots)} blind spot techniques&quot;,
+            &quot;techniques&quot;: [g[&quot;technique_id&quot;] for g in blind_spots],
+        })
+
+    low_coverage_tactics = [
+        t for t, d in report[&quot;tactics&quot;].items() if d[&quot;coverage_pct&quot;] &lt; 30
+    ]
+    if low_coverage_tactics:
+        report[&quot;recommendations&quot;].append({
+            &quot;priority&quot;: &quot;HIGH&quot;,
+            &quot;action&quot;: f&quot;Expand testing in low-coverage tactics: {', '.join(low_coverage_tactics)}&quot;,
+            &quot;detail&quot;: &quot;These tactics have less than 30% detection coverage&quot;,
+        })
+
+    return report
+
+
+def generate_navigator_layer(atomics_inventory, execution_logs, detection_results,
+                             layer_name=&quot;Purple Team Coverage&quot;):
+    &quot;&quot;&quot;Generate ATT&amp;CK Navigator layer JSON for heatmap visualization.&quot;&quot;&quot;
+    layer = {
+        &quot;name&quot;: layer_name,
+        &quot;versions&quot;: {
+            &quot;attack&quot;: &quot;15&quot;,
+            &quot;navigator&quot;: &quot;5.1&quot;,
+            &quot;layer&quot;: &quot;4.5&quot;,
+        },
+        &quot;domain&quot;: &quot;enterprise-attack&quot;,
+        &quot;description&quot;: f&quot;Purple team atomic testing coverage - Generated {datetime.utcnow().isoformat()}Z&quot;,
+        &quot;filters&quot;: {&quot;platforms&quot;: [&quot;Windows&quot;, &quot;Linux&quot;, &quot;macOS&quot;]},
+        &quot;sorting&quot;: 0,
+        &quot;layout&quot;: {
+            &quot;layout&quot;: &quot;side&quot;,
+            &quot;aggregateFunction&quot;: &quot;average&quot;,
+            &quot;showID&quot;: True,
+            &quot;showName&quot;: True,
+        },
+        &quot;hideDisabled&quot;: False,
+        &quot;techniques&quot;: [],
+        &quot;gradient&quot;: {
+            &quot;colors&quot;: [&quot;#ff6666&quot;, &quot;#ffeb3b&quot;, &quot;#66bb6a&quot;],
+            &quot;minValue&quot;: 0,
+            &quot;maxValue&quot;: 100,
+        },
+        &quot;legendItems&quot;: [
+            {&quot;label&quot;: &quot;No Coverage (Blind Spot)&quot;, &quot;color&quot;: &quot;#ff6666&quot;},
+            {&quot;label&quot;: &quot;Logged Only (Partial)&quot;, &quot;color&quot;: &quot;#ffeb3b&quot;},
+            {&quot;label&quot;: &quot;Alert/Detection Active&quot;, &quot;color&quot;: &quot;#66bb6a&quot;},
+            {&quot;label&quot;: &quot;Not Tested&quot;, &quot;color&quot;: &quot;#d3d3d3&quot;},
+        ],
+        &quot;metadata&quot;: [],
+        &quot;links&quot;: [],
+        &quot;showTacticRowBackground&quot;: True,
+        &quot;tacticRowBackground&quot;: &quot;#dddddd&quot;,
+        &quot;selectTechniquesAcrossTactics&quot;: True,
+        &quot;selectSubtechniquesWithParent&quot;: False,
+    }
+
+    for tech_id, tech_data in atomics_inventory.items():
+        executed = tech_id in execution_logs
+        detection = detection_results.get(tech_id, {})
+        detected = detection.get(&quot;detected&quot;, False)
+        confidence = detection.get(&quot;confidence&quot;, &quot;none&quot;)
+
+        if detected and confidence in (&quot;high&quot;, &quot;medium&quot;):
+            score = 100
+            color = &quot;#66bb6a&quot;  # Green - high confidence detection
+            comment = f&quot;DETECTED - {detection.get('rule_name', 'Alert active')}&quot;
+        elif detected:
+            score = 50
+            color = &quot;#ffeb3b&quot;  # Yellow - logged/partial
+            comment = &quot;PARTIAL - Detection exists but low confidence&quot;
+        elif executed:
+            score = 0
+            color = &quot;#ff6666&quot;  # Red - blind spot
+            comment = &quot;BLIND SPOT - Test executed, no detection&quot;
+        else:
+            score = 0
+            color = &quot;#d3d3d3&quot;  # Gray - not tested
+            comment = f&quot;NOT TESTED - {tech_data['test_count']} atomic tests available&quot;
+
+        technique_entry = {
+            &quot;techniqueID&quot;: tech_id,
+            &quot;tactic&quot;: &quot;&quot;,
+            &quot;color&quot;: color,
+            &quot;comment&quot;: comment,
+            &quot;score&quot;: score,
+            &quot;enabled&quot;: True,
+            &quot;metadata&quot;: [
+                {&quot;name&quot;: &quot;tests_available&quot;, &quot;value&quot;: str(tech_data[&quot;test_count&quot;])},
+                {&quot;name&quot;: &quot;executed&quot;, &quot;value&quot;: str(executed)},
+                {&quot;name&quot;: &quot;detected&quot;, &quot;value&quot;: str(detected)},
+            ],
+            &quot;links&quot;: [],
+            &quot;showSubtechniques&quot;: False,
+        }
+        layer[&quot;techniques&quot;].append(technique_entry)
+
+    return layer
+
+
+def print_coverage_report(report):
+    &quot;&quot;&quot;Print formatted coverage report to console.&quot;&quot;&quot;
+    print(&quot;=&quot; * 72)
+    print(&quot;PURPLE TEAM ATOMIC TESTING - COVERAGE GAP ANALYSIS&quot;)
+    print(&quot;=&quot; * 72)
+    print(f&quot;Generated: {report['generated_at']}&quot;)
+    print()
+
+    s = report[&quot;summary&quot;]
+    print(&quot;EXECUTIVE SUMMARY&quot;)
+    print(&quot;-&quot; * 40)
+    print(f&quot;  Techniques with atomics:  {s['total_techniques_with_atomics']}&quot;)
+    print(f&quot;  Techniques executed:      {s['total_techniques_executed']}&quot;)
+    print(f&quot;  Techniques detected:      {s['total_techniques_detected']}&quot;)
+    print(f&quot;  Execution coverage:       {s['execution_coverage_pct']}%&quot;)
+    print(f&quot;  Detection coverage:       {s['detection_coverage_pct']}%&quot;)
+    print()
+
+    print(&quot;PER-TACTIC COVERAGE&quot;)
+    print(&quot;-&quot; * 72)
+    print(f&quot;{'Tactic':&lt;25} {'Available':&gt;9} {'Executed':&gt;9} {'Detected':&gt;9} {'Coverage':&gt;9}&quot;)
+    print(&quot;-&quot; * 72)
+    for tactic in TACTIC_ORDER:
+        if tactic in report[&quot;tactics&quot;]:
+            t = report[&quot;tactics&quot;][tactic]
+            bar = &quot;#&quot; * int(t[&quot;coverage_pct&quot;] / 5) + &quot;.&quot; * (20 - int(t[&quot;coverage_pct&quot;] / 5))
+            print(
+                f&quot;  {tactic:&lt;23} {t['techniques_available']:&gt;9} &quot;
+                f&quot;{t['techniques_executed']:&gt;9} {t['techniques_detected']:&gt;9} &quot;
+                f&quot;{t['coverage_pct']:&gt;8.1f}%&quot;
+            )
+    print()
+
+    blind_spots = [g for g in report[&quot;gaps&quot;] if g[&quot;status&quot;] == &quot;BLIND_SPOT&quot;]
+    if blind_spots:
+        print(&quot;CRITICAL BLIND SPOTS (executed but not detected)&quot;)
+        print(&quot;-&quot; * 72)
+        for gap in blind_spots:
+            print(f&quot;  [!] {gap['technique_id']} - {gap['technique_name']}&quot;)
+            print(f&quot;      Tactic: {gap['tactic']}&quot;)
+        print()
+
+    if report[&quot;recommendations&quot;]:
+        print(&quot;RECOMMENDATIONS&quot;)
+        print(&quot;-&quot; * 72)
+        for rec in report[&quot;recommendations&quot;]:
+            print(f&quot;  [{rec['priority']}] {rec['action']}&quot;)
+            if &quot;techniques&quot; in rec:
+                print(f&quot;         Techniques: {', '.join(rec['techniques'][:10])}&quot;)
+            if &quot;detail&quot; in rec:
+                print(f&quot;         {rec['detail']}&quot;)
+        print()
+
+
+if __name__ == &quot;__main__&quot;:
+    import argparse
+
+    parser = argparse.ArgumentParser(description=&quot;ATT&amp;CK coverage gap analysis for purple team testing&quot;)
+    parser.add_argument(&quot;--atomics-path&quot;, default=r&quot;C:\AtomicRedTeam\atomics&quot;,
+                        help=&quot;Path to Atomic Red Team atomics directory&quot;)
+    parser.add_argument(&quot;--log-dir&quot;, default=r&quot;C:\AtomicRedTeam\logs&quot;,
+                        help=&quot;Path to atomic test execution logs&quot;)
+    parser.add_argument(&quot;--detections-file&quot;, default=&quot;detection_results.json&quot;,
+                        help=&quot;Path to SIEM detection validation export (JSON)&quot;)
+    parser.add_argument(&quot;--output-layer&quot;, default=&quot;navigator_layer.json&quot;,
+                        help=&quot;Output path for ATT&amp;CK Navigator layer JSON&quot;)
+    parser.add_argument(&quot;--output-report&quot;, default=&quot;coverage_report.json&quot;,
+                        help=&quot;Output path for coverage report JSON&quot;)
+    args = parser.parse_args()
+
+    print(&quot;[*] Loading atomics inventory...&quot;)
+    inventory = load_atomics_inventory(args.atomics_path)
+    print(f&quot;    Found {len(inventory)} techniques with atomic tests&quot;)
+
+    print(&quot;[*] Loading execution logs...&quot;)
+    exec_logs = load_execution_logs(args.log_dir)
+    print(f&quot;    Found logs for {len(exec_logs)} techniques&quot;)
+
+    print(&quot;[*] Loading detection results...&quot;)
+    det_results = load_detection_results(args.detections_file)
+    print(f&quot;    Found detection data for {len(det_results)} techniques&quot;)
+
+    print(&quot;[*] Generating coverage report...&quot;)
+    report = generate_coverage_report(inventory, exec_logs, det_results)
+    print_coverage_report(report)
+
+    # Save report JSON
+    with open(args.output_report, &quot;w&quot;) as f:
+        json.dump(report, f, indent=2)
+    print(f&quot;[+] Report saved to {args.output_report}&quot;)
+
+    # Generate and save Navigator layer
+    print(&quot;[*] Generating ATT&amp;CK Navigator layer...&quot;)
+    layer = generate_navigator_layer(inventory, exec_logs, det_results)
+    with open(args.output_layer, &quot;w&quot;) as f:
+        json.dump(layer, f, indent=2)
+    print(f&quot;[+] Navigator layer saved to {args.output_layer}&quot;)
+    print(f&quot;    Import at: https://mitre-attack.github.io/attack-navigator/&quot;)</code></pre>
+<h3 id="s-step-6-run-continuous-atomic-testing-pipeline">Step 6: Run Continuous Atomic Testing Pipeline</h3>
+<p>Schedule recurring tests against priority techniques:</p>
+<pre tabindex="0"><code># Continuous Atomic Testing - scheduled execution with validation
+# Run as a scheduled task or via CI/CD pipeline
+
+$PriorityTechniques = @(
+    # Top MITRE ATT&amp;CK techniques by prevalence (Red Canary Threat Detection Report)
+    @{ Id = &quot;T1059.001&quot;; Name = &quot;PowerShell&quot; },
+    @{ Id = &quot;T1059.003&quot;; Name = &quot;Windows Command Shell&quot; },
+    @{ Id = &quot;T1547.001&quot;; Name = &quot;Registry Run Keys&quot; },
+    @{ Id = &quot;T1053.005&quot;; Name = &quot;Scheduled Task&quot; },
+    @{ Id = &quot;T1003.001&quot;; Name = &quot;LSASS Memory&quot; },
+    @{ Id = &quot;T1003.003&quot;; Name = &quot;NTDS&quot; },
+    @{ Id = &quot;T1070.004&quot;; Name = &quot;File Deletion&quot; },
+    @{ Id = &quot;T1218.011&quot;; Name = &quot;Rundll32&quot; },
+    @{ Id = &quot;T1082&quot;;     Name = &quot;System Information Discovery&quot; },
+    @{ Id = &quot;T1105&quot;;     Name = &quot;Ingress Tool Transfer&quot; }
+)
+
+$ResultsLog = @()
+$RunTimestamp = Get-Date -Format &quot;yyyyMMdd_HHmmss&quot;
+
+foreach ($technique in $PriorityTechniques) {
+    Write-Host &quot;`n[*] Testing $($technique.Id) - $($technique.Name)&quot; -ForegroundColor Cyan
+
+    # Check prerequisites
+    try {
+        $prereqs = Invoke-AtomicTest $technique.Id -TestNumbers 1 -CheckPrereqs 2&gt;&amp;1
+        $prereqsMet = $prereqs -notmatch &quot;not met&quot;
+    } catch {
+        $prereqsMet = $false
+    }
+
+    if (-not $prereqsMet) {
+        Write-Host &quot;    [!] Prerequisites not met, attempting install...&quot; -ForegroundColor Yellow
+        try {
+            Invoke-AtomicTest $technique.Id -TestNumbers 1 -GetPrereqs 2&gt;&amp;1 | Out-Null
+        } catch {
+            Write-Host &quot;    [!] Prereq install failed, skipping&quot; -ForegroundColor Red
+            $ResultsLog += [PSCustomObject]@{
+                TechniqueId = $technique.Id
+                Name        = $technique.Name
+                Status      = &quot;PREREQS_FAILED&quot;
+                Timestamp   = (Get-Date).ToString(&quot;o&quot;)
+            }
+            continue
+        }
+    }
+
+    # Execute the test
+    try {
+        $startTime = Get-Date
+        Invoke-AtomicTest $technique.Id -TestNumbers 1 -Confirm:$false
+        $endTime = Get-Date
+        $duration = ($endTime - $startTime).TotalSeconds
+
+        Write-Host &quot;    [+] Executed successfully (${duration}s)&quot; -ForegroundColor Green
+
+        $ResultsLog += [PSCustomObject]@{
+            TechniqueId = $technique.Id
+            Name        = $technique.Name
+            Status      = &quot;EXECUTED&quot;
+            Duration    = $duration
+            Timestamp   = $startTime.ToString(&quot;o&quot;)
+        }
+    } catch {
+        Write-Host &quot;    [-] Execution failed: $($_.Exception.Message)&quot; -ForegroundColor Red
+        $ResultsLog += [PSCustomObject]@{
+            TechniqueId = $technique.Id
+            Name        = $technique.Name
+            Status      = &quot;FAILED&quot;
+            Error       = $_.Exception.Message
+            Timestamp   = (Get-Date).ToString(&quot;o&quot;)
+        }
+    }
+
+    # Cleanup
+    try {
+        Invoke-AtomicTest $technique.Id -TestNumbers 1 -Cleanup 2&gt;&amp;1 | Out-Null
+        Write-Host &quot;    [+] Cleanup completed&quot; -ForegroundColor DarkGray
+    } catch {
+        Write-Host &quot;    [!] Cleanup failed&quot; -ForegroundColor Yellow
+    }
+
+    # Brief pause between tests for log ingestion
+    Start-Sleep -Seconds 10
+}
+
+# Export results
+$ResultsLog | Export-Csv &quot;C:\AtomicRedTeam\logs\continuous_test_$RunTimestamp.csv&quot; -NoTypeInformation
+$ResultsLog | Format-Table -AutoSize
+
+# Summary
+$executed = ($ResultsLog | Where-Object Status -eq &quot;EXECUTED&quot;).Count
+$failed = ($ResultsLog | Where-Object Status -ne &quot;EXECUTED&quot;).Count
+Write-Host &quot;`n=== CONTINUOUS TEST SUMMARY ===&quot; -ForegroundColor Cyan
+Write-Host &quot;  Executed: $executed / $($PriorityTechniques.Count)&quot; -ForegroundColor Green
+Write-Host &quot;  Failed:   $failed / $($PriorityTechniques.Count)&quot; -ForegroundColor Red</code></pre>
+<h3 id="s-step-7-detection-validation-loop">Step 7: Detection Validation Loop</h3>
+<p>Close the purple team loop by correlating tests with detections and iterating:</p>
+<pre tabindex="0"><code>Detection Validation Loop Workflow:
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  ┌──────────────────┐
+  │ 1. SELECT        │  Choose technique from threat intel or gap report
+  │    TECHNIQUE     │  Map to Atomic Red Team test ID
+  └───────┬──────────┘
+          │
+  ┌───────▼──────────┐
+  │ 2. EXECUTE       │  Run Invoke-AtomicTest with logging
+  │    ATOMIC TEST   │  Record timestamp, hostname, test details
+  └───────┬──────────┘
+          │
+  ┌───────▼──────────┐
+  │ 3. WAIT FOR      │  Allow 30-60 seconds for log ingestion
+  │    INGESTION     │  Ensure Sysmon, WinEventLog, EDR agents forward data
+  └───────┬──────────┘
+          │
+  ┌───────▼──────────┐
+  │ 4. QUERY SIEM    │  Search for correlated alerts matching technique
+  │    FOR ALERTS    │  Check: Did our detection rules fire?
+  └───────┬──────────┘
+          │
+     ┌────┴────┐
+     │DETECTED?│
+     └────┬────┘
+    YES   │   NO
+  ┌───────▼──────────┐   ┌──────────────────┐
+  │ 5a. MARK GREEN   │   │ 5b. WRITE NEW    │
+  │  Update Navigator│   │  Sigma/SIEM Rule │
+  │  layer, log pass │   │  for technique   │
+  └───────┬──────────┘   └───────┬──────────┘
+          │                       │
+          │               ┌───────▼──────────┐
+          │               │ 5c. DEPLOY RULE  │
+          │               │  Push to SIEM    │
+          │               └───────┬──────────┘
+          │                       │
+          │               ┌───────▼──────────┐
+          │               │ 5d. RE-EXECUTE   │
+          │               │  Re-run atomic   │
+          │               │  test, validate  │
+          │               └───────┬──────────┘
+          │                       │
+  ┌───────▼───────────────────────▼──┐
+  │ 6. CLEANUP                       │
+  │    Run Invoke-AtomicTest -Cleanup│
+  │    Document results              │
+  └───────┬──────────────────────────┘
+          │
+  ┌───────▼──────────┐
+  │ 7. NEXT          │  Select next technique
+  │    TECHNIQUE     │  Repeat from step 1
+  └──────────────────┘</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>Atomic Red Team</strong></td>
+<td>Open-source library by Red Canary containing small, focused tests mapped to MITRE ATT&amp;CK techniques for validating detection capabilities</td>
+</tr>
+<tr>
+<td><strong>Invoke-AtomicRedTeam</strong></td>
+<td>PowerShell execution framework for running atomic tests locally or remotely, with prereq checking and cleanup</td>
+</tr>
+<tr>
+<td><strong>ATT&amp;CK Navigator</strong></td>
+<td>Web-based tool for annotating and visualizing MITRE ATT&amp;CK matrices as layered heatmaps showing detection coverage</td>
+</tr>
+<tr>
+<td><strong>Navigator Layer</strong></td>
+<td>JSON file defining colors, scores, and comments for each ATT&amp;CK technique; used to generate coverage heatmaps</td>
+</tr>
+<tr>
+<td><strong>Detection Validation Loop</strong></td>
+<td>Iterative purple team process: execute attack, check for detection, write/tune rule if missed, re-execute to confirm</td>
+</tr>
+<tr>
+<td><strong>Coverage Gap</strong></td>
+<td>ATT&amp;CK technique where no detection rule exists or where the rule fails to fire when the technique is executed</td>
+</tr>
+<tr>
+<td><strong>Blind Spot</strong></td>
+<td>Technique that was tested via atomic execution but produced zero SIEM alerts, indicating a critical detection failure</td>
+</tr>
+<tr>
+<td><strong>Sigma Rule</strong></td>
+<td>Vendor-agnostic detection rule format that can be converted to Splunk SPL, Elastic KQL, Microsoft KQL, and other SIEM queries</td>
+</tr>
+<tr>
+<td><strong>Purple Team</strong></td>
+<td>Collaborative security exercise where red team executes known techniques and blue team validates and improves detections in real time</td>
+</tr>
+<tr>
+<td><strong>Continuous Atomic Testing</strong></td>
+<td>Scheduled, automated execution of atomic tests to validate that detection rules remain functional as environments change</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>Invoke-AtomicRedTeam</strong>: PowerShell module for executing Atomic Red Team tests with prereq management and cleanup</li>
+<li><strong>Atomic Red Team Atomics</strong>: Library of 700+ tests across 200+ MITRE ATT&amp;CK techniques, organized by technique ID</li>
+<li><strong>ATT&amp;CK Navigator</strong>: Web tool at mitre-attack.github.io/attack-navigator for creating technique coverage heatmaps</li>
+<li><strong>VECTR</strong>: Purple team reporting platform by SCYTHE for tracking test campaigns, results, and coverage over time</li>
+<li><strong>Sigma</strong>: Generic signature format for SIEM systems; convert with sigmac or pySigma to target SIEM platforms</li>
+<li><strong>Splunk / Elastic / Microsoft Sentinel</strong>: SIEM platforms for querying detection results after atomic test execution</li>
+<li><strong>Sysmon</strong>: Windows system monitoring driver providing detailed process, network, registry, and file telemetry</li>
+<li><strong>Caldera</strong>: MITRE-developed adversary emulation platform for automated, multi-step attack chains beyond single atomic tests</li>
+</ul>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<h3 id="s-scenario-validating-credential-access-detections-after-edr-deployment">Scenario: Validating Credential Access Detections After EDR Deployment</h3>
+<p><strong>Context</strong>: The organization deployed a new EDR agent and needs to verify it detects credential dumping techniques (LSASS access, NTDS extraction, SAM dump). The purple team must confirm detections are working before closing the deployment ticket.</p>
+<p><strong>Approach</strong>:</p>
+<ol>
+<li>Install Invoke-AtomicRedTeam on a test endpoint enrolled in the new EDR</li>
+<li>Execute credential access atomics: T1003.001 (LSASS Memory), T1003.002 (SAM), T1003.003 (NTDS)</li>
+<li>Wait 60 seconds, then query EDR console and SIEM for alerts on the test hostname</li>
+<li>For each technique: mark as DETECTED (green) or BLIND SPOT (red) in the Navigator layer</li>
+<li>For blind spots, create Sigma rules targeting Sysmon EventCode 10 (ProcessAccess to lsass.exe) and EventCode 1 (known dumping tools)</li>
+<li>Deploy rules, re-run atomics, confirm detection</li>
+<li>Export Navigator layer and coverage report for the deployment ticket</li>
+</ol>
+<p><strong>Pitfalls</strong>:</p>
+<ul>
+<li>Running credential dumping atomics without local admin privileges (tests will fail silently)</li>
+<li>Forgetting to enable Sysmon ProcessAccess logging (EventCode 10) which is disabled by default</li>
+<li>Not running cleanup, leaving test artifacts (created accounts, registry keys, scheduled tasks)</li>
+<li>Testing only one sub-technique of T1003 and assuming all credential access is covered</li>
+<li>Not accounting for EDR agent exclusions that may whitelist PowerShell or the AtomicRedTeam directory</li>
+</ul>
+<h3 id="s-scenario-building-monthly-att-ck-coverage-reporting-for-leadership">Scenario: Building Monthly ATT&amp;CK Coverage Reporting for Leadership</h3>
+<p><strong>Context</strong>: The CISO requires monthly metrics on detection coverage mapped to MITRE ATT&amp;CK. The security team needs to run recurring tests, track improvements, and produce a visual heatmap showing coverage growth over time.</p>
+<p><strong>Approach</strong>:</p>
+<ol>
+<li>Define a test plan covering the top 50 ATT&amp;CK techniques from Red Canary Threat Detection Report</li>
+<li>Schedule continuous atomic testing via Windows Task Scheduler running the PowerShell pipeline weekly</li>
+<li>Export execution logs and SIEM detection query results to JSON after each run</li>
+<li>Run the Python gap analysis script to produce Navigator layer and coverage report</li>
+<li>Import the Navigator layer into ATT&amp;CK Navigator, screenshot for executive slide deck</li>
+<li>Track month-over-month: number of green (detected) vs. red (blind spot) techniques</li>
+<li>Prioritize detection engineering sprints on the highest-impact blind spots</li>
+</ol>
+<p><strong>Pitfalls</strong>:</p>
+<ul>
+<li>Counting &quot;logged&quot; as &quot;detected&quot; (seeing an event in logs is not the same as having an alert rule)</li>
+<li>Not updating the atomics repository (new tests are added frequently)</li>
+<li>Focusing only on technique count rather than detection quality (a noisy rule with 90% false positives is worse than no rule)</li>
+<li>Not involving the SOC analysts who will triage the alerts in the validation process</li>
+</ul>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>PURPLE TEAM ATOMIC TESTING REPORT
+====================================
+Campaign:         Q1 2026 Detection Validation
+Date Range:       2026-01-15 to 2026-03-15
+Test Environment: YOURLAB-WIN10-01, YOURLAB-SRV-01
+SIEM:             Splunk Enterprise 9.x
+
+EXECUTION SUMMARY
+Techniques Tested:        47 / 200+ available
+Individual Tests Run:     112
+Tests Succeeded:          104
+Tests Failed (prereqs):   8
+Cleanup Completed:        104 / 104
+
+DETECTION COVERAGE
+                            Tested    Detected    Coverage
+Execution:                     12          10       83.3%
+Persistence:                    8           5       62.5%
+Credential Access:              6           4       66.7%
+Defense Evasion:               10           3       30.0%
+Discovery:                      5           5      100.0%
+Lateral Movement:               3           1       33.3%
+Command and Control:            2           1       50.0%
+Exfiltration:                   1           0        0.0%
+
+CRITICAL BLIND SPOTS
+[!] T1218.011 - Rundll32          (defense-evasion)
+[!] T1218.005 - Mshta             (defense-evasion)
+[!] T1070.004 - File Deletion     (defense-evasion)
+[!] T1574.001 - DLL Search Order  (persistence)
+[!] T1021.002 - SMB/Admin Shares  (lateral-movement)
+[!] T1048.003 - Exfil Over HTTP   (exfiltration)
+
+NAVIGATOR LAYER: coverage_layer_20260315.json
+  Import at: https://mitre-attack.github.io/attack-navigator/
+
+RECOMMENDATIONS
+[CRITICAL] Write Sigma rules for 6 blind spot techniques
+[HIGH]     Expand defense-evasion testing (30% coverage)
+[HIGH]     Enable exfiltration monitoring data sources
+[MEDIUM]   Increase lateral movement test coverage (3 of 7 tested)</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/purple-team">Purple team</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>performing-purple-team-atomic-testing</code></li>
+<li>MITRE ATT&amp;CK: T1078, T1190, T1059</li>
+<li>NIST CSF: ID.RA-01, DE.AE-07, GV.OV-02</li>
+<li>Tools: <a href="/wiki/security-tools#t-invoke-atomicredteam">Invoke-AtomicRedTeam</a>, <a href="/wiki/security-tools#t-atomic-red-team-atomics">Atomic Red Team Atomics</a>, <a href="/wiki/security-tools#t-att-ck-navigator">ATT&amp;CK Navigator</a>, <a href="/wiki/security-tools#t-vectr">VECTR</a>, <a href="/wiki/security-tools#t-sigma">Sigma</a>, <a href="/wiki/security-tools#t-splunk-elastic-microsoft-sentinel">Splunk / Elastic / Microsoft Sentinel</a>, <a href="/wiki/security-tools#t-sysmon">Sysmon</a>, <a href="/wiki/security-tools#t-caldera">Caldera</a></li>
+<li><a href="/skills/performing-purple-team-atomic-testing/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/performing-threat-emulation-with-atomic-red-team">Performing Threat Emulation with Atomic Red Team</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/conducting-full-scope-red-team-engagement">Conducting Full-Scope Red Team Engagement</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/emulating-cloud-attacks-with-stratus-red-team">Emulating Cloud Attacks with Stratus Red Team</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/performing-purple-team-exercise">Performing Purple Team Exercise</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/building-red-team-c2-infrastructure-with-havoc">Building Red Team C2 Infrastructure with Havoc</a> <span class="badge">Authorized testing</span></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

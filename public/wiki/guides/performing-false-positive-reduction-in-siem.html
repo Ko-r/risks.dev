@@ -1,0 +1,243 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Performing False Positive Reduction in SIEM | risks.dev</title>
+<meta name="description" content="Reduces SIEM false positives through systematic rule tuning, threshold adjustment, correlation logic refinement, allowlisting, and threat intelligence...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/performing-false-positive-reduction-in-siem">
+<meta property="og:title" content="Performing False Positive Reduction in SIEM | risks.dev">
+<meta property="og:description" content="Reduces SIEM false positives through systematic rule tuning, threshold adjustment, correlation logic refinement, allowlisting, and threat intelligence...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/performing-false-positive-reduction-in-siem">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/soc-operations">SOC operations</a></nav>
+<h1>Performing False Positive Reduction in SIEM</h1>
+<p class="lead">Reduces SIEM false positives through systematic rule tuning, threshold adjustment, correlation logic refinement, allowlisting, and threat intelligence enrichment. Use when SOC analysts are overwhelmed by alert noise, when tuning noisy detection rules, or during a quarterly SIEM rule review to cut alert fatigue.</p>
+<p class="notice"><strong>Authorized testing only.</strong> This guide covers attack or security testing techniques. Use it only on systems you own or have written permission to test.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-false-positive-reduction-techniques">False Positive Reduction Techniques</a></li><li><a href="#s-tuning-process-framework">Tuning Process Framework</a></li><li><a href="#s-validation-testing">Validation Testing</a></li><li><a href="#s-fp-reduction-metrics">FP Reduction Metrics</a></li><li><a href="#s-references">References</a></li></ul></details>
+<h2 id="s-overview">Overview</h2>
+<p>False positive alerts are non-malicious events that trigger security rules, overwhelming SOC analysts with noise. Studies show that up to 45% of SIEM alerts are false positives, and a typical SOC analyst can only investigate 20-25 alerts per shift effectively. Reducing false positives requires systematic tuning across thresholds, correlation logic, allowlists, enrichment, and continuous validation. SIEM rules should be reviewed on a quarterly cycle at minimum.</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When conducting security assessments that involve performing false positive reduction in siem</li>
+<li>When following incident response procedures for related security events</li>
+<li>When performing scheduled security testing or auditing activities</li>
+<li>When validating security controls through hands-on testing</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Familiarity with soc operations concepts and tools</li>
+<li>Access to a test or lab environment for safe execution</li>
+<li>Python 3.8+ with required dependencies installed</li>
+<li>Appropriate authorization for any testing activities</li>
+</ul>
+<h2 id="s-false-positive-reduction-techniques">False Positive Reduction Techniques</h2>
+<h3 id="s-1-identify-the-noisiest-rules">1. Identify the Noisiest Rules</h3>
+<pre tabindex="0"><code># Splunk - Top 10 noisiest correlation searches
+index=notable
+| stats count by rule_name
+| sort -count
+| head 10
+| eval pct=round(count / total * 100, 1)</code></pre>
+<pre tabindex="0"><code># False positive rate per rule
+index=notable
+| stats count as total
+    count(eval(status_label=&quot;Closed - False Positive&quot;)) as false_positives
+    count(eval(status_label=&quot;Closed - True Positive&quot;)) as true_positives
+    by rule_name
+| eval fp_rate=round(false_positives / total * 100, 1)
+| sort -fp_rate
+| where total &gt; 10</code></pre>
+<h3 id="s-2-threshold-tuning">2. Threshold Tuning</h3>
+<pre tabindex="0"><code># Before: Too sensitive - fires on 5 failed logins
+index=wineventlog EventCode=4625
+| stats count by src_ip
+| where count &gt; 5
+
+# After: Tuned - requires 20+ failures across 3+ accounts in 10 minutes
+index=wineventlog EventCode=4625
+| bin _time span=10m
+| stats count dc(TargetUserName) as unique_accounts by src_ip, _time
+| where count &gt; 20 AND unique_accounts &gt; 3</code></pre>
+<h3 id="s-3-allowlist-exclusion-management">3. Allowlist/Exclusion Management</h3>
+<pre tabindex="0"><code># Create allowlist lookup for known benign sources
+| inputlookup fp_allowlist.csv
+| fields src_ip, reason, approved_by, expiry_date
+
+# Apply allowlist in detection rule
+index=wineventlog EventCode=4625
+| lookup fp_allowlist src_ip OUTPUT reason as allowlisted_reason
+| where isnull(allowlisted_reason)
+| stats count dc(TargetUserName) as unique_accounts by src_ip
+| where count &gt; 20 AND unique_accounts &gt; 3</code></pre>
+<h3 id="s-4-correlation-enhancement">4. Correlation Enhancement</h3>
+<pre tabindex="0"><code># Before: Single-event detection (noisy)
+index=wineventlog EventCode=4688 New_Process_Name=&quot;*powershell.exe&quot;
+| eval severity=&quot;medium&quot;
+
+# After: Multi-signal correlation (precise)
+index=wineventlog EventCode=4688 New_Process_Name=&quot;*powershell.exe&quot;
+| join src_ip type=left [
+    search index=wineventlog EventCode=4625
+    | stats count as failed_logins by src_ip
+]
+| join Computer type=left [
+    search index=sysmon EventCode=3
+    | stats dc(DestinationIp) as unique_external_connections by Computer
+    | where unique_external_connections &gt; 10
+]
+| where isnotnull(failed_logins) OR unique_external_connections &gt; 10
+| eval severity=case(
+    failed_logins &gt; 10 AND unique_external_connections &gt; 10, &quot;critical&quot;,
+    failed_logins &gt; 5 OR unique_external_connections &gt; 5, &quot;high&quot;,
+    true(), &quot;medium&quot;
+)</code></pre>
+<h3 id="s-5-time-based-exclusions">5. Time-Based Exclusions</h3>
+<pre tabindex="0"><code># Exclude known maintenance windows
+| eval hour=strftime(_time, &quot;%H&quot;)
+| eval day=strftime(_time, &quot;%A&quot;)
+| where NOT (hour &gt;= &quot;02&quot; AND hour &lt;= &quot;04&quot; AND day=&quot;Sunday&quot;)
+
+# Exclude known batch job schedules
+| lookup scheduled_tasks_allowlist process_name, schedule_time
+    OUTPUT is_scheduled
+| where isnull(is_scheduled)</code></pre>
+<h3 id="s-6-behavioral-baseline-integration">6. Behavioral Baseline Integration</h3>
+<pre tabindex="0"><code># Build baseline for user login patterns
+index=wineventlog EventCode=4624
+| bin _time span=1h
+| stats count as logins dc(Computer) as unique_hosts by TargetUserName, _time
+| eventstats avg(logins) as avg_logins stdev(logins) as stdev_logins
+    avg(unique_hosts) as avg_hosts stdev(unique_hosts) as stdev_hosts
+    by TargetUserName
+| where logins &gt; (avg_logins + 3 * stdev_logins)
+    OR unique_hosts &gt; (avg_hosts + 3 * stdev_hosts)</code></pre>
+<h3 id="s-7-threat-intelligence-filtering">7. Threat Intelligence Filtering</h3>
+<pre tabindex="0"><code># Only alert when destination matches known threat intelligence
+index=firewall action=allowed direction=outbound
+| lookup ip_threat_intel_lookup ip as dest_ip OUTPUT threat_type, confidence
+| where isnotnull(threat_type) AND confidence &gt; 70
+# This eliminates FPs from flagging connections to benign IPs</code></pre>
+<h2 id="s-tuning-process-framework">Tuning Process Framework</h2>
+<h3 id="s-step-1-identify-weekly">Step 1: Identify (Weekly)</h3>
+<ul>
+<li>Pull top 10 rules by alert volume</li>
+<li>Calculate FP rate for each</li>
+<li>Identify rules with FP rate &gt; 30%</li>
+</ul>
+<h3 id="s-step-2-analyze-weekly">Step 2: Analyze (Weekly)</h3>
+<ul>
+<li>Sample 20 false positives per rule</li>
+<li>Categorize root cause of each FP</li>
+<li>Identify common patterns</li>
+</ul>
+<h3 id="s-step-3-tune-bi-weekly">Step 3: Tune (Bi-weekly)</h3>
+<ul>
+<li>Adjust thresholds based on baseline data</li>
+<li>Add allowlist entries for benign patterns</li>
+<li>Enhance correlation logic</li>
+<li>Add enrichment context</li>
+</ul>
+<h3 id="s-step-4-validate-monthly">Step 4: Validate (Monthly)</h3>
+<ul>
+<li>Run Atomic Red Team tests to verify true positives still trigger</li>
+<li>Calculate new FP rate after tuning</li>
+<li>Document tuning rationale</li>
+<li>Review with detection engineering team</li>
+</ul>
+<h3 id="s-step-5-report-quarterly">Step 5: Report (Quarterly)</h3>
+<ul>
+<li>FP reduction metrics per rule</li>
+<li>Overall alert volume trends</li>
+<li>Analyst productivity improvements</li>
+<li>Rules retired or replaced</li>
+</ul>
+<h2 id="s-validation-testing">Validation Testing</h2>
+<pre tabindex="0"><code># Run Atomic Red Team test after tuning to confirm detection still works
+# Example: Test brute force detection after threshold adjustment
+Invoke-AtomicTest T1110.001 -TestNumbers 1</code></pre>
+<pre tabindex="0"><code># Verify detection still triggers after tuning
+index=notable rule_name=&quot;Brute Force Detection&quot;
+earliest=-24h
+| stats count
+| where count &gt; 0</code></pre>
+<h2 id="s-fp-reduction-metrics">FP Reduction Metrics</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Metric</th>
+<th>Formula</th>
+<th>Target</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>False Positive Rate</td>
+<td>FP / (FP + TP) * 100</td>
+<td>&lt; 20%</td>
+</tr>
+<tr>
+<td>Alert Volume Reduction</td>
+<td>(Old Volume - New Volume) / Old Volume * 100</td>
+<td>30-50% per quarter</td>
+</tr>
+<tr>
+<td>Mean Triage Time</td>
+<td>Total triage time / Total alerts</td>
+<td>&lt; 8 minutes</td>
+</tr>
+<tr>
+<td>Rule Precision</td>
+<td>TP / (TP + FP)</td>
+<td>&gt; 0.80</td>
+</tr>
+<tr>
+<td>Analyst Satisfaction</td>
+<td>Survey score</td>
+<td>&gt; 4/5</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-references">References</h2>
+<ul>
+<li><a href="https://cybersierra.co/blog/reduce-false-positives-siem/" rel="nofollow noopener">CyberSierra - Tune SIEM Alerts to Eliminate False Positives</a></li>
+<li><a href="https://www.connectwise.com/blog/9-ways-to-eliminate-siem-false-positives" rel="nofollow noopener">ConnectWise - 9 Ways to Eliminate SIEM False Positives</a></li>
+<li><a href="https://www.prophetsecurity.ai/blog/security-operations-center-soc-best-practices-alert-tuning" rel="nofollow noopener">Prophet Security - Alert Tuning Best Practices</a></li>
+<li><a href="https://www.manageengine.com/log-management/siem/reducing-siem-alert-false-positives.html" rel="nofollow noopener">ManageEngine - Reducing SIEM Alert False Positives</a></li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/soc-operations">SOC operations</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>performing-false-positive-reduction-in-siem</code></li>
+<li>MITRE ATT&amp;CK: T1078, T1685.002, T1685.005, T1566</li>
+<li>NIST CSF: DE.CM-01, DE.AE-02, RS.MA-01, DE.AE-06</li>
+<li><a href="/skills/performing-false-positive-reduction-in-siem/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/implementing-alert-fatigue-reduction">Implementing Alert Fatigue Reduction</a></li><li><a href="/wiki/guides/implementing-siem-use-case-tuning">Implementing SIEM Use Case Tuning</a></li><li><a href="/wiki/guides/correlating-security-events-in-qradar">Correlating Security Events in QRadar</a></li><li><a href="/wiki/guides/performing-web-application-vulnerability-triage">Performing Web Application Vulnerability Triage</a></li><li><a href="/wiki/guides/building-threat-feed-aggregation-with-misp">Building Threat Feed Aggregation with MISP</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

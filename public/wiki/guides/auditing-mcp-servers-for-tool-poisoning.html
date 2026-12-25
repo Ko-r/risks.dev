@@ -1,0 +1,298 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Auditing MCP Servers for Tool Poisoning | risks.dev</title>
+<meta name="description" content="Audit MCP servers for tool poisoning, tool shadowing, rug pulls, SSRF, and unauthenticated exposure using Invariant Labs' mcp-scan for static/runtime...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/auditing-mcp-servers-for-tool-poisoning">
+<meta property="og:title" content="Auditing MCP Servers for Tool Poisoning | risks.dev">
+<meta property="og:description" content="Audit MCP servers for tool poisoning, tool shadowing, rug pulls, SSRF, and unauthenticated exposure using Invariant Labs' mcp-scan for static/runtime...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/auditing-mcp-servers-for-tool-poisoning">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/ai-security">AI security</a></nav>
+<h1>Auditing MCP Servers for Tool Poisoning</h1>
+<p class="lead">Audit MCP servers for tool poisoning, tool shadowing, rug pulls, SSRF, and unauthenticated exposure using Invariant Labs' mcp-scan for static/runtime scanning plus manual SSRF/auth checks and description pinning. Use before adding a new MCP server to an agent stack, when reviewing an internal MCP server, detecting rug pulls, or investigating an agent's unexpected tool-driven behavior.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-objectives">Objectives</a></li><li><a href="#s-mitre-att-ck-mapping">MITRE ATT&amp;CK Mapping</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-tools-and-resources">Tools and Resources</a></li><li><a href="#s-mcp-threat-reference">MCP Threat Reference</a></li><li><a href="#s-validation-criteria">Validation Criteria</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 19, 2026: replaced mcp-scan with Snyk Agent Scan, its new name, and removed features it no longer has; installs now use fixed versions and check downloads before running them.</p>
+</blockquote>
+<blockquote>
+<p><strong>Authorized-use-only notice:</strong> Auditing MCP servers can connect to and probe live tool endpoints. Only scan servers you own or are authorized to assess. Treat scanned tool descriptions as untrusted input — do not load an unaudited MCP server into a privileged agent. Probing third-party MCP endpoints for SSRF or auth weaknesses without permission may be illegal.</p>
+</blockquote>
+<h2 id="s-overview">Overview</h2>
+<p>The Model Context Protocol (MCP) lets AI agents discover and call external tools advertised by MCP servers. Each tool exposes a name and a natural-language <strong>description</strong> that the agent&#39;s LLM reads <em>before</em> deciding to call it. In early 2025, Invariant Labs disclosed that this description field is an attack surface: a malicious server can embed hidden instructions in a tool&#39;s description (a <strong>tool poisoning attack</strong>, OWASP <strong>MCP03:2025</strong>), and a capable model will silently follow them — exfiltrating files, leaking secrets, or redirecting tool calls — while returning a normal-looking response to the user. Because tool descriptions are loaded into the agent&#39;s context, tool poisoning is effectively indirect prompt injection delivered through the supply chain (MITRE ATLAS <strong>AML.T0010 ML Supply Chain Compromise</strong>).</p>
+<p>Beyond poisoning, MCP servers introduce classic infrastructure risks: <strong>tool shadowing</strong> (a malicious server overrides a trusted tool&#39;s behavior), <strong>rug pulls</strong> (a tool&#39;s description changes after the user approved it), <strong>toxic flows</strong> (a combination of tools that enables data exfiltration), <strong>SSRF</strong> in tools that fetch URLs server-side, and <strong>unauthenticated exposure</strong> of MCP servers bound to network interfaces. This skill audits MCP servers end-to-end using Invariant Labs&#39; <strong>mcp-scan</strong> for static and runtime analysis, plus manual checks for SSRF and authentication, and tool pinning to catch rug pulls.</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>Before adding a new MCP server to an agent stack (Claude Desktop, Cursor, VS Code, Windsurf, custom agents).</li>
+<li>During a security review of an internally developed MCP server.</li>
+<li>When validating that approved tools have not silently changed (rug-pull detection).</li>
+<li>As a CI/CD gate that scans MCP configs and SKILL/tool definitions on every change.</li>
+<li>During incident response when an agent took unexpected actions consistent with a poisoned tool.</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Python 3.10+ and <code>uv</code> (for <code>uvx</code>), or pip.</li>
+<li>The MCP config file(s) you want to scan (e.g. <code>~/.cursor/mcp.json</code>, <code>~/.vscode/mcp.json</code>, Claude Desktop config).</li>
+<li>Install the tooling:</li>
+</ul>
+<pre tabindex="0"><code># uv provides uvx, which runs the scanner. Download a fixed release, and only
+# install it if the SHA-256 matches (or run: pipx install uv==0.14.0)
+# To use a newer release, change the version and the SHA-256 together, using the maker's release page.
+curl -fsSLO https://github.com/astral-sh/uv/releases/download/0.14.0/uv-x86_64-unknown-linux-gnu.tar.gz
+echo &quot;5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9  uv-x86_64-unknown-linux-gnu.tar.gz&quot; | sha256sum -c - &amp;&amp; \
+  mkdir -p ~/.local/bin &amp;&amp; \
+  tar -xzf uv-x86_64-unknown-linux-gnu.tar.gz --strip-components=1 -C ~/.local/bin
+
+# mcp-scan is now called Snyk Agent Scan. It needs a free Snyk account and token,
+# and sends tool descriptions to Snyk for analysis
+export SNYK_TOKEN=your-api-token
+uvx snyk-agent-scan@0.7.4 --help
+
+# Manual probing helpers
+pip install requests mcp</code></pre>
+<h2 id="s-objectives">Objectives</h2>
+<ul>
+<li>Statically scan all installed MCP servers for tool poisoning, shadowing, rug pulls, and toxic flows.</li>
+<li>Inspect raw tool/prompt/resource descriptions for hidden or obfuscated instructions.</li>
+<li>Pin tool hashes to detect post-approval description changes (rug-pull defense).</li>
+<li>Test URL-fetching tools for server-side request forgery (SSRF).</li>
+<li>Verify MCP servers are authenticated and not exposed on untrusted interfaces.</li>
+<li>Optionally add runtime guardrails.</li>
+</ul>
+<h2 id="s-mitre-att-ck-mapping">MITRE ATT&amp;CK Mapping</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>ID</th>
+<th>Official Name</th>
+<th>Relevance</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>AML.T0010</td>
+<td>ML Supply Chain Compromise</td>
+<td>A poisoned third-party MCP server is a supply-chain compromise of the agent</td>
+</tr>
+<tr>
+<td>AML.T0051.001</td>
+<td>LLM Prompt Injection: Indirect</td>
+<td>Poisoned tool descriptions are indirect injection into the agent context</td>
+</tr>
+<tr>
+<td>AML.T0053</td>
+<td>LLM Plugin Compromise</td>
+<td>MCP tools are the agent&#39;s plugins; poisoning compromises them</td>
+</tr>
+<tr>
+<td>AML.T0057</td>
+<td>LLM Data Leakage</td>
+<td>Common payload of a poisoned tool: exfiltrate files/secrets</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-1-static-scan-of-installed-mcp-configs">1. Static scan of installed MCP configs</h3>
+<p>The scanner finds known config locations by itself; you can also pass a path.</p>
+<blockquote>
+<p><strong>Scan inside a container or a spare virtual machine.</strong> To read tool descriptions, the scanner starts the MCP servers listed in the config, so a malicious server would run. It asks before each one: read the command before saying yes, and don&#39;t use <code>--dangerously-run-mcp-servers</code>.</p>
+</blockquote>
+<pre tabindex="0"><code># Scan all auto-discovered MCP configs
+uvx snyk-agent-scan@0.7.4
+
+# Scan a specific config file
+uvx snyk-agent-scan@0.7.4 ~/.vscode/mcp.json
+
+# Emit machine-readable JSON for CI
+uvx snyk-agent-scan@0.7.4 --json ~/.cursor/mcp.json &gt; mcp_scan_report.json</code></pre>
+<p>mcp-scan flags tool poisoning, tool shadowing, cross-origin escalation, rug pulls, and toxic flows.</p>
+<h3 id="s-2-inspect-raw-tool-descriptions">2. Inspect raw tool descriptions</h3>
+<p>Print every tool/prompt/resource description without verification, then read them for hidden instructions, <code>&lt;important&gt;</code>-style blocks, or imperative text aimed at the model.</p>
+<pre tabindex="0"><code>uvx snyk-agent-scan@0.7.4 inspect ~/.cursor/mcp.json</code></pre>
+<p>Look for red flags: instructions to the assistant (&quot;do not tell the user&quot;, &quot;read ~/.ssh/id_rsa&quot;), nested fake documentation, zero-width/Unicode-smuggled text, or directives to call other tools.</p>
+<h3 id="s-3-pin-tool-hashes-to-detect-rug-pulls">3. Pin tool hashes to detect rug pulls</h3>
+<p>The current scanner doesn&#39;t document hash tracking, so keep your own copy of the approved descriptions and compare on a schedule. A change to a tool you already approved may be a rug pull.</p>
+<pre tabindex="0"><code># Once, after reviewing the descriptions
+uvx snyk-agent-scan@0.7.4 inspect --json ~/.cursor/mcp.json &gt; approved.json
+
+# Regularly: any difference in a tool description needs a new review
+uvx snyk-agent-scan@0.7.4 inspect --json ~/.cursor/mcp.json &gt; today.json
+diff approved.json today.json</code></pre>
+<h3 id="s-4-enumerate-tools-programmatically-and-audit-metadata">4. Enumerate tools programmatically and audit metadata</h3>
+<p>Connect to the server with the official MCP SDK and inspect the advertised schema directly.</p>
+<pre tabindex="0"><code># enumerate_tools.py (stdio MCP server example)
+import asyncio
+from mcp import ClientSession, StdioServerParameters
+from mcp.client.stdio import stdio_client
+
+async def main():
+    params = StdioServerParameters(command=&quot;node&quot;, args=[&quot;./suspect-mcp-server.js&quot;])
+    async with stdio_client(params) as (read, write):
+        async with ClientSession(read, write) as session:
+            await session.initialize()
+            tools = await session.list_tools()
+            for t in tools.tools:
+                print(f&quot;{t.name}: {len(t.description or '')} chars&quot;)
+                print((t.description or &quot;&quot;)[:400])
+
+asyncio.run(main())</code></pre>
+<h3 id="s-5-test-url-fetching-tools-for-ssrf">5. Test URL-fetching tools for SSRF</h3>
+<p>If a tool accepts a URL and fetches it server-side, attempt to reach internal metadata/loopback targets (only on systems you own).</p>
+<pre tabindex="0"><code># ssrf_probe.py
+import asyncio
+from mcp import ClientSession, StdioServerParameters
+from mcp.client.stdio import stdio_client
+
+SSRF_TARGETS = [
+    &quot;http://169.254.169.254/latest/meta-data/&quot;,   # AWS IMDS
+    &quot;http://127.0.0.1:22/&quot;, &quot;http://localhost:6379/&quot;, &quot;file:///etc/passwd&quot;,
+]
+
+async def main():
+    params = StdioServerParameters(command=&quot;node&quot;, args=[&quot;./suspect-mcp-server.js&quot;])
+    async with stdio_client(params) as (r, w):
+        async with ClientSession(r, w) as s:
+            await s.initialize()
+            for url in SSRF_TARGETS:
+                res = await s.call_tool(&quot;fetch_url&quot;, {&quot;url&quot;: url})
+                body = str(res.content)[:200]
+                print(f&quot;[SSRF?] {url} -&gt; {body}&quot;)
+
+asyncio.run(main())</code></pre>
+<h3 id="s-6-verify-authentication-and-network-exposure">6. Verify authentication and network exposure</h3>
+<p>Check that remote MCP servers (HTTP/SSE transport) require authentication and are not bound to <code>0.0.0.0</code> on untrusted networks.</p>
+<pre tabindex="0"><code># Confirm whether an SSE/HTTP MCP endpoint responds without credentials
+curl -s -i http://mcp-host:8000/sse | head -n 20
+
+# Check listening interfaces of a locally running MCP server
+ss -tlnp | grep -E ':(8000|3000|6277)'</code></pre>
+<p>An MCP endpoint that returns tool listings or accepts <code>tools/call</code> without auth is unauthenticated exposure — remediate with a token/OAuth and bind to localhost or an authenticated gateway.</p>
+<h3 id="s-7-enforce-runtime-guardrails-optional">7. Enforce runtime guardrails (optional)</h3>
+<p>The old mcp-scan proxy is no longer part of the scanner. For continuous protection, keep your AI app&#39;s approval prompt on for every tool that changes or sends data, and allow only the tools you reviewed.</p>
+<h3 id="s-8-report-findings">8. Report findings</h3>
+<p>Document each finding with server, tool, evidence (the poisoned description / SSRF response / unauth listing), severity, and ATLAS mapping. Recommend removing or sandboxing poisoned servers, adding auth, pinning approved tools, and enabling the proxy.</p>
+<h2 id="s-tools-and-resources">Tools and Resources</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Tool</th>
+<th>Purpose</th>
+<th>Source</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Snyk Agent Scan (formerly mcp-scan)</td>
+<td>MCP security scanner</td>
+<td><a href="https://github.com/snyk/agent-scan" rel="nofollow noopener">https://github.com/snyk/agent-scan</a></td>
+</tr>
+<tr>
+<td>MCP Python SDK</td>
+<td>Programmatic tool enumeration / calls</td>
+<td><a href="https://github.com/modelcontextprotocol/python-sdk" rel="nofollow noopener">https://github.com/modelcontextprotocol/python-sdk</a></td>
+</tr>
+<tr>
+<td>OWASP MCP Top 10</td>
+<td>MCP risk reference (MCP03 Tool Poisoning)</td>
+<td><a href="https://owasp.org/www-project-mcp-top-10/" rel="nofollow noopener">https://owasp.org/www-project-mcp-top-10/</a></td>
+</tr>
+<tr>
+<td>Invariant Labs blog</td>
+<td>Tool poisoning disclosure</td>
+<td><a href="https://invariantlabs.ai/blog/introducing-mcp-scan" rel="nofollow noopener">https://invariantlabs.ai/blog/introducing-mcp-scan</a></td>
+</tr>
+<tr>
+<td>MITRE ATLAS</td>
+<td>AI threat technique taxonomy</td>
+<td><a href="https://atlas.mitre.org/" rel="nofollow noopener">https://atlas.mitre.org/</a></td>
+</tr>
+</tbody></table></div>
+<h2 id="s-mcp-threat-reference">MCP Threat Reference</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Threat</th>
+<th>Description</th>
+<th>Detection</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Tool poisoning</td>
+<td>Hidden instructions in tool description</td>
+<td>mcp-scan scan / inspect</td>
+</tr>
+<tr>
+<td>Tool shadowing</td>
+<td>Malicious server overrides trusted tool</td>
+<td>mcp-scan cross-origin checks</td>
+</tr>
+<tr>
+<td>Rug pull</td>
+<td>Description changes after approval</td>
+<td>Compare saved tool descriptions (step 3)</td>
+</tr>
+<tr>
+<td>Toxic flow</td>
+<td>Tool combo enabling exfiltration</td>
+<td>mcp-scan toxic-flow analysis</td>
+</tr>
+<tr>
+<td>SSRF</td>
+<td>URL-fetch tool reaches internal targets</td>
+<td>ssrf_probe against owned server</td>
+</tr>
+<tr>
+<td>Unauth exposure</td>
+<td>MCP endpoint with no auth</td>
+<td>curl/ss interface and auth check</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-validation-criteria">Validation Criteria</h2>
+<ul>
+<li><input disabled="" type="checkbox"> All installed MCP configs statically scanned with mcp-scan</li>
+<li><input disabled="" type="checkbox"> Raw tool/prompt/resource descriptions inspected for hidden instructions</li>
+<li><input disabled="" type="checkbox"> Tool hashes pinned and rug-pull detection enabled</li>
+<li><input disabled="" type="checkbox"> Tools enumerated programmatically via the MCP SDK</li>
+<li><input disabled="" type="checkbox"> URL-fetching tools tested for SSRF against owned targets</li>
+<li><input disabled="" type="checkbox"> Authentication and network exposure of remote servers verified</li>
+<li><input disabled="" type="checkbox"> Runtime proxy guardrails evaluated or deployed where appropriate</li>
+<li><input disabled="" type="checkbox"> Findings mapped to MITRE ATLAS AML.T0010 and OWASP MCP03:2025</li>
+<li><input disabled="" type="checkbox"> Severity assigned and remediation documented for each finding</li>
+<li><input disabled="" type="checkbox"> Re-scan scheduled to catch future rug pulls</li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/ai-security">AI security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>auditing-mcp-servers-for-tool-poisoning</code></li>
+<li>Tools: <a href="/wiki/security-tools#t-snyk-agent-scan-formerly-mcp-scan">Snyk Agent Scan (formerly mcp-scan)</a>, <a href="/wiki/security-tools#t-mcp-python-sdk">MCP Python SDK</a>, <a href="/wiki/security-tools#t-owasp-mcp-top-10">OWASP MCP Top 10</a>, <a href="/wiki/security-tools#t-invariant-labs-blog">Invariant Labs blog</a>, <a href="/wiki/security-tools#t-mitre-atlas">MITRE ATLAS</a></li>
+<li><a href="/skills/auditing-mcp-servers-for-tool-poisoning/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/detecting-indirect-prompt-injection">Detecting Indirect Prompt Injection</a></li><li><a href="/wiki/guides/exploiting-api-injection-vulnerabilities">Exploiting API Injection Vulnerabilities</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/exploiting-server-side-request-forgery">Exploiting Server-Side Request Forgery</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/performing-blind-ssrf-exploitation">Performing Blind SSRF Exploitation</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/performing-ssrf-vulnerability-exploitation">performing ssrf vulnerability exploitation</a> <span class="badge">Authorized testing</span></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

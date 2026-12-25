@@ -1,0 +1,267 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Auditing UEFI Firmware with CHIPSEC | risks.dev</title>
+<meta name="description" content="Use Intel CHIPSEC to assess platform firmware configuration, SPI flash write protection, BIOS lock, SMM/SMRR, and Secure Boot variable state, dump SPI...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/auditing-uefi-firmware-with-chipsec">
+<meta property="og:title" content="Auditing UEFI Firmware with CHIPSEC | risks.dev">
+<meta property="og:description" content="Use Intel CHIPSEC to assess platform firmware configuration, SPI flash write protection, BIOS lock, SMM/SMRR, and Secure Boot variable state, dump SPI...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/auditing-uefi-firmware-with-chipsec">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/hardware-firmware-security">Hardware firmware security</a></nav>
+<h1>Auditing UEFI Firmware with CHIPSEC</h1>
+<p class="lead">Use Intel CHIPSEC to assess platform firmware configuration, SPI flash write protection, BIOS lock, SMM/SMRR, and Secure Boot variable state, dump SPI flash, and triage UEFI variables for firmware-level threats.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-objectives">Objectives</a></li><li><a href="#s-mitre-att-ck-mapping">MITRE ATT&amp;CK Mapping</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-tools-and-resources">Tools and Resources</a></li><li><a href="#s-core-module-reference">Core Module Reference</a></li><li><a href="#s-validation-criteria">Validation Criteria</a></li></ul></details>
+<blockquote>
+<p><strong>Authorized Use Only:</strong> CHIPSEC loads a kernel driver and reads/writes low-level hardware registers, SPI flash, and SMM. Run it only on systems you own or are explicitly authorized to assess, ideally on dedicated test hardware. Misuse (especially write/modify modules) can brick a machine. Never run write-capable modules on production systems.</p>
+</blockquote>
+<h2 id="s-overview">Overview</h2>
+<p>CHIPSEC is the open-source <strong>Platform Security Assessment Framework</strong> created by Intel&#39;s Advanced Threat Research team. It inspects the low-level security configuration of x86 platform firmware and hardware — the layer below the operating system where bootkits and firmware implants live. CHIPSEC loads a signed kernel driver (Linux, Windows, or it can run from the UEFI shell) to read and write hardware registers, Model-Specific Registers (MSRs), PCI config space, SPI flash, and UEFI variables, then runs an automated test suite that checks whether the platform&#39;s defensive locks are actually engaged.</p>
+<p>The threat CHIPSEC addresses is MITRE ATT&amp;CK <strong>T1542.001 — Pre-OS Boot: System Firmware</strong>: adversaries who modify system firmware (the BIOS/UEFI image on SPI flash) to gain stealthy, persistent, OS-survivable control. Firmware implants persist across OS reinstall and disk replacement and are invisible to most EDR. CHIPSEC&#39;s value is verifying the <em>prerequisites</em> that prevent such implants: that the SPI flash BIOS region is write-protected (BIOS_CNTL <code>BLE</code>/<code>SMM_BWP</code>, SPI Protected Ranges), that the flash descriptor locks region access, that SMRAM/SMRR are configured, and that Secure Boot variables are protected. It also dumps the SPI flash for offline forensic comparison.</p>
+<p>Sources: Intel/CHIPSEC project (<a href="https://github.com/chipsec/chipsec" rel="nofollow noopener">https://github.com/chipsec/chipsec</a>), CHIPSEC documentation (<a href="https://chipsec.github.io/" rel="nofollow noopener">https://chipsec.github.io/</a>).</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>Baseline firmware-security assessment of a new laptop/server platform or fleet image</li>
+<li>Verifying that BIOS write protection and SPI flash locks are correctly enabled by the OEM</li>
+<li>Firmware forensics: dumping SPI flash to compare against a known-good image</li>
+<li>Validating Secure Boot variable protection and S3 boot-script protection</li>
+<li>Hunting for evidence of a firmware implant or misconfiguration enabling one</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Physical or admin/root access to the target x86 platform (Intel or AMD)</li>
+<li>Linux (root) or Windows (Administrator), or a UEFI shell environment</li>
+<li>Ability to load a kernel driver (Secure Boot may need to allow the CHIPSEC driver, or use <code>--no_driver</code> for limited checks)</li>
+<li>Python 3.8+ and a C compiler/build tools for the kernel module on Linux</li>
+<li>Dedicated test hardware strongly recommended</li>
+</ul>
+<p>Install CHIPSEC:</p>
+<pre tabindex="0"><code># From PyPI
+pip install chipsec
+
+# Or from source (builds the kernel helper/driver)
+git clone https://github.com/chipsec/chipsec
+cd chipsec
+python setup.py install        # builds and installs, including the Linux driver
+
+# Verify
+sudo chipsec_main --help
+sudo chipsec_util --help</code></pre>
+<h2 id="s-objectives">Objectives</h2>
+<ul>
+<li>Run the full automated platform-security test suite and interpret PASS/FAIL/WARNING</li>
+<li>Verify BIOS write protection (BIOS_CNTL) and SPI Protected Ranges</li>
+<li>Verify the SPI flash descriptor locks region read/write access</li>
+<li>Verify SMRAM/SMRR and SMI handler protections</li>
+<li>Verify Secure Boot variable protection and S3 boot-script protection</li>
+<li>Dump SPI flash and decode it for offline analysis</li>
+<li>Enumerate UEFI variables and detect anomalous/unexpected entries</li>
+</ul>
+<h2 id="s-mitre-att-ck-mapping">MITRE ATT&amp;CK Mapping</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Technique ID</th>
+<th>Name</th>
+<th>Tactic</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>T1542.001</td>
+<td>Pre-OS Boot: System Firmware</td>
+<td>Persistence / Defense Evasion</td>
+</tr>
+</tbody></table></div>
+<p>CHIPSEC defends against T1542.001 by verifying that the controls preventing unauthorized firmware modification are enabled. A FAIL on <code>common.bios_wp</code> (BIOS not write-protected) or <code>chipsec.modules.common.spi_lock</code> (flash descriptor unlocked) means an attacker with OS privileges could rewrite the SPI flash and implant persistent firmware — exactly the precondition for this technique.</p>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-run-the-full-automated-test-suite">Step 1: Run the full automated test suite</h3>
+<p><code>chipsec_main</code> with no module argument runs every applicable security check for the detected platform and prints a summary of PASS/FAIL/WARNING/INFORMATION results.</p>
+<pre tabindex="0"><code>sudo chipsec_main
+
+# Save machine-readable output for reporting / diffing
+sudo chipsec_main -j results.json -x results.xml -l chipsec.log</code></pre>
+<h3 id="s-step-2-run-the-core-firmware-protection-modules-individually">Step 2: Run the core firmware-protection modules individually</h3>
+<p>The <code>common</code> module group contains the OEM-independent security checks. Run the group or specific modules:</p>
+<pre tabindex="0"><code># Run the whole common group
+sudo chipsec_main -m common
+
+# BIOS write protection: checks BIOS_CNTL BLE/SMM_BWP and SPI protected ranges
+sudo chipsec_main -m common.bios_wp
+
+# SPI flash descriptor lock (FLOCKDN) — are flash region accesses locked?
+sudo chipsec_main -m common.spi_lock
+
+# SMRR programming — protects SMRAM from cache-based attacks
+sudo chipsec_main -m common.smrr
+
+# SMM BIOS write protection
+sudo chipsec_main -m common.smm
+
+# S3 resume boot-script protection (against bootscript table attacks)
+sudo chipsec_main -m common.uefi.s3bootscript</code></pre>
+<h3 id="s-step-3-verify-secure-boot-variable-protection">Step 3: Verify Secure Boot variable protection</h3>
+<pre tabindex="0"><code># Checks that Secure Boot UEFI variables are properly protected
+sudo chipsec_main -m common.secureboot.variables
+
+# To actively test write protection of the variables (test hardware ONLY):
+sudo chipsec_main -m common.secureboot.variables -a modify</code></pre>
+<h3 id="s-step-4-inspect-spi-flash-region-access-permissions">Step 4: Inspect SPI flash region access permissions</h3>
+<pre tabindex="0"><code># Report SPI flash regions, descriptor, and access permissions
+sudo chipsec_util spi info
+
+# Check the SPI access-control module
+sudo chipsec_main -m common.spi_access</code></pre>
+<h3 id="s-step-5-dump-spi-flash-for-offline-forensics">Step 5: Dump SPI flash for offline forensics</h3>
+<p>Dumping the flash lets you decode the firmware volumes and compare against a known-good OEM image.</p>
+<pre tabindex="0"><code># Dump the entire SPI flash to a file
+sudo chipsec_util spi dump rom.bin
+
+# Decode the dumped image: extracts firmware volumes, files, NVRAM variables, etc.
+sudo chipsec_util decode rom.bin</code></pre>
+<h3 id="s-step-6-enumerate-and-triage-uefi-variables">Step 6: Enumerate and triage UEFI variables</h3>
+<pre tabindex="0"><code># List all UEFI variables from the runtime interface
+sudo chipsec_util uefi var-list
+
+# List variables directly from the SPI image (offline)
+sudo chipsec_util uefi var-find PK
+sudo chipsec_util uefi var-read db &lt;GUID&gt; db.bin
+
+# Decode the UEFI firmware structure
+sudo chipsec_util uefi decode rom.bin</code></pre>
+<h3 id="s-step-7-limited-assessment-without-a-kernel-driver">Step 7: Limited assessment without a kernel driver</h3>
+<p>Where loading the driver is impossible (locked-down Secure Boot), some checks still run read-only.</p>
+<pre tabindex="0"><code>sudo chipsec_main -n            # --no_driver: skip checks that need the driver
+sudo chipsec_main -p &lt;PLATFORM&gt; # force platform code if auto-detect fails</code></pre>
+<h3 id="s-step-8-triage-results-and-report">Step 8: Triage results and report</h3>
+<ul>
+<li><strong>FAIL</strong> on <code>bios_wp</code> / <code>spi_lock</code> → firmware is rewritable from the OS: high risk for T1542.001.</li>
+<li><strong>FAIL</strong> on <code>secureboot.variables</code> → Secure Boot policy can be tampered.</li>
+<li>Compare the <code>spi dump</code> against the OEM&#39;s known-good image (hash firmware volumes) to detect unauthorized modification.</li>
+<li>Record platform, BIOS version, and every FAIL/WARNING with the relevant register values for the report.</li>
+</ul>
+<h2 id="s-tools-and-resources">Tools and Resources</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Tool</th>
+<th>Purpose</th>
+<th>Source</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>chipsec_main</td>
+<td>Automated platform-security test suite</td>
+<td><a href="https://github.com/chipsec/chipsec" rel="nofollow noopener">https://github.com/chipsec/chipsec</a></td>
+</tr>
+<tr>
+<td>chipsec_util</td>
+<td>Manual hardware/firmware access (spi, uefi, decode)</td>
+<td><a href="https://chipsec.github.io/" rel="nofollow noopener">https://chipsec.github.io/</a></td>
+</tr>
+<tr>
+<td>UEFITool</td>
+<td>GUI/CLI parsing of dumped UEFI images</td>
+<td><a href="https://github.com/LongSoft/UEFITool" rel="nofollow noopener">https://github.com/LongSoft/UEFITool</a></td>
+</tr>
+<tr>
+<td>Binarly fwhunt</td>
+<td>Firmware vulnerability/implant hunting rules</td>
+<td><a href="https://github.com/binarly-io/fwhunt-scan" rel="nofollow noopener">https://github.com/binarly-io/fwhunt-scan</a></td>
+</tr>
+<tr>
+<td>NSA UEFI Secure Boot guidance</td>
+<td>Hardening reference</td>
+<td><a href="https://media.defense.gov/" rel="nofollow noopener">https://media.defense.gov/</a></td>
+</tr>
+</tbody></table></div>
+<h2 id="s-core-module-reference">Core Module Reference</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Module</th>
+<th>Checks</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>common.bios_wp</td>
+<td>BIOS_CNTL BLE / SMM_BWP and SPI Protected Ranges</td>
+</tr>
+<tr>
+<td>common.spi_lock</td>
+<td>SPI flash descriptor FLOCKDN</td>
+</tr>
+<tr>
+<td>common.spi_access</td>
+<td>SPI flash region read/write permissions</td>
+</tr>
+<tr>
+<td>common.smrr</td>
+<td>System Management Range Registers programming</td>
+</tr>
+<tr>
+<td>common.smm</td>
+<td>SMM BIOS write protection</td>
+</tr>
+<tr>
+<td>common.secureboot.variables</td>
+<td>Secure Boot variable protection</td>
+</tr>
+<tr>
+<td>common.uefi.s3bootscript</td>
+<td>S3 resume boot-script protection</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-validation-criteria">Validation Criteria</h2>
+<ul>
+<li><input disabled="" type="checkbox"> CHIPSEC installed and driver loads (or <code>-n</code> documented if not)</li>
+<li><input disabled="" type="checkbox"> Full <code>chipsec_main</code> suite executed with JSON/XML/log output saved</li>
+<li><input disabled="" type="checkbox"> <code>common.bios_wp</code> result interpreted (write protection state)</li>
+<li><input disabled="" type="checkbox"> <code>common.spi_lock</code> / <code>spi_access</code> result interpreted (descriptor lock)</li>
+<li><input disabled="" type="checkbox"> SMRR/SMM module results recorded</li>
+<li><input disabled="" type="checkbox"> Secure Boot variable protection checked</li>
+<li><input disabled="" type="checkbox"> SPI flash dumped and decoded for offline analysis</li>
+<li><input disabled="" type="checkbox"> UEFI variables enumerated and triaged</li>
+<li><input disabled="" type="checkbox"> All FAIL/WARNING findings documented with platform/BIOS version</li>
+<li><input disabled="" type="checkbox"> Write/modify modules NOT run on production hardware</li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/hardware-firmware-security">Hardware firmware security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>auditing-uefi-firmware-with-chipsec</code></li>
+<li>MITRE ATT&amp;CK: T1542.001</li>
+<li>NIST CSF: ID.AM-02</li>
+<li>Tools: <a href="/wiki/security-tools#t-chipsec-main">chipsec_main</a>, <a href="/wiki/security-tools#t-chipsec-util">chipsec_util</a>, <a href="/wiki/security-tools#t-uefitool">UEFITool</a>, <a href="/wiki/security-tools#t-binarly-fwhunt">Binarly fwhunt</a>, <a href="/wiki/security-tools#t-nsa-uefi-secure-boot-guidance">NSA UEFI Secure Boot guidance</a></li>
+<li><a href="/skills/auditing-uefi-firmware-with-chipsec/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/detecting-secure-boot-bypass">Detecting Secure Boot Bypass</a></li><li><a href="/wiki/guides/analyzing-uefi-bootkit-persistence">Analyzing UEFI Bootkit Persistence</a></li><li><a href="/wiki/guides/hunting-bootkits-in-efi-system-partition">Hunting Bootkits in the EFI System Partition</a></li><li><a href="/wiki/guides/validating-tpm-measured-boot-attestation">Validating TPM Measured Boot and Attestation</a></li><li><a href="/wiki/guides/analyzing-bootkit-and-rootkit-samples">Analyzing Bootkit and Rootkit Samples</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

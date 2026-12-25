@@ -1,0 +1,338 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Analyzing MFT for Deleted File Recovery | risks.dev</title>
+<meta name="description" content="Analyze the NTFS Master File Table ($MFT) with MFTECmd, analyzeMFT, and X-Ways Forensics to recover metadata and content of deleted files by examining...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/analyzing-mft-for-deleted-file-recovery">
+<meta property="og:title" content="Analyzing MFT for Deleted File Recovery | risks.dev">
+<meta property="og:description" content="Analyze the NTFS Master File Table ($MFT) with MFTECmd, analyzeMFT, and X-Ways Forensics to recover metadata and content of deleted files by examining...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/analyzing-mft-for-deleted-file-recovery">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/digital-forensics">Digital forensics</a></nav>
+<h1>Analyzing MFT for Deleted File Recovery</h1>
+<p class="lead">Analyze the NTFS Master File Table ($MFT) with MFTECmd, analyzeMFT, and X-Ways Forensics to recover metadata and content of deleted files by examining MFT record entries, $LogFile, $UsnJrnl, and MFT slack space. Use when recovering evidence of deleted files, reconstructing NTFS file-system timelines, or detecting anti-forensic timestomping during a Windows forensic examination.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-mft-structure-and-record-layout">MFT Structure and Record Layout</a></li><li><a href="#s-deleted-file-recovery-techniques">Deleted File Recovery Techniques</a></li><li><a href="#s-correlation-with-supporting-artifacts">Correlation with Supporting Artifacts</a></li><li><a href="#s-forensic-value">Forensic Value</a></li><li><a href="#s-references">References</a></li><li><a href="#s-example-output">Example Output</a></li></ul></details>
+<h2 id="s-overview">Overview</h2>
+<p>The NTFS Master File Table ($MFT) is the central metadata repository for every file and directory on an NTFS volume. Each file is represented by at least one 1024-byte MFT record containing attributes such as $STANDARD_INFORMATION (timestamps, permissions), $FILE_NAME (name, parent directory, timestamps), and $DATA (file content or cluster run pointers). When a file is deleted, its MFT record is marked as inactive (InUse flag cleared) but the metadata remains until the entry is reallocated by a new file. This persistence makes MFT analysis a primary technique for recovering deleted file evidence, reconstructing file system timelines, and detecting anti-forensic activity such as timestomping.</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When investigating security incidents that require analyzing mft for deleted file recovery</li>
+<li>When building detection rules or threat hunting queries for this domain</li>
+<li>When SOC analysts need structured procedures for this analysis type</li>
+<li>When validating security monitoring coverage for related attack techniques</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Forensic disk image (E01, raw/dd, VMDK, or VHDX format)</li>
+<li>MFTECmd (Eric Zimmerman) or analyzeMFT (Python-based)</li>
+<li>FTK Imager, Arsenal Image Mounter, or similar for image mounting</li>
+<li>Timeline Explorer or Excel for CSV analysis</li>
+<li>Python 3.8+ for custom analysis scripts</li>
+<li>Understanding of NTFS file system internals</li>
+</ul>
+<h2 id="s-mft-structure-and-record-layout">MFT Structure and Record Layout</h2>
+<h3 id="s-mft-record-header">MFT Record Header</h3>
+<p>Each MFT record begins with the signature &quot;FILE&quot; (0x46494C45) and contains:</p>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Offset</th>
+<th>Size</th>
+<th>Field</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>0x00</td>
+<td>4 bytes</td>
+<td>Signature (&quot;FILE&quot;)</td>
+</tr>
+<tr>
+<td>0x04</td>
+<td>2 bytes</td>
+<td>Offset to update sequence</td>
+</tr>
+<tr>
+<td>0x06</td>
+<td>2 bytes</td>
+<td>Size of update sequence</td>
+</tr>
+<tr>
+<td>0x08</td>
+<td>8 bytes</td>
+<td>$LogFile sequence number</td>
+</tr>
+<tr>
+<td>0x10</td>
+<td>2 bytes</td>
+<td>Sequence number</td>
+</tr>
+<tr>
+<td>0x12</td>
+<td>2 bytes</td>
+<td>Hard link count</td>
+</tr>
+<tr>
+<td>0x14</td>
+<td>2 bytes</td>
+<td>Offset to first attribute</td>
+</tr>
+<tr>
+<td>0x16</td>
+<td>2 bytes</td>
+<td>Flags (0x01 = InUse, 0x02 = Directory)</td>
+</tr>
+<tr>
+<td>0x18</td>
+<td>4 bytes</td>
+<td>Used size of MFT record</td>
+</tr>
+<tr>
+<td>0x1C</td>
+<td>4 bytes</td>
+<td>Allocated size of MFT record</td>
+</tr>
+<tr>
+<td>0x20</td>
+<td>8 bytes</td>
+<td>Base file record reference</td>
+</tr>
+<tr>
+<td>0x28</td>
+<td>2 bytes</td>
+<td>Next attribute ID</td>
+</tr>
+</tbody></table></div>
+<h3 id="s-key-mft-attributes">Key MFT Attributes</h3>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Type ID</th>
+<th>Name</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>0x10</td>
+<td>$STANDARD_INFORMATION</td>
+<td>Timestamps, flags, owner ID, security ID</td>
+</tr>
+<tr>
+<td>0x30</td>
+<td>$FILE_NAME</td>
+<td>Filename, parent MFT reference, timestamps</td>
+</tr>
+<tr>
+<td>0x40</td>
+<td>$OBJECT_ID</td>
+<td>Unique GUID for the file</td>
+</tr>
+<tr>
+<td>0x50</td>
+<td>$SECURITY_DESCRIPTOR</td>
+<td>ACL permissions</td>
+</tr>
+<tr>
+<td>0x60</td>
+<td>$VOLUME_NAME</td>
+<td>Volume label (volume metadata files only)</td>
+</tr>
+<tr>
+<td>0x80</td>
+<td>$DATA</td>
+<td>File content (resident if &lt;700 bytes) or cluster run list</td>
+</tr>
+<tr>
+<td>0x90</td>
+<td>$INDEX_ROOT</td>
+<td>B-tree index root for directories</td>
+</tr>
+<tr>
+<td>0xA0</td>
+<td>$INDEX_ALLOCATION</td>
+<td>B-tree index entries for large directories</td>
+</tr>
+<tr>
+<td>0xB0</td>
+<td>$BITMAP</td>
+<td>Allocation bitmap for index or MFT</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-deleted-file-recovery-techniques">Deleted File Recovery Techniques</h2>
+<h3 id="s-technique-1-mft-record-analysis-with-mftecmd">Technique 1: MFT Record Analysis with MFTECmd</h3>
+<pre tabindex="0"><code># Extract $MFT from forensic image using KAPE or FTK Imager
+# Parse the $MFT with MFTECmd
+MFTECmd.exe -f &quot;C:\Evidence\$MFT&quot; --csv C:\Output --csvf mft_full.csv
+
+# Filter for deleted files (InUse = FALSE) in Timeline Explorer
+# Look for entries where InUse column is False</code></pre>
+<p><strong>Identifying Deleted Files in CSV Output:</strong></p>
+<ul>
+<li><code>InUse</code> = False indicates a deleted or reallocated record</li>
+<li><code>ParentPath</code> shows original file location before deletion</li>
+<li><code>FileSize</code> shows the original size (may still be recoverable)</li>
+<li>Timestamps in <code>$STANDARD_INFORMATION</code> and <code>$FILE_NAME</code> attributes persist</li>
+</ul>
+<h3 id="s-technique-2-usn-journal-usnjrnl-j-analysis">Technique 2: USN Journal ($UsnJrnl:$J) Analysis</h3>
+<p>The USN Journal records all changes to files on an NTFS volume, including creation, deletion, rename, and data modification events.</p>
+<pre tabindex="0"><code># Parse USN Journal with MFTECmd
+MFTECmd.exe -f &quot;C:\Evidence\$J&quot; --csv C:\Output --csvf usn_journal.csv
+
+# Key USN reason codes for deletion evidence:
+# USN_REASON_FILE_DELETE     = 0x00000200
+# USN_REASON_CLOSE           = 0x80000000
+# USN_REASON_RENAME_OLD_NAME = 0x00001000
+# USN_REASON_RENAME_NEW_NAME = 0x00002000</code></pre>
+<h3 id="s-technique-3-logfile-transaction-analysis">Technique 3: $LogFile Transaction Analysis</h3>
+<p>The $LogFile stores NTFS transaction records that can reveal file operations even after the USN Journal has been cycled.</p>
+<pre tabindex="0"><code># Parse $LogFile with LogFileParser
+LogFileParser.exe -l &quot;C:\Evidence\$LogFile&quot; -o C:\Output
+
+# Look for REDO and UNDO operations indicating file deletion:
+# - DeallocateFileRecordSegment
+# - DeleteAttribute
+# - UpdateResidentValue (clearing InUse flag)</code></pre>
+<h3 id="s-technique-4-mft-slack-space-analysis">Technique 4: MFT Slack Space Analysis</h3>
+<p>MFT slack space exists between the end of the used portion of an MFT record and the end of the allocated 1024 bytes. This area may contain remnants of previous file records.</p>
+<pre tabindex="0"><code>import struct
+
+def parse_mft_slack(mft_path: str, output_path: str):
+    &quot;&quot;&quot;Extract and analyze MFT slack space for deleted file remnants.&quot;&quot;&quot;
+    with open(mft_path, &quot;rb&quot;) as f:
+        record_size = 1024
+        record_num = 0
+        slack_findings = []
+
+        while True:
+            record = f.read(record_size)
+            if len(record) &lt; record_size:
+                break
+
+            # Verify FILE signature
+            if record[:4] != b&quot;FILE&quot;:
+                record_num += 1
+                continue
+
+            # Get used size from offset 0x18
+            used_size = struct.unpack(&quot;&lt;I&quot;, record[0x18:0x1C])[0]
+
+            if used_size &lt; record_size:
+                slack = record[used_size:]
+                # Check if slack contains readable strings or attribute headers
+                if any(c &gt; 0x20 and c &lt; 0x7F for c in slack[:50]):
+                    slack_findings.append({
+                        &quot;record&quot;: record_num,
+                        &quot;used_size&quot;: used_size,
+                        &quot;slack_size&quot;: record_size - used_size,
+                        &quot;slack_preview&quot;: slack[:100].hex()
+                    })
+
+            record_num += 1
+
+    return slack_findings</code></pre>
+<h2 id="s-correlation-with-supporting-artifacts">Correlation with Supporting Artifacts</h2>
+<h3 id="s-cross-reference-mft-with-recycle-bin">Cross-Reference MFT with $Recycle.Bin</h3>
+<pre tabindex="0"><code># Parse Recycle Bin with RBCmd
+RBCmd.exe -d &quot;C:\Evidence\$Recycle.Bin&quot; --csv C:\Output --csvf recycle_bin.csv
+
+# Correlate: $I files contain original path and deletion timestamp
+# Match MFT entry numbers from $R files back to original MFT records</code></pre>
+<h3 id="s-cross-reference-mft-with-volume-shadow-copies">Cross-Reference MFT with Volume Shadow Copies</h3>
+<pre tabindex="0"><code># List volume shadow copies
+vssadmin list shadows
+
+# Mount shadow copies and extract $MFT from each
+# Compare MFT records across shadow copies to track file changes over time</code></pre>
+<h2 id="s-forensic-value">Forensic Value</h2>
+<ul>
+<li><strong>Deleted file metadata recovery</strong>: Original filename, path, size, and timestamps</li>
+<li><strong>Timeline reconstruction</strong>: File creation, modification, access, and deletion events</li>
+<li><strong>Timestomping detection</strong>: Comparing $SI vs $FN timestamps</li>
+<li><strong>Data carving guidance</strong>: MFT cluster runs point to file content on disk</li>
+<li><strong>Anti-forensic detection</strong>: Identifying wiped or manipulated MFT records</li>
+</ul>
+<h2 id="s-references">References</h2>
+<ul>
+<li>NTFS MFT Advanced Forensic Analysis: <a href="https://www.deaddisk.com/posts/ntfs-mft-advanced-forensic-analysis-guide/" rel="nofollow noopener">https://www.deaddisk.com/posts/ntfs-mft-advanced-forensic-analysis-guide/</a></li>
+<li>MFT Slack Space Forensic Value: <a href="https://www.sygnia.co/blog/the-forensic-value-of-mft-slack-space/" rel="nofollow noopener">https://www.sygnia.co/blog/the-forensic-value-of-mft-slack-space/</a></li>
+<li>MFTECmd Documentation: <a href="https://ericzimmerman.github.io/" rel="nofollow noopener">https://ericzimmerman.github.io/</a></li>
+<li>SANS FOR500: Windows Forensic Analysis</li>
+</ul>
+<h2 id="s-example-output">Example Output</h2>
+<pre tabindex="0"><code>$ MFTECmd.exe -f &quot;C:\Evidence\$MFT&quot; --csv /analysis/mft_output
+
+MFTECmd v1.2.2 - MFT Parser
+==============================
+Input: C:\Evidence\$MFT (Size: 384 MB)
+Total MFT Entries: 395,264
+
+Parsing MFT entries... Done (12.4 seconds)
+
+--- Deleted File Recovery Summary ---
+Total Entries:          395,264
+Active Files:           245,832
+Deleted Files:          149,432
+  Recoverable:          87,234 (resident data or clusters not reallocated)
+  Partially Recoverable: 31,456 (some clusters overwritten)
+  Unrecoverable:        30,742 (all clusters reallocated)
+
+--- Recently Deleted Files (Incident Window: 2024-01-15 to 2024-01-18) ---
+MFT Entry | Filename                          | Path                               | Size      | Deleted (UTC)         | Recoverable
+----------|-----------------------------------|------------------------------------|-----------|-----------------------|------------
+148923    | exfil_tool.exe                    | C:\ProgramData\Updates\            | 1,258,496 | 2024-01-17 02:45:12   | YES
+148924    | exfil_tool.log                    | C:\ProgramData\Updates\            | 45,312    | 2024-01-17 02:45:14   | YES
+149001    | passwords.txt                     | C:\Users\jsmith\Desktop\           | 2,048     | 2024-01-17 02:50:33   | YES
+149150    | scan_results.csv                  | C:\Users\jsmith\AppData\Local\Temp | 892,416   | 2024-01-17 03:00:01   | PARTIAL
+149200    | mimikatz.exe                      | C:\Windows\Temp\                   | 1,250,816 | 2024-01-18 01:15:22   | YES
+149201    | sekurlsa.log                      | C:\Windows\Temp\                   | 32,768    | 2024-01-18 01:15:25   | YES
+149302    | .bash_history                     | C:\Users\jsmith\                   | 4,096     | 2024-01-18 03:00:00   | NO
+149400    | ClearEventLogs.ps1                | C:\Windows\Temp\                   | 1,536     | 2024-01-18 03:01:12   | YES
+
+--- $STANDARD_INFORMATION vs $FILE_NAME Timestamp Analysis (Timestomping Detection) ---
+MFT Entry | Filename            | $SI Created          | $FN Created          | Delta     | Verdict
+----------|---------------------|----------------------|----------------------|-----------|----------
+148923    | exfil_tool.exe      | 2023-06-15 10:00:00  | 2024-01-15 14:34:02  | -214 days | TIMESTOMPED
+149200    | mimikatz.exe        | 2022-01-01 00:00:00  | 2024-01-16 02:30:15  | -745 days | TIMESTOMPED
+
+Recovered files exported to: /analysis/mft_output/recovered/
+Full CSV report: /analysis/mft_output/mft_analysis.csv (395,264 rows)
+Timeline CSV: /analysis/mft_output/mft_timeline.csv</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/digital-forensics">Digital forensics</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>analyzing-mft-for-deleted-file-recovery</code></li>
+<li>MITRE ATT&amp;CK: T1070.004, T1070.006, T1005</li>
+<li>NIST CSF: RS.AN-03, DE.AE-02, RS.MA-01</li>
+<li><a href="/skills/analyzing-mft-for-deleted-file-recovery/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/analyzing-slack-space-and-file-system-artifacts">Analyzing Slack Space and File System Artifacts</a></li><li><a href="/wiki/guides/performing-windows-artifact-analysis-with-eric-zimmerman-tools">Performing Windows Artifact Analysis with Eric Zimmerman Tools</a></li><li><a href="/wiki/guides/parsing-artifacts-with-eric-zimmerman-tools">Parsing Artifacts with Eric Zimmerman Tools</a></li><li><a href="/wiki/guides/analyzing-disk-image-with-autopsy">Analyzing Disk Image with Autopsy</a></li><li><a href="/wiki/guides/recovering-deleted-files-with-photorec">Recovering Deleted Files with PhotoRec</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

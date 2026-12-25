@@ -1,0 +1,765 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Detecting NTLM Relay with Event Correlation | risks.dev</title>
+<meta name="description" content="Detect NTLM relay attacks (T1557.001) by correlating Windows Event 4624 LogonType 3 for IP-to-hostname mismatches, identifying Responder/LLMNR...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/detecting-ntlm-relay-with-event-correlation">
+<meta property="og:title" content="Detecting NTLM Relay with Event Correlation | risks.dev">
+<meta property="og:description" content="Detect NTLM relay attacks (T1557.001) by correlating Windows Event 4624 LogonType 3 for IP-to-hostname mismatches, identifying Responder/LLMNR...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/detecting-ntlm-relay-with-event-correlation">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/threat-hunting">Threat hunting</a></nav>
+<h1>Detecting NTLM Relay with Event Correlation</h1>
+<p class="lead">Detect NTLM relay attacks (T1557.001) by correlating Windows Event 4624 LogonType 3 for IP-to-hostname mismatches, identifying Responder/LLMNR poisoning artifacts, auditing SMB/LDAP signing, and flagging NTLMv2-to-NTLMv1 downgrades. Use for hunting credential relay in NTLM-enabled AD, investigating auth-source anomalies, building SIEM correlation rules, or responding to PetitPotam/DFSCoerce/PrinterBug alerts.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 20, 2026: rewrote a Sigma rule in the current correlation format, because current Sigma tools reject the old one.</p>
+</blockquote>
+<blockquote>
+<p><strong>Authorized Testing Disclaimer</strong>: The offensive techniques and attack simulations described in this skill are intended exclusively for authorized penetration testing, red team engagements, purple team exercises, and security research conducted with explicit written permission from the system owner. Unauthorized use of these techniques against systems you do not own or have permission to test is illegal and unethical. Always operate within the scope of your engagement and comply with applicable laws and regulations.</p>
+</blockquote>
+<h2 id="s-overview">Overview</h2>
+<p>NTLM relay attacks intercept NTLM authentication messages and forward them to a target service to gain unauthorized access. Attackers use tools like Responder for LLMNR/NBT-NS/mDNS poisoning, ntlmrelayx (Fox-IT/Impacket) for multi-protocol relay, and coercion techniques like PetitPotam (MS-EFSRPC) and DFSCoerce to force authentication from high-value targets like domain controllers. This skill provides a comprehensive event correlation framework using Windows Security Event 4624 LogonType 3 analysis, IP-to-hostname mismatch detection, Responder traffic identification, SMB/LDAP signing audit, and NTLM downgrade detection to identify relay attacks across Active Directory environments.</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>Hunting for credential relay activity in Active Directory environments where NTLM authentication is still in use</li>
+<li>Investigating alerts for authentication anomalies where the source IP does not match the expected workstation</li>
+<li>Auditing SMB signing and LDAP signing enforcement to assess exposure to relay attacks</li>
+<li>Detecting NTLM downgrade attacks where NTLMv2 is forced to NTLMv1 for easier offline cracking or relay</li>
+<li>Building SIEM correlation rules for MITRE ATT&amp;CK T1557.001 (LLMNR/NBT-NS Poisoning and SMB Relay)</li>
+<li>Responding to PetitPotam, DFSCoerce, or PrinterBug coercion alerts that may precede relay attacks</li>
+<li>During purple team exercises validating NTLM relay detection and SMB signing enforcement</li>
+</ul>
+<p><strong>Do not use</strong> without centralized Windows Security Event Log collection, as a substitute for enforcing SMB signing and Extended Protection for Authentication (EPA) which prevent relay attacks at the protocol level, or without an IP-to-hostname inventory for correlation.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Windows Advanced Audit Policy configured to capture Event IDs 4624, 4625, 4648, 4776, and 8004</li>
+<li>Centralized log collection via Windows Event Forwarding (WEF) or agent-based shipping to SIEM</li>
+<li>SIEM platform (Splunk, Elastic, Microsoft Sentinel) with correlation and alerting capability</li>
+<li>IP address to hostname mapping inventory (DHCP logs, DNS records, or CMDB)</li>
+<li>Network monitoring for LLMNR (UDP 5355), NBT-NS (UDP 137), and mDNS (UDP 5353) traffic</li>
+<li>Understanding of MITRE ATT&amp;CK T1557.001 and T1187 (Forced Authentication)</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-understand-ntlm-relay-attack-flow">Step 1: Understand NTLM Relay Attack Flow</h3>
+<p>The NTLM relay attack follows a three-phase pattern: coercion/poisoning, interception, and relay.</p>
+<p><strong>Phase 1 -- Coercion or Poisoning</strong>: The attacker forces or tricks a victim into initiating NTLM authentication. Methods include LLMNR/NBT-NS poisoning (Responder), PetitPotam (MS-EFSRPC abuse), PrinterBug (SpoolService), and DFSCoerce.</p>
+<p><strong>Phase 2 -- Interception</strong>: The attacker captures the NTLM Type 1 (Negotiate) and Type 3 (Authenticate) messages from the victim.</p>
+<p><strong>Phase 3 -- Relay</strong>: The attacker forwards the captured NTLM messages to a target service (SMB, LDAP, HTTP, MSSQL) to authenticate as the victim. This succeeds only when message signing is not enforced.</p>
+<pre tabindex="0"><code>Victim ──NTLM Negotiate──&gt; Attacker ──NTLM Negotiate──&gt; Target
+Victim &lt;──NTLM Challenge── Attacker &lt;──NTLM Challenge── Target
+Victim ──NTLM Authenticate──&gt; Attacker ──NTLM Authenticate──&gt; Target
+                                                         ↓
+                                              Attacker authenticated
+                                              as Victim on Target</code></pre>
+<p><strong>Key Detection Insight</strong>: In a relay attack, Event 4624 on the target will show the victim&#39;s username but the attacker&#39;s IP address. The WorkstationName field may still reflect the victim&#39;s machine. This IP-to-hostname mismatch is the primary detection signal.</p>
+<h3 id="s-step-2-event-4624-logontype-3-analysis-for-relay-detection">Step 2: Event 4624 LogonType 3 Analysis for Relay Detection</h3>
+<pre tabindex="0"><code># Splunk: Detect IP-to-Hostname Mismatches in Network Logons
+# Core NTLM relay detection -- correlates WorkstationName with IpAddress
+
+index=wineventlog EventCode=4624 LogonType=3
+    AuthenticationPackageName=&quot;NTLM&quot; LmPackageName=&quot;NTLM V2&quot;
+| where TargetUserName != &quot;ANONYMOUS LOGON&quot;
+    AND TargetUserName != &quot;-&quot;
+    AND NOT match(TargetUserName, &quot;.*\\$$&quot;)
+| eval workstation_lower=lower(WorkstationName)
+| lookup dns_inventory.csv hostname AS workstation_lower OUTPUT expected_ip
+| where isnotnull(expected_ip) AND IpAddress != expected_ip
+| table _time ComputerName TargetUserName WorkstationName IpAddress expected_ip
+    LogonProcessName AuthenticationPackageName
+| sort -_time
+| rename ComputerName as TargetHost, IpAddress as ActualSourceIP,
+    expected_ip as ExpectedSourceIP</code></pre>
+<pre tabindex="0"><code># Splunk: Detect Rapid Multi-Host Authentication (Relay Spraying)
+# Attackers relay captured credentials to multiple targets quickly
+
+index=wineventlog EventCode=4624 LogonType=3
+    AuthenticationPackageName=&quot;NTLM&quot;
+| where TargetUserName != &quot;ANONYMOUS LOGON&quot;
+    AND NOT match(TargetUserName, &quot;.*\\$$&quot;)
+| bin _time span=2m
+| stats dc(ComputerName) as target_count values(ComputerName) as targets
+    values(IpAddress) as source_ips by _time TargetUserName
+| where target_count &gt; 3
+| table _time TargetUserName source_ips target_count targets
+| sort -target_count</code></pre>
+<pre tabindex="0"><code># Splunk: Detect NTLM Authentication from Non-Workstation IPs
+# Relay tools often run from Linux attack boxes not in DNS/DHCP inventory
+
+index=wineventlog EventCode=4624 LogonType=3
+    AuthenticationPackageName=&quot;NTLM&quot;
+| where TargetUserName != &quot;ANONYMOUS LOGON&quot;
+    AND NOT match(TargetUserName, &quot;.*\\$$&quot;)
+| lookup dhcp_leases.csv ip AS IpAddress OUTPUT mac_address hostname
+| where isnull(hostname)
+| stats count dc(ComputerName) as targets_hit values(ComputerName) as target_hosts
+    by IpAddress TargetUserName WorkstationName
+| where count &gt; 1
+| table IpAddress TargetUserName WorkstationName targets_hit target_hosts count
+| sort -targets_hit</code></pre>
+<pre tabindex="0"><code>-- Microsoft Sentinel KQL: NTLM Relay Detection via IP-Hostname Mismatch
+
+let known_hosts = datatable(WorkstationName:string, ExpectedIP:string)
+[
+    // Populate from CMDB or use DeviceNetworkInfo table
+];
+SecurityEvent
+| where EventID == 4624 and LogonType == 3
+| where AuthenticationPackageName == &quot;NTLM&quot;
+| where TargetUserName !endswith &quot;$&quot;
+| where TargetUserName != &quot;ANONYMOUS LOGON&quot;
+| where IpAddress != &quot;-&quot; and IpAddress != &quot;::1&quot; and IpAddress != &quot;127.0.0.1&quot;
+| extend WorkstationClean = toupper(trim_end(@&quot;\s+&quot;, WorkstationName))
+| join kind=inner (known_hosts) on WorkstationName
+| where IpAddress != ExpectedIP
+| project TimeGenerated, Computer, TargetUserName, WorkstationName,
+    IpAddress, ExpectedIP, LogonProcessName, AuthenticationPackageName,
+    LmPackageName
+| sort by TimeGenerated desc</code></pre>
+<pre tabindex="0"><code>-- Microsoft Sentinel KQL: Rapid NTLM Authentication to Multiple Targets
+
+SecurityEvent
+| where EventID == 4624 and LogonType == 3
+| where AuthenticationPackageName == &quot;NTLM&quot;
+| where TargetUserName !endswith &quot;$&quot;
+| where TargetUserName != &quot;ANONYMOUS LOGON&quot;
+| summarize TargetCount=dcount(Computer),
+    Targets=make_set(Computer),
+    SourceIPs=make_set(IpAddress),
+    AuthCount=count()
+    by TargetUserName, bin(TimeGenerated, 2m)
+| where TargetCount &gt; 3
+| project TimeGenerated, TargetUserName, SourceIPs, TargetCount, Targets, AuthCount
+| sort by TargetCount desc</code></pre>
+<h3 id="s-step-3-responder-detection-via-network-and-event-analysis">Step 3: Responder Detection via Network and Event Analysis</h3>
+<pre tabindex="0"><code># Splunk: Detect Responder LLMNR/NBT-NS Poisoning via Network Logs
+# Responder answers LLMNR (UDP 5355) and NBT-NS (UDP 137) queries
+
+index=network sourcetype=zeek_dns
+| where query_type IN (&quot;LLMNR&quot;, &quot;NBNS&quot;)
+    OR id.resp_p IN (5355, 137)
+| stats dc(id.orig_h) as victims count by id.resp_h answers
+| where count &gt; 10
+| rename id.resp_h as responder_ip
+| table responder_ip victims answers count
+| sort -count</code></pre>
+<pre tabindex="0"><code># Splunk: Detect LLMNR/NBT-NS Response from Non-DNS Servers
+# Legitimate DNS servers respond to these; Responder impersonates them
+
+index=network sourcetype=&quot;bro:dns:json&quot; OR sourcetype=&quot;zeek:conn:json&quot;
+| where id_resp_p=5355 OR id_resp_p=137
+| where NOT cidrmatch(&quot;10.10.0.0/24&quot;, id_resp_h)
+| stats count dc(id_orig_h) as unique_victims by id_resp_h
+| where unique_victims &gt; 3
+| table id_resp_h unique_victims count
+| rename id_resp_h as suspicious_responder</code></pre>
+<pre tabindex="0"><code># PowerShell: Detect LLMNR and NBT-NS activity on local network
+# Run on a monitoring host to identify Responder-like behavior
+
+# Check if LLMNR is disabled (should be disabled to prevent poisoning)
+$llmnr = Get-ItemProperty -Path &quot;HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\DNSClient&quot; `
+    -Name &quot;EnableMulticast&quot; -ErrorAction SilentlyContinue
+Write-Host &quot;[*] LLMNR Status: $(if ($llmnr.EnableMulticast -eq 0) { 'DISABLED (Good)' } else { 'ENABLED (Vulnerable to Responder)' })&quot;
+
+# Check if NBT-NS is disabled
+$adapters = Get-WmiObject -Class Win32_NetworkAdapterConfiguration -Filter &quot;IPEnabled=True&quot;
+foreach ($adapter in $adapters) {
+    $nbtns = $adapter.TcpipNetbios
+    $status = switch ($nbtns) {
+        0 { &quot;Default (Enabled)&quot; }
+        1 { &quot;Enabled&quot; }
+        2 { &quot;Disabled (Good)&quot; }
+    }
+    Write-Host &quot;[*] Adapter '$($adapter.Description)' NBT-NS: $status&quot;
+}
+
+# Query Windows Firewall logs for LLMNR/NBT-NS traffic
+Get-WinEvent -LogName &quot;Microsoft-Windows-Windows Firewall With Advanced Security/Firewall&quot; `
+    -MaxEvents 1000 -ErrorAction SilentlyContinue |
+    Where-Object {
+        $_.Message -match &quot;5355|137&quot; -and $_.Message -match &quot;UDP&quot;
+    } |
+    Select-Object TimeCreated, @{N='Detail';E={$_.Message.Substring(0,200)}} |
+    Format-Table -AutoSize</code></pre>
+<pre tabindex="0"><code># Sigma Rule: Responder LLMNR/NBT-NS Poisoning Detection
+title: LLMNR or NBT-NS Traffic Allowed
+name: llmnr_nbtns_traffic
+id: 7a8b9c0d-e1f2-3a4b-5c6d-7e8f9a0b1c2d
+status: stable
+description: &gt;
+  Detects a single host responding to LLMNR (UDP 5355) or NBT-NS (UDP 137)
+  queries from multiple unique sources, indicating possible Responder poisoning.
+references:
+    - https://www.hackthebox.com/blog/ntlm-relay-attack-detection
+    - https://blog.fox-it.com/2017/05/09/relaying-credentials-everywhere-with-ntlmrelayx/
+logsource:
+    category: firewall
+detection:
+    selection:
+        dst_port:
+            - 5355
+            - 137
+        action: allow
+    condition: selection
+level: informational
+tags:
+    - attack.credential_access
+    - attack.t1557.001
+falsepositives:
+    - Legitimate WINS servers or DNS servers responding to broadcast queries
+    - Network discovery tools performing name resolution
+---
+title: Potential Responder LLMNR/NBT-NS Poisoning Activity
+status: experimental
+correlation:
+    type: value_count
+    rules:
+        - llmnr_nbtns_traffic
+    group-by:
+        - dst_ip
+    timespan: 5m
+    condition:
+        field: src_ip
+        gt: 5
+level: high</code></pre>
+<h3 id="s-step-4-smb-signing-enforcement-audit">Step 4: SMB Signing Enforcement Audit</h3>
+<pre tabindex="0"><code># PowerShell: Audit SMB Signing Status Across Domain
+# SMB signing prevents NTLM relay to SMB services
+
+# Check local SMB signing configuration
+Write-Host &quot;=== LOCAL SMB SIGNING STATUS ===&quot;
+$smbServer = Get-SmbServerConfiguration
+Write-Host &quot;[*] SMB Server RequireSecuritySignature: $($smbServer.RequireSecuritySignature)&quot;
+Write-Host &quot;[*] SMB Server EnableSecuritySignature: $($smbServer.EnableSecuritySignature)&quot;
+
+$smbClient = Get-SmbClientConfiguration
+Write-Host &quot;[*] SMB Client RequireSecuritySignature: $($smbClient.RequireSecuritySignature)&quot;
+Write-Host &quot;[*] SMB Client EnableSecuritySignature: $($smbClient.EnableSecuritySignature)&quot;
+
+# Check via registry (works on older systems)
+$serverSigning = Get-ItemProperty -Path &quot;HKLM:\SYSTEM\CurrentControlSet\Services\LanManServer\Parameters&quot; `
+    -Name &quot;RequireSecuritySignature&quot; -ErrorAction SilentlyContinue
+$clientSigning = Get-ItemProperty -Path &quot;HKLM:\SYSTEM\CurrentControlSet\Services\LanManWorkstation\Parameters&quot; `
+    -Name &quot;RequireSecuritySignature&quot; -ErrorAction SilentlyContinue
+
+Write-Host &quot;`n=== REGISTRY VALUES ===&quot;
+Write-Host &quot;[*] Server RequireSecuritySignature: $($serverSigning.RequireSecuritySignature) (1=Required, 0=Not Required)&quot;
+Write-Host &quot;[*] Client RequireSecuritySignature: $($clientSigning.RequireSecuritySignature) (1=Required, 0=Not Required)&quot;</code></pre>
+<pre tabindex="0"><code># PowerShell: Domain-Wide SMB Signing Audit
+# Scan all domain computers for SMB signing enforcement
+
+$domainComputers = Get-ADComputer -Filter * -Properties OperatingSystem |
+    Where-Object { $_.OperatingSystem -like &quot;*Windows*&quot; -and $_.Enabled -eq $true } |
+    Select-Object -ExpandProperty DNSHostName
+
+$results = @()
+foreach ($computer in $domainComputers) {
+    try {
+        $session = New-CimSession -ComputerName $computer -ErrorAction Stop
+        $smbConfig = Get-SmbServerConfiguration -CimSession $session -ErrorAction Stop
+        $results += [PSCustomObject]@{
+            Computer = $computer
+            RequireSigning = $smbConfig.RequireSecuritySignature
+            EnableSigning = $smbConfig.EnableSecuritySignature
+            Status = if ($smbConfig.RequireSecuritySignature) { &quot;ENFORCED&quot; } else { &quot;VULNERABLE&quot; }
+        }
+        Remove-CimSession $session
+    } catch {
+        $results += [PSCustomObject]@{
+            Computer = $computer
+            RequireSigning = &quot;ERROR&quot;
+            EnableSigning = &quot;ERROR&quot;
+            Status = &quot;UNREACHABLE&quot;
+        }
+    }
+}
+
+# Display results sorted by vulnerability
+$results | Sort-Object Status | Format-Table -AutoSize
+
+# Export vulnerable hosts
+$vulnerable = $results | Where-Object { $_.Status -eq &quot;VULNERABLE&quot; }
+Write-Host &quot;`n[!] VULNERABLE HOSTS (SMB Signing Not Required): $($vulnerable.Count)&quot;
+$vulnerable | Export-Csv -Path &quot;smb_signing_audit.csv&quot; -NoTypeInformation</code></pre>
+<pre tabindex="0"><code># PowerShell: Audit LDAP Signing Status on Domain Controllers
+# LDAP signing prevents NTLM relay to LDAP/LDAPS services
+
+# Check LDAP signing requirement on domain controllers
+$dcs = Get-ADDomainController -Filter * | Select-Object -ExpandProperty HostName
+
+foreach ($dc in $dcs) {
+    # Check LDAP server signing requirement
+    $ldapSigning = Invoke-Command -ComputerName $dc -ScriptBlock {
+        $regPath = &quot;HKLM:\SYSTEM\CurrentControlSet\Services\NTDS\Parameters&quot;
+        $value = Get-ItemProperty -Path $regPath -Name &quot;LDAPServerIntegrity&quot; -ErrorAction SilentlyContinue
+        return $value.LDAPServerIntegrity
+    } -ErrorAction SilentlyContinue
+
+    $status = switch ($ldapSigning) {
+        0 { &quot;NONE (Vulnerable)&quot; }
+        1 { &quot;Negotiate Signing (Default - Vulnerable to relay)&quot; }
+        2 { &quot;Require Signing (Secure)&quot; }
+        default { &quot;Unknown/Error&quot; }
+    }
+    Write-Host &quot;[*] $dc LDAP Signing: $status&quot;
+
+    # Check LDAP channel binding
+    $channelBinding = Invoke-Command -ComputerName $dc -ScriptBlock {
+        $regPath = &quot;HKLM:\SYSTEM\CurrentControlSet\Services\NTDS\Parameters&quot;
+        $value = Get-ItemProperty -Path $regPath -Name &quot;LdapEnforceChannelBinding&quot; -ErrorAction SilentlyContinue
+        return $value.LdapEnforceChannelBinding
+    } -ErrorAction SilentlyContinue
+
+    $cbStatus = switch ($channelBinding) {
+        0 { &quot;Disabled (Vulnerable)&quot; }
+        1 { &quot;When Supported&quot; }
+        2 { &quot;Always Required (Secure)&quot; }
+        default { &quot;Not Configured (Vulnerable)&quot; }
+    }
+    Write-Host &quot;[*] $dc LDAP Channel Binding: $cbStatus&quot;
+}</code></pre>
+<pre tabindex="0"><code># Splunk: Monitor for SMB sessions without signing
+# Requires Zeek SMB logging or packet capture analysis
+
+index=network sourcetype=&quot;zeek:smb_mapping:json&quot; OR sourcetype=&quot;bro:smb_mapping:json&quot;
+| where NOT security_mode=&quot;signing_required&quot;
+| stats count dc(id_orig_h) as unique_clients by id_resp_h security_mode
+| sort -unique_clients
+| rename id_resp_h as smb_server
+| table smb_server security_mode unique_clients count</code></pre>
+<h3 id="s-step-5-ntlm-downgrade-detection">Step 5: NTLM Downgrade Detection</h3>
+<pre tabindex="0"><code># Splunk: Detect NTLMv1 Authentication (Downgrade from NTLMv2)
+# NTLMv1 is weaker and easier to relay/crack -- should not be in use
+
+index=wineventlog EventCode=4624 LogonType=3
+    LmPackageName=&quot;NTLM V1&quot;
+| where TargetUserName != &quot;ANONYMOUS LOGON&quot;
+    AND NOT match(TargetUserName, &quot;.*\\$$&quot;)
+| stats count values(ComputerName) as targets
+    values(IpAddress) as source_ips
+    by TargetUserName LmPackageName
+| table TargetUserName LmPackageName source_ips targets count
+| sort -count</code></pre>
+<pre tabindex="0"><code># Splunk: Detect NTLM Downgrade Attack Pattern
+# NTLMv1 appearing after a period of only NTLMv2 suggests active downgrade
+
+index=wineventlog EventCode=4624 LogonType=3
+    AuthenticationPackageName=&quot;NTLM&quot;
+| where TargetUserName != &quot;ANONYMOUS LOGON&quot;
+| bin _time span=1h
+| stats count(eval(LmPackageName=&quot;NTLM V1&quot;)) as ntlmv1_count
+    count(eval(LmPackageName=&quot;NTLM V2&quot;)) as ntlmv2_count
+    by _time
+| where ntlmv1_count &gt; 0
+| eval ntlmv1_ratio = round(ntlmv1_count / (ntlmv1_count + ntlmv2_count) * 100, 2)
+| table _time ntlmv1_count ntlmv2_count ntlmv1_ratio
+| sort -_time</code></pre>
+<pre tabindex="0"><code>-- Microsoft Sentinel KQL: NTLMv1 Downgrade Detection
+
+SecurityEvent
+| where EventID == 4624 and LogonType == 3
+| where AuthenticationPackageName == &quot;NTLM&quot;
+| where LmPackageName == &quot;NTLM V1&quot;
+| where TargetUserName !endswith &quot;$&quot;
+| where TargetUserName != &quot;ANONYMOUS LOGON&quot;
+| project TimeGenerated, Computer, TargetUserName, WorkstationName,
+    IpAddress, LmPackageName, LogonProcessName
+| sort by TimeGenerated desc</code></pre>
+<pre tabindex="0"><code># PowerShell: Detect NTLMv1 Authentication Events on Local System
+
+$ntlmv1Events = Get-WinEvent -LogName Security -FilterXPath @&quot;
+*[System[(EventID=4624)]]
+ and
+*[EventData[Data[@Name='LmPackageName']='NTLM V1']]
+&quot;@ -MaxEvents 500 -ErrorAction SilentlyContinue
+
+if ($ntlmv1Events.Count -gt 0) {
+    Write-Host &quot;[!] WARNING: $($ntlmv1Events.Count) NTLMv1 authentication events detected!&quot; -ForegroundColor Red
+    $ntlmv1Events | ForEach-Object {
+        $xml = [xml]$_.ToXml()
+        $eventData = $xml.Event.EventData.Data
+        [PSCustomObject]@{
+            Time         = $_.TimeCreated
+            TargetUser   = ($eventData | Where-Object { $_.Name -eq &quot;TargetUserName&quot; }).'#text'
+            Workstation  = ($eventData | Where-Object { $_.Name -eq &quot;WorkstationName&quot; }).'#text'
+            SourceIP     = ($eventData | Where-Object { $_.Name -eq &quot;IpAddress&quot; }).'#text'
+            LmPackage    = ($eventData | Where-Object { $_.Name -eq &quot;LmPackageName&quot; }).'#text'
+        }
+    } | Format-Table -AutoSize
+} else {
+    Write-Host &quot;[+] No NTLMv1 authentication events found (Good)&quot; -ForegroundColor Green
+}
+
+# Audit GPO settings for NTLM restriction
+Write-Host &quot;`n=== NTLM RESTRICTION POLICY ===&quot;
+$ntlmPolicy = Get-ItemProperty -Path &quot;HKLM:\SYSTEM\CurrentControlSet\Control\Lsa&quot; `
+    -Name &quot;LmCompatibilityLevel&quot; -ErrorAction SilentlyContinue
+
+$level = switch ($ntlmPolicy.LmCompatibilityLevel) {
+    0 { &quot;Send LM &amp; NTLM responses (Most Vulnerable)&quot; }
+    1 { &quot;Send LM &amp; NTLM - use NTLMv2 session security if negotiated&quot; }
+    2 { &quot;Send NTLM response only&quot; }
+    3 { &quot;Send NTLMv2 response only (Recommended minimum)&quot; }
+    4 { &quot;Send NTLMv2 response only, refuse LM&quot; }
+    5 { &quot;Send NTLMv2 response only, refuse LM &amp; NTLM (Most Secure)&quot; }
+    default { &quot;Not configured (defaults to 3 on modern Windows)&quot; }
+}
+Write-Host &quot;[*] LmCompatibilityLevel: $($ntlmPolicy.LmCompatibilityLevel) - $level&quot;</code></pre>
+<h3 id="s-step-6-ntlm-audit-and-restriction-policy-configuration">Step 6: NTLM Audit and Restriction Policy Configuration</h3>
+<pre tabindex="0"><code># PowerShell: Enable NTLM Auditing via Group Policy Registry Settings
+# Must be applied via GPO for domain-wide coverage
+
+# Audit all NTLM authentication in this domain
+# GPO: Computer Configuration &gt; Policies &gt; Windows Settings &gt; Security Settings &gt;
+#      Local Policies &gt; Security Options &gt;
+#      Network Security: Restrict NTLM: Audit NTLM authentication in this domain = Enable all
+
+# Registry equivalent (apply via GPO preferences or startup script)
+# Domain Controller setting:
+# Set-ItemProperty -Path &quot;HKLM:\SYSTEM\CurrentControlSet\Services\Netlogon\Parameters&quot; `
+#     -Name &quot;AuditNTLMInDomain&quot; -Value 7 -Type DWord
+
+# Audit incoming NTLM traffic on all servers:
+# Set-ItemProperty -Path &quot;HKLM:\SYSTEM\CurrentControlSet\Control\Lsa\MSV1_0&quot; `
+#     -Name &quot;AuditReceivingNTLMTraffic&quot; -Value 2 -Type DWord
+
+# After enabling auditing, NTLM events appear in:
+# Applications and Services Logs &gt; Microsoft &gt; Windows &gt; NTLM &gt; Operational
+
+# Query NTLM operational log for audit events
+Get-WinEvent -LogName &quot;Microsoft-Windows-NTLM/Operational&quot; -MaxEvents 200 -ErrorAction SilentlyContinue |
+    Where-Object { $_.Id -in @(8001, 8002, 8003, 8004) } |
+    Select-Object TimeCreated, Id,
+        @{N='EventType'; E={
+            switch ($_.Id) {
+                8001 { &quot;NTLM client blocked audit&quot; }
+                8002 { &quot;NTLM server blocked audit&quot; }
+                8003 { &quot;NTLM server blocked in domain&quot; }
+                8004 { &quot;NTLM authentication to DC audit&quot; }
+            }
+        }},
+        @{N='Detail'; E={$_.Message.Substring(0, [Math]::Min(300, $_.Message.Length))}} |
+    Format-Table -AutoSize</code></pre>
+<pre tabindex="0"><code># Splunk: Monitor NTLM Audit Events (Event ID 8004)
+# Shows all NTLM authentications passing through domain controllers
+
+index=wineventlog source=&quot;WinEventLog:Microsoft-Windows-NTLM/Operational&quot;
+    EventCode=8004
+| rex field=Message &quot;Calling client name:\s+(?&lt;client_name&gt;[^\r\n]+)&quot;
+| rex field=Message &quot;Calling client IP:\s+(?&lt;client_ip&gt;[^\r\n]+)&quot;
+| rex field=Message &quot;Server name:\s+(?&lt;server_name&gt;[^\r\n]+)&quot;
+| stats count dc(server_name) as unique_servers by client_name client_ip
+| sort -count
+| table client_name client_ip unique_servers count</code></pre>
+<h3 id="s-step-7-petitpotam-and-coercion-attack-detection">Step 7: PetitPotam and Coercion Attack Detection</h3>
+<pre tabindex="0"><code># Splunk: Detect PetitPotam / EFSCoerce Attack
+# Monitor for machine account NTLM authentications relayed to other services
+
+index=wineventlog EventCode=4624 LogonType=3
+    AuthenticationPackageName=&quot;NTLM&quot;
+    TargetUserName=&quot;*$&quot;
+| where match(TargetUserName, &quot;^[A-Z0-9\\-]+\\$$&quot;)
+| eval is_dc = if(match(TargetUserName, &quot;(DC|DCSERVER|DOMCTRL)&quot;), &quot;Yes&quot;, &quot;No&quot;)
+| where IpAddress != &quot;127.0.0.1&quot; AND IpAddress != &quot;::1&quot;
+| stats count values(ComputerName) as target_hosts
+    values(IpAddress) as source_ips by TargetUserName
+| where count &gt; 2 OR mvcount(source_ips) &gt; 1
+| table TargetUserName source_ips target_hosts count
+| sort -count</code></pre>
+<pre tabindex="0"><code>-- Microsoft Sentinel KQL: PetitPotam / Coercion Attack Detection
+-- Detects domain controller machine account authenticating from unexpected IPs
+
+let dc_accounts = SecurityEvent
+| where EventID == 4624 and LogonType == 3
+| where TargetUserName endswith &quot;$&quot;
+| where Computer startswith &quot;DC&quot;
+| distinct TargetUserName;
+
+SecurityEvent
+| where EventID == 4624 and LogonType == 3
+| where AuthenticationPackageName == &quot;NTLM&quot;
+| where TargetUserName in (dc_accounts)
+| where IpAddress != &quot;127.0.0.1&quot; and IpAddress != &quot;::1&quot;
+| extend SourceHostExpected = iff(
+    Computer == replace_string(TargetUserName, &quot;$&quot;, &quot;&quot;), true, false)
+| where SourceHostExpected == false
+| project TimeGenerated, Computer, TargetUserName, IpAddress,
+    WorkstationName, LogonProcessName, AuthenticationPackageName
+| sort by TimeGenerated desc</code></pre>
+<pre tabindex="0"><code># Sigma Rule: NTLM Relay - Computer Account Authentication from Unexpected Source
+title: Potential NTLM Relay of Computer Account Credentials
+id: 5e6f7a8b-9c0d-1e2f-3a4b-5c6d7e8f9a0b
+status: stable
+description: &gt;
+  Detects a computer account (ending in $) authenticating via NTLM LogonType 3
+  where the source IP does not match the computer's known IP, indicating possible
+  NTLM relay of coerced machine authentication (PetitPotam, DFSCoerce, PrinterBug).
+references:
+    - https://www.crowdstrike.com/en-us/blog/how-to-detect-domain-controller-account-relay-attacks-with-crowdstrike-identity-protection/
+    - https://www.fox-it.com/nl-en/research-blog/detecting-and-hunting-for-the-petitpotam-ntlm-relay-attack/
+    - https://www.nccgroup.com/research-blog/detecting-and-hunting-for-the-petitpotam-ntlm-relay-attack/
+logsource:
+    product: windows
+    service: security
+detection:
+    selection:
+        EventID: 4624
+        LogonType: 3
+        AuthenticationPackageName: NTLM
+        TargetUserName|endswith: '$'
+    filter_localhost:
+        IpAddress:
+            - '127.0.0.1'
+            - '::1'
+            - '-'
+    condition: selection and not filter_localhost
+level: high
+tags:
+    - attack.credential_access
+    - attack.t1557.001
+    - attack.t1187
+falsepositives:
+    - Legitimate NTLM authentication from machine accounts during failover
+    - Cluster service machine account authentication</code></pre>
+<h3 id="s-step-8-build-comprehensive-correlation-dashboard">Step 8: Build Comprehensive Correlation Dashboard</h3>
+<pre tabindex="0"><code># Splunk: NTLM Relay Detection Dashboard -- Combined Correlation Query
+
+# Panel 1: IP-Hostname Mismatches (Core Relay Indicator)
+index=wineventlog EventCode=4624 LogonType=3 AuthenticationPackageName=&quot;NTLM&quot;
+| where TargetUserName != &quot;ANONYMOUS LOGON&quot; AND NOT match(TargetUserName, &quot;.*\\$$&quot;)
+| eval mismatch=if(lower(WorkstationName) != lower(mvindex(split(IpAddress, &quot;.&quot;), 0)),
+    &quot;POSSIBLE_MISMATCH&quot;, &quot;OK&quot;)
+| where mismatch=&quot;POSSIBLE_MISMATCH&quot;
+| stats count by TargetUserName WorkstationName IpAddress ComputerName
+
+# Panel 2: NTLMv1 Downgrade Events
+index=wineventlog EventCode=4624 LmPackageName=&quot;NTLM V1&quot;
+| timechart span=1h count by ComputerName
+
+# Panel 3: Machine Account Relay (PetitPotam Indicator)
+index=wineventlog EventCode=4624 LogonType=3 AuthenticationPackageName=&quot;NTLM&quot;
+    TargetUserName=&quot;*$&quot;
+| stats count values(IpAddress) as relay_sources by TargetUserName ComputerName
+
+# Panel 4: NTLM Authentication Volume Anomaly
+index=wineventlog EventCode=4624 LogonType=3 AuthenticationPackageName=&quot;NTLM&quot;
+| timechart span=15m count
+| streamstats window=20 avg(count) as avg_count stdev(count) as stdev_count
+| eval upper_bound=avg_count + (3 * stdev_count)
+| where count &gt; upper_bound
+
+# Panel 5: SMB Signing Status (from audit results)
+| inputlookup smb_signing_audit.csv
+| stats count by Status
+| table Status count</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>NTLM Relay (T1557.001)</strong></td>
+<td>Attack that intercepts NTLM authentication messages and forwards them to a target service, authenticating as the victim without knowing their password</td>
+</tr>
+<tr>
+<td><strong>Event 4624 LogonType 3</strong></td>
+<td>Windows Security Event for successful network logon -- the primary event generated on relay targets; source IP field reveals the relay attacker&#39;s address</td>
+</tr>
+<tr>
+<td><strong>IP-Hostname Mismatch</strong></td>
+<td>When Event 4624 WorkstationName field does not correspond to the IpAddress field, indicating the authentication was relayed through a third party</td>
+</tr>
+<tr>
+<td><strong>Responder</strong></td>
+<td>Attack tool that poisons LLMNR (UDP 5355), NBT-NS (UDP 137), and mDNS (UDP 5353) responses to capture NTLM authentication from victims on the local network</td>
+</tr>
+<tr>
+<td><strong>ntlmrelayx</strong></td>
+<td>Fox-IT/Impacket tool that relays captured NTLM authentication to SMB, LDAP, HTTP, MSSQL, and other protocols to gain unauthorized access</td>
+</tr>
+<tr>
+<td><strong>SMB Signing</strong></td>
+<td>Cryptographic signing of SMB packets that prevents relay attacks against SMB services; must be set to &quot;Required&quot; (not just &quot;Enabled&quot;) for protection</td>
+</tr>
+<tr>
+<td><strong>LDAP Signing</strong></td>
+<td>Cryptographic signing of LDAP operations that prevents relay attacks against LDAP services on domain controllers; controlled by LDAPServerIntegrity registry value</td>
+</tr>
+<tr>
+<td><strong>LDAP Channel Binding</strong></td>
+<td>Extended Protection for Authentication (EPA) that binds the NTLM authentication to the TLS channel, preventing relay to LDAPS</td>
+</tr>
+<tr>
+<td><strong>NTLMv1 Downgrade</strong></td>
+<td>Attack forcing authentication from NTLMv2 to the weaker NTLMv1 protocol, which is easier to crack offline and has weaker relay protections</td>
+</tr>
+<tr>
+<td><strong>PetitPotam</strong></td>
+<td>Coercion technique abusing MS-EFSRPC to force a domain controller to authenticate to an attacker-controlled host, enabling relay to AD CS or LDAP</td>
+</tr>
+<tr>
+<td><strong>LmCompatibilityLevel</strong></td>
+<td>Registry setting controlling which NTLM version is used; value of 5 (Send NTLMv2 only, refuse LM and NTLM) provides strongest protection</td>
+</tr>
+<tr>
+<td><strong>Event 8004</strong></td>
+<td>NTLM operational log event on domain controllers showing all NTLM authentication pass-through, critical for auditing NTLM usage before restriction</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Tool</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>Splunk / Elastic SIEM</strong></td>
+<td>Log aggregation and correlation for Event 4624 analysis, IP-hostname mismatch detection, and NTLM downgrade monitoring</td>
+</tr>
+<tr>
+<td><strong>Microsoft Sentinel</strong></td>
+<td>Cloud SIEM with KQL queries for NTLM relay detection and built-in analytics rules for PetitPotam</td>
+</tr>
+<tr>
+<td><strong>CrowdStrike Falcon Identity Protection</strong></td>
+<td>Detects NTLM relay attacks against domain controller accounts regardless of coercion method used</td>
+</tr>
+<tr>
+<td><strong>Responder</strong></td>
+<td>LLMNR/NBT-NS/mDNS poisoning tool used by attackers -- understanding its behavior is essential for detection</td>
+</tr>
+<tr>
+<td><strong>ntlmrelayx (Impacket)</strong></td>
+<td>Multi-protocol NTLM relay tool developed by Fox-IT -- used in testing and by adversaries</td>
+</tr>
+<tr>
+<td><strong>PingCastle</strong></td>
+<td>Active Directory security assessment tool that audits SMB signing, LDAP signing, and NTLM configuration</td>
+</tr>
+<tr>
+<td><strong>Zeek</strong></td>
+<td>Network security monitor for capturing SMB signing negotiation, LLMNR traffic, and DCE-RPC activity</td>
+</tr>
+<tr>
+<td><strong>Sigma</strong></td>
+<td>Vendor-agnostic detection rule format for portable NTLM relay detection rules</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<h3 id="s-scenario-1-responder-poisoning-with-ntlm-relay-to-file-server">Scenario 1: Responder Poisoning with NTLM Relay to File Server</h3>
+<p><strong>Context</strong>: A SOC analyst observes multiple Event 4624 LogonType 3 entries on a file server (10.10.20.100) where the WorkstationName field shows different workstation names but the IpAddress field consistently shows 10.10.5.50, a host not in the IT asset inventory.</p>
+<p><strong>Approach</strong>:</p>
+<ol>
+<li>Query Event 4624 on 10.10.20.100 filtered for IpAddress=10.10.5.50: find 15 successful NTLM logons in 30 minutes from 8 different user accounts</li>
+<li>Cross-reference 10.10.5.50 with DHCP logs and DNS: host is not a registered domain member, MAC address shows a Linux-based NIC</li>
+<li>Query Zeek network logs for 10.10.5.50: identify LLMNR responses (UDP 5355) to multiple workstations and SMB connections to 10.10.20.100</li>
+<li>Confirm IP-hostname mismatch: WorkstationName values (WS-FINANCE01, WS-HR03, etc.) all resolve to different IPs in DNS, not 10.10.5.50</li>
+<li>Check SMB signing on 10.10.20.100: RequireSecuritySignature is False, enabling the relay attack</li>
+<li>Contain: block 10.10.5.50 at the switch, force password reset for all 8 affected accounts, enable SMB signing on the file server</li>
+<li>Remediate: disable LLMNR and NBT-NS via GPO, enforce SMB signing domain-wide</li>
+</ol>
+<p><strong>Pitfalls</strong>:</p>
+<ul>
+<li>Dismissing the multiple logons as normal network activity without checking the IP-hostname correlation</li>
+<li>Not checking SMB signing status on the target server to understand why the relay succeeded</li>
+<li>Only resetting the password for one user instead of all accounts that were relayed</li>
+</ul>
+<h3 id="s-scenario-2-petitpotam-relay-to-ad-certificate-services">Scenario 2: PetitPotam Relay to AD Certificate Services</h3>
+<p><strong>Context</strong>: During a threat hunt, an analyst finds Event 4624 LogonType 3 on the AD CS server (ADCS01) showing the domain controller machine account (DC01$) authenticating via NTLM from IP 10.10.5.50, which is not the DC&#39;s IP address (10.10.1.10).</p>
+<p><strong>Approach</strong>:</p>
+<ol>
+<li>Confirm the anomaly: DC01$ should only authenticate from 10.10.1.10, but Event 4624 shows authentication from 10.10.5.50 via NTLM (not Kerberos)</li>
+<li>Check for certificate enrollment: query AD CS logs for certificate requests from DC01$ around the same timestamp -- find a certificate issued for DC01$</li>
+<li>Identify the attack: PetitPotam coerced DC01 to authenticate to 10.10.5.50, which relayed the authentication to ADCS01 to request a certificate for DC01$</li>
+<li>Assess impact: with a DC certificate, the attacker can authenticate as DC01$ and perform DCSync to extract all domain credentials</li>
+<li>Revoke the fraudulently issued certificate immediately</li>
+<li>Check for DCSync activity: query Event 4662 for directory replication from non-DC sources</li>
+<li>Contain: isolate 10.10.5.50, revoke certificate, patch EFS (MS-EFSRPC), enforce EPA on AD CS, require LDAP signing on all DCs</li>
+</ol>
+<p><strong>Pitfalls</strong>:</p>
+<ul>
+<li>Not recognizing that machine account NTLM authentication from an unexpected IP is a critical indicator of coercion + relay</li>
+<li>Failing to check AD CS for fraudulent certificate issuance, which represents the actual objective of the attack</li>
+<li>Not auditing LDAP signing and EPA on AD CS servers, which would have prevented the relay</li>
+</ul>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>Hunt ID: TH-NTLM-RELAY-[DATE]-[SEQ]
+Alert Severity: Critical
+MITRE Technique: T1557.001 (LLMNR/NBT-NS Poisoning and SMB Relay)
+
+Relay Indicators:
+  Victim Account: [Domain\Username or Machine$]
+  WorkstationName: [Victim hostname from Event 4624]
+  Expected Source IP: [IP matching WorkstationName in DNS/DHCP]
+  Actual Source IP: [Attacker/relay IP from Event 4624 IpAddress field]
+  Target Host: [Server receiving the relayed authentication]
+
+Authentication Details:
+  Event ID: 4624
+  LogonType: 3 (Network)
+  AuthenticationPackage: NTLM
+  LmPackageName: [NTLM V1 or NTLM V2]
+  LogonProcess: [NtLmSsp]
+  Timestamp: [Event time]
+
+Signing Status:
+  Target SMB Signing: [Required/Not Required]
+  Target LDAP Signing: [Required/Not Required]
+  LDAP Channel Binding: [Required/Not Required]
+
+Poisoning Evidence:
+  LLMNR Activity: [Detected/Not Detected from relay IP]
+  NBT-NS Activity: [Detected/Not Detected from relay IP]
+  Coercion Method: [PetitPotam/DFSCoerce/PrinterBug/Unknown]
+
+Risk Assessment: [Critical - relay from DC / High - relay from user account]
+Recommended Actions:
+  - Immediate: [Block relay IP, reset affected credentials]
+  - Short-term: [Enable SMB/LDAP signing, disable LLMNR/NBT-NS]
+  - Long-term: [Migrate to Kerberos, enforce EPA, restrict NTLM via GPO]</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/threat-hunting">Threat hunting</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>detecting-ntlm-relay-with-event-correlation</code></li>
+<li>MITRE ATT&amp;CK: T1046, T1057, T1082, T1083, T1069</li>
+<li>NIST CSF: DE.CM-01, DE.AE-02, DE.AE-07, ID.RA-05</li>
+<li>Tools: <a href="/wiki/security-tools#t-splunk-elastic-siem">Splunk / Elastic SIEM</a>, <a href="/wiki/security-tools#t-microsoft-sentinel">Microsoft Sentinel</a>, <a href="/wiki/security-tools#t-crowdstrike-falcon-identity-protection">CrowdStrike Falcon Identity Protection</a>, <a href="/wiki/security-tools#t-responder">Responder</a>, <a href="/wiki/security-tools#t-ntlmrelayx-impacket">ntlmrelayx (Impacket)</a>, <a href="/wiki/security-tools#t-pingcastle">PingCastle</a>, <a href="/wiki/security-tools#t-zeek">Zeek</a>, <a href="/wiki/security-tools#t-sigma">Sigma</a></li>
+<li><a href="/skills/detecting-ntlm-relay-with-event-correlation/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/hunting-for-ntlm-relay-attacks">Hunting for NTLM Relay Attacks</a></li><li><a href="/wiki/guides/coercing-authentication-with-coercer-petitpotam">Coercing Authentication with Coercer and PetitPotam</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/conducting-internal-network-penetration-test">Conducting Internal Network Penetration Test</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/performing-log-analysis-for-forensic-investigation">Performing Log Analysis for Forensic Investigation</a></li><li><a href="/wiki/guides/performing-timeline-reconstruction-with-plaso">Performing Timeline Reconstruction with Plaso</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

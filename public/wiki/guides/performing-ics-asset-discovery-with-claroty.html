@@ -1,0 +1,531 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Performing ICS Asset Discovery with Claroty | risks.dev</title>
+<meta name="description" content="Performs ICS/OT asset discovery with Claroty xDome, combining passive monitoring and Claroty Edge active queries to inventory PLCs, RTUs, HMIs, and...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/performing-ics-asset-discovery-with-claroty">
+<meta property="og:title" content="Performing ICS Asset Discovery with Claroty | risks.dev">
+<meta property="og:description" content="Performs ICS/OT asset discovery with Claroty xDome, combining passive monitoring and Claroty Edge active queries to inventory PLCs, RTUs, HMIs, and...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/performing-ics-asset-discovery-with-claroty">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/ot-ics-security">OT and ICS security</a></nav>
+<h1>Performing ICS Asset Discovery with Claroty</h1>
+<p class="lead">Performs ICS/OT asset discovery with Claroty xDome, combining passive monitoring and Claroty Edge active queries to inventory PLCs, RTUs, HMIs, and network infrastructure across Purdue Model levels. Use when gaining visibility into an undocumented OT environment, preparing an IEC 62443 asset inventory, or onboarding Claroty xDome; not for IT-only discovery.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When gaining initial visibility into an OT environment with unknown or poorly documented assets</li>
+<li>When preparing for an IEC 62443 risk assessment requiring a complete asset inventory</li>
+<li>When onboarding Claroty xDome into a brownfield industrial environment</li>
+<li>When validating existing asset inventory against actual network communications</li>
+<li>When identifying shadow OT devices or unauthorized connections in the control network</li>
+</ul>
+<p><strong>Do not use</strong> for IT-only asset discovery (use tools like Nessus or Qualys), for active scanning of sensitive PLC networks without vendor approval, or for environments where Claroty is not the deployed platform (see implementing-ot-network-traffic-analysis-with-nozomi).</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Claroty xDome SaaS subscription or on-premises deployment</li>
+<li>Network TAP or SPAN port configured at OT network boundaries (Levels 1-3 of Purdue Model)</li>
+<li>Claroty Edge collector deployed for safe active querying of hard-to-reach network segments</li>
+<li>Integration credentials for CMDB tools (ServiceNow, BMC) if used</li>
+<li>Network architecture diagram showing VLANs, switches, and firewall zones</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-configure-passive-network-monitoring">Step 1: Configure Passive Network Monitoring</h3>
+<p>Deploy Claroty sensors on SPAN ports to passively observe all OT network traffic without impacting operations.</p>
+<pre tabindex="0"><code>#!/usr/bin/env python3
+&quot;&quot;&quot;Claroty xDome Asset Discovery Configuration and Reporting Tool.
+
+Automates the configuration of passive monitoring sensors and generates
+asset inventory reports from Claroty xDome API.
+&quot;&quot;&quot;
+
+import json
+import sys
+import csv
+from datetime import datetime
+from typing import Optional
+
+try:
+    import requests
+except ImportError:
+    print(&quot;Install requests: pip install requests&quot;)
+    sys.exit(1)
+
+
+class ClarotyAssetDiscovery:
+    &quot;&quot;&quot;Interface with Claroty xDome API for ICS asset discovery.&quot;&quot;&quot;
+
+    def __init__(self, base_url: str, api_token: str, verify_ssl: bool = True):
+        self.base_url = base_url.rstrip(&quot;/&quot;)
+        self.session = requests.Session()
+        self.session.headers.update({
+            &quot;Authorization&quot;: f&quot;Bearer {api_token}&quot;,
+            &quot;Content-Type&quot;: &quot;application/json&quot;,
+            &quot;Accept&quot;: &quot;application/json&quot;,
+        })
+        self.session.verify = verify_ssl
+
+    def get_sites(self):
+        &quot;&quot;&quot;Retrieve all monitored sites.&quot;&quot;&quot;
+        resp = self.session.get(f&quot;{self.base_url}/api/v1/sites&quot;)
+        resp.raise_for_status()
+        return resp.json().get(&quot;sites&quot;, [])
+
+    def get_assets(self, site_id: Optional[str] = None, asset_type: Optional[str] = None):
+        &quot;&quot;&quot;Retrieve discovered assets with optional filtering.
+
+        asset_type: PLC, RTU, HMI, DCS, Engineering_Workstation,
+                    Historian, Network_Device, IO_Module, Safety_Controller
+        &quot;&quot;&quot;
+        params = {}
+        if site_id:
+            params[&quot;site_id&quot;] = site_id
+        if asset_type:
+            params[&quot;type&quot;] = asset_type
+
+        resp = self.session.get(f&quot;{self.base_url}/api/v1/assets&quot;, params=params)
+        resp.raise_for_status()
+        return resp.json().get(&quot;assets&quot;, [])
+
+    def get_asset_detail(self, asset_id: str):
+        &quot;&quot;&quot;Retrieve detailed asset information including firmware, modules, and CVEs.&quot;&quot;&quot;
+        resp = self.session.get(f&quot;{self.base_url}/api/v1/assets/{asset_id}&quot;)
+        resp.raise_for_status()
+        return resp.json()
+
+    def get_communication_map(self, site_id: str):
+        &quot;&quot;&quot;Retrieve communication relationships between assets.&quot;&quot;&quot;
+        resp = self.session.get(
+            f&quot;{self.base_url}/api/v1/sites/{site_id}/communications&quot;
+        )
+        resp.raise_for_status()
+        return resp.json().get(&quot;communications&quot;, [])
+
+    def get_vulnerabilities(self, site_id: Optional[str] = None, severity: str = &quot;critical&quot;):
+        &quot;&quot;&quot;Retrieve vulnerabilities for discovered assets.&quot;&quot;&quot;
+        params = {&quot;min_severity&quot;: severity}
+        if site_id:
+            params[&quot;site_id&quot;] = site_id
+
+        resp = self.session.get(f&quot;{self.base_url}/api/v1/vulnerabilities&quot;, params=params)
+        resp.raise_for_status()
+        return resp.json().get(&quot;vulnerabilities&quot;, [])
+
+    def export_asset_inventory(self, output_file: str, site_id: Optional[str] = None):
+        &quot;&quot;&quot;Export full asset inventory to CSV for compliance reporting.&quot;&quot;&quot;
+        assets = self.get_assets(site_id=site_id)
+        if not assets:
+            print(&quot;[!] No assets found&quot;)
+            return
+
+        fieldnames = [
+            &quot;asset_id&quot;, &quot;name&quot;, &quot;type&quot;, &quot;vendor&quot;, &quot;model&quot;, &quot;firmware_version&quot;,
+            &quot;ip_address&quot;, &quot;mac_address&quot;, &quot;serial_number&quot;, &quot;purdue_level&quot;,
+            &quot;zone&quot;, &quot;protocol&quot;, &quot;first_seen&quot;, &quot;last_seen&quot;, &quot;risk_score&quot;,
+            &quot;cve_count&quot;, &quot;site_name&quot;,
+        ]
+
+        with open(output_file, &quot;w&quot;, newline=&quot;&quot;) as f:
+            writer = csv.DictWriter(f, fieldnames=fieldnames)
+            writer.writeheader()
+            for asset in assets:
+                writer.writerow({
+                    &quot;asset_id&quot;: asset.get(&quot;id&quot;, &quot;&quot;),
+                    &quot;name&quot;: asset.get(&quot;name&quot;, &quot;Unknown&quot;),
+                    &quot;type&quot;: asset.get(&quot;type&quot;, &quot;&quot;),
+                    &quot;vendor&quot;: asset.get(&quot;vendor&quot;, &quot;&quot;),
+                    &quot;model&quot;: asset.get(&quot;model&quot;, &quot;&quot;),
+                    &quot;firmware_version&quot;: asset.get(&quot;firmware_version&quot;, &quot;&quot;),
+                    &quot;ip_address&quot;: asset.get(&quot;ip_address&quot;, &quot;&quot;),
+                    &quot;mac_address&quot;: asset.get(&quot;mac_address&quot;, &quot;&quot;),
+                    &quot;serial_number&quot;: asset.get(&quot;serial_number&quot;, &quot;&quot;),
+                    &quot;purdue_level&quot;: asset.get(&quot;purdue_level&quot;, &quot;&quot;),
+                    &quot;zone&quot;: asset.get(&quot;zone&quot;, &quot;&quot;),
+                    &quot;protocol&quot;: &quot;, &quot;.join(asset.get(&quot;protocols&quot;, [])),
+                    &quot;first_seen&quot;: asset.get(&quot;first_seen&quot;, &quot;&quot;),
+                    &quot;last_seen&quot;: asset.get(&quot;last_seen&quot;, &quot;&quot;),
+                    &quot;risk_score&quot;: asset.get(&quot;risk_score&quot;, 0),
+                    &quot;cve_count&quot;: asset.get(&quot;cve_count&quot;, 0),
+                    &quot;site_name&quot;: asset.get(&quot;site_name&quot;, &quot;&quot;),
+                })
+
+        print(f&quot;[+] Exported {len(assets)} assets to {output_file}&quot;)
+
+    def generate_purdue_level_report(self, site_id: str):
+        &quot;&quot;&quot;Generate asset distribution report by Purdue Model level.&quot;&quot;&quot;
+        assets = self.get_assets(site_id=site_id)
+        levels = {0: [], 1: [], 2: [], 3: [], 3.5: [], 4: [], 5: []}
+
+        for asset in assets:
+            level = asset.get(&quot;purdue_level&quot;, -1)
+            if level in levels:
+                levels[level].append(asset)
+
+        print(f&quot;\n{'='*65}&quot;)
+        print(&quot;PURDUE MODEL ASSET DISTRIBUTION REPORT&quot;)
+        print(f&quot;{'='*65}&quot;)
+        print(f&quot;Site: {site_id}&quot;)
+        print(f&quot;Total Assets Discovered: {len(assets)}&quot;)
+        print(f&quot;Report Generated: {datetime.now().isoformat()}&quot;)
+        print(f&quot;{'-'*65}&quot;)
+
+        level_names = {
+            0: &quot;Level 0 - Physical Process (Sensors/Actuators)&quot;,
+            1: &quot;Level 1 - Basic Control (PLCs/RTUs)&quot;,
+            2: &quot;Level 2 - Supervisory Control (HMI/SCADA)&quot;,
+            3: &quot;Level 3 - Site Operations (Historian/MES)&quot;,
+            3.5: &quot;Level 3.5 - IT/OT DMZ&quot;,
+            4: &quot;Level 4 - Enterprise IT&quot;,
+            5: &quot;Level 5 - Enterprise Network/Internet&quot;,
+        }
+
+        for level, name in level_names.items():
+            device_list = levels.get(level, [])
+            print(f&quot;\n  {name}&quot;)
+            print(f&quot;    Count: {len(device_list)}&quot;)
+            if device_list:
+                vendors = set(a.get(&quot;vendor&quot;, &quot;Unknown&quot;) for a in device_list)
+                types = set(a.get(&quot;type&quot;, &quot;Unknown&quot;) for a in device_list)
+                print(f&quot;    Vendors: {', '.join(vendors)}&quot;)
+                print(f&quot;    Types: {', '.join(types)}&quot;)
+                high_risk = [a for a in device_list if a.get(&quot;risk_score&quot;, 0) &gt;= 7]
+                if high_risk:
+                    print(f&quot;    High-Risk Assets: {len(high_risk)}&quot;)
+                    for a in high_risk[:5]:
+                        print(f&quot;      - {a['name']} (Risk: {a.get('risk_score')})&quot;)
+
+
+if __name__ == &quot;__main__&quot;:
+    discovery = ClarotyAssetDiscovery(
+        base_url=&quot;https://your-claroty-instance.claroty.cloud&quot;,
+        api_token=&quot;your-api-token-here&quot;,
+        verify_ssl=True,
+    )
+
+    print(&quot;[*] Fetching sites...&quot;)
+    sites = discovery.get_sites()
+    for site in sites:
+        print(f&quot;  Site: {site['name']} (ID: {site['id']})&quot;)
+
+    if sites:
+        site_id = sites[0][&quot;id&quot;]
+        print(f&quot;\n[*] Generating Purdue level report for {sites[0]['name']}...&quot;)
+        discovery.generate_purdue_level_report(site_id)
+
+        print(f&quot;\n[*] Exporting asset inventory...&quot;)
+        discovery.export_asset_inventory(
+            f&quot;asset_inventory_{datetime.now().strftime('%Y%m%d')}.csv&quot;,
+            site_id=site_id,
+        )
+
+        print(f&quot;\n[*] Checking critical vulnerabilities...&quot;)
+        vulns = discovery.get_vulnerabilities(site_id=site_id, severity=&quot;critical&quot;)
+        print(f&quot;  Critical vulnerabilities: {len(vulns)}&quot;)
+        for v in vulns[:10]:
+            print(f&quot;    - {v.get('cve_id')}: {v.get('description', '')[:80]}&quot;)</code></pre>
+<h3 id="s-step-2-configure-active-discovery-with-claroty-edge">Step 2: Configure Active Discovery with Claroty Edge</h3>
+<p>Claroty Edge performs safe, targeted queries of OT devices using native industrial protocols (not IT scanning) to extract detailed asset information from devices that passive monitoring alone cannot fully identify.</p>
+<pre tabindex="0"><code># Claroty Edge Active Discovery Configuration
+# Safe active queries using native industrial protocols
+
+edge_configuration:
+  deployment_mode: &quot;on-premises&quot;
+  collection_schedule:
+    frequency: &quot;weekly&quot;
+    maintenance_window: &quot;Sunday 02:00-06:00&quot;
+    max_concurrent_queries: 5
+
+  protocol_queries:
+    siemens_s7:
+      enabled: true
+      target_subnets: [&quot;10.10.1.0/24&quot;, &quot;10.10.2.0/24&quot;]
+      ports: [102]
+      query_type: &quot;SZL_read&quot;
+      information_collected:
+        - &quot;Module identification&quot;
+        - &quot;Firmware version&quot;
+        - &quot;Hardware configuration&quot;
+        - &quot;Protection level&quot;
+
+    rockwell_cip:
+      enabled: true
+      target_subnets: [&quot;10.10.3.0/24&quot;]
+      ports: [44818]
+      query_type: &quot;CIP_identity&quot;
+      information_collected:
+        - &quot;Product name and revision&quot;
+        - &quot;Serial number&quot;
+        - &quot;Device type&quot;
+        - &quot;Vendor ID&quot;
+
+    modbus:
+      enabled: true
+      target_subnets: [&quot;10.10.4.0/24&quot;]
+      ports: [502]
+      query_type: &quot;read_device_identification&quot;
+      function_code: 43
+      information_collected:
+        - &quot;Vendor name&quot;
+        - &quot;Product code&quot;
+        - &quot;Firmware revision&quot;
+
+    bacnet:
+      enabled: true
+      target_subnets: [&quot;10.10.5.0/24&quot;]
+      ports: [47808]
+      query_type: &quot;who_is&quot;
+      information_collected:
+        - &quot;Device name&quot;
+        - &quot;Vendor identifier&quot;
+        - &quot;Model name&quot;
+        - &quot;Application software version&quot;
+
+  safety_controls:
+    excluded_subnets: [&quot;10.10.100.0/24&quot;]  # SIS network - never active scan
+    rate_limiting: true
+    max_packets_per_second: 10
+    timeout_seconds: 5
+    retry_count: 1
+    abort_on_device_error: true</code></pre>
+<h3 id="s-step-3-validate-and-enrich-asset-data">Step 3: Validate and Enrich Asset Data</h3>
+<p>Cross-reference discovered assets against known inventories and enrich with vulnerability data.</p>
+<pre tabindex="0"><code>#!/usr/bin/env python3
+&quot;&quot;&quot;Asset Validation and Enrichment Tool.
+
+Cross-references Claroty discovery results against existing CMDB
+and enriches with NVD vulnerability data.
+&quot;&quot;&quot;
+
+import json
+import csv
+import sys
+from datetime import datetime
+
+try:
+    import requests
+except ImportError:
+    print(&quot;Install requests: pip install requests&quot;)
+    sys.exit(1)
+
+
+class AssetValidator:
+    &quot;&quot;&quot;Validates and enriches OT asset inventory.&quot;&quot;&quot;
+
+    def __init__(self, inventory_file: str):
+        self.discovered_assets = []
+        self.load_inventory(inventory_file)
+        self.discrepancies = []
+
+    def load_inventory(self, filepath: str):
+        &quot;&quot;&quot;Load Claroty-discovered asset inventory.&quot;&quot;&quot;
+        with open(filepath, &quot;r&quot;) as f:
+            reader = csv.DictReader(f)
+            self.discovered_assets = list(reader)
+        print(f&quot;[*] Loaded {len(self.discovered_assets)} discovered assets&quot;)
+
+    def compare_with_cmdb(self, cmdb_file: str):
+        &quot;&quot;&quot;Compare discovered assets against CMDB records.&quot;&quot;&quot;
+        with open(cmdb_file, &quot;r&quot;) as f:
+            cmdb_assets = {row[&quot;ip_address&quot;]: row for row in csv.DictReader(f)}
+
+        discovered_ips = {a[&quot;ip_address&quot;] for a in self.discovered_assets if a[&quot;ip_address&quot;]}
+        cmdb_ips = set(cmdb_assets.keys())
+
+        shadow_devices = discovered_ips - cmdb_ips
+        missing_devices = cmdb_ips - discovered_ips
+
+        print(f&quot;\n{'='*60}&quot;)
+        print(&quot;ASSET INVENTORY VALIDATION REPORT&quot;)
+        print(f&quot;{'='*60}&quot;)
+        print(f&quot;Discovered assets: {len(discovered_ips)}&quot;)
+        print(f&quot;CMDB records: {len(cmdb_ips)}&quot;)
+        print(f&quot;Shadow OT devices (not in CMDB): {len(shadow_devices)}&quot;)
+        print(f&quot;Missing devices (in CMDB, not seen): {len(missing_devices)}&quot;)
+
+        if shadow_devices:
+            print(f&quot;\n  SHADOW DEVICES (Unauthorized/Undocumented):&quot;)
+            for ip in sorted(shadow_devices):
+                asset = next((a for a in self.discovered_assets if a[&quot;ip_address&quot;] == ip), {})
+                print(f&quot;    - {ip} | {asset.get('vendor', 'Unknown')} {asset.get('model', '')} | Type: {asset.get('type', 'Unknown')}&quot;)
+                self.discrepancies.append({
+                    &quot;type&quot;: &quot;SHADOW_DEVICE&quot;,
+                    &quot;severity&quot;: &quot;HIGH&quot;,
+                    &quot;ip&quot;: ip,
+                    &quot;detail&quot;: f&quot;Undocumented {asset.get('type', 'device')} from {asset.get('vendor', 'unknown vendor')}&quot;,
+                })
+
+        if missing_devices:
+            print(f&quot;\n  MISSING DEVICES (Expected but not seen):&quot;)
+            for ip in sorted(missing_devices):
+                cmdb = cmdb_assets[ip]
+                print(f&quot;    - {ip} | {cmdb.get('name', 'Unknown')} | Last CMDB update: {cmdb.get('last_updated', 'N/A')}&quot;)
+                self.discrepancies.append({
+                    &quot;type&quot;: &quot;MISSING_DEVICE&quot;,
+                    &quot;severity&quot;: &quot;MEDIUM&quot;,
+                    &quot;ip&quot;: ip,
+                    &quot;detail&quot;: f&quot;CMDB asset {cmdb.get('name', ip)} not seen on network&quot;,
+                })
+
+    def check_firmware_vulnerabilities(self, asset):
+        &quot;&quot;&quot;Check NVD for known vulnerabilities matching asset firmware.&quot;&quot;&quot;
+        vendor = asset.get(&quot;vendor&quot;, &quot;&quot;).lower()
+        model = asset.get(&quot;model&quot;, &quot;&quot;).lower()
+        firmware = asset.get(&quot;firmware_version&quot;, &quot;&quot;)
+
+        if not vendor or not model:
+            return []
+
+        search_term = f&quot;{vendor} {model}&quot;
+        try:
+            resp = requests.get(
+                &quot;https://services.nvd.nist.gov/rest/json/cves/2.0&quot;,
+                params={&quot;keywordSearch&quot;: search_term, &quot;resultsPerPage&quot;: 10},
+                timeout=15,
+            )
+            if resp.status_code == 200:
+                data = resp.json()
+                return data.get(&quot;vulnerabilities&quot;, [])
+        except requests.RequestException:
+            pass
+        return []
+
+    def generate_risk_summary(self):
+        &quot;&quot;&quot;Generate risk-prioritized summary of findings.&quot;&quot;&quot;
+        print(f&quot;\n{'='*60}&quot;)
+        print(&quot;RISK SUMMARY&quot;)
+        print(f&quot;{'='*60}&quot;)
+
+        high_risk = [a for a in self.discovered_assets if float(a.get(&quot;risk_score&quot;, 0)) &gt;= 7]
+        end_of_life = [a for a in self.discovered_assets if a.get(&quot;firmware_version&quot;, &quot;&quot;).startswith(&quot;v1.&quot;)]
+        no_encryption = [a for a in self.discovered_assets if &quot;modbus&quot; in a.get(&quot;protocol&quot;, &quot;&quot;).lower()]
+
+        print(f&quot;  High-risk assets (score &gt;= 7): {len(high_risk)}&quot;)
+        print(f&quot;  Potentially end-of-life firmware: {len(end_of_life)}&quot;)
+        print(f&quot;  Assets using unencrypted protocols: {len(no_encryption)}&quot;)
+        print(f&quot;  Inventory discrepancies: {len(self.discrepancies)}&quot;)
+
+
+if __name__ == &quot;__main__&quot;:
+    if len(sys.argv) &lt; 2:
+        print(&quot;Usage: python validate_assets.py &lt;claroty_export.csv&gt; [cmdb_export.csv]&quot;)
+        sys.exit(1)
+
+    validator = AssetValidator(sys.argv[1])
+    if len(sys.argv) &gt;= 3:
+        validator.compare_with_cmdb(sys.argv[2])
+    validator.generate_risk_summary()</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Passive Monitoring</td>
+<td>Observing mirrored network traffic via SPAN/TAP without injecting packets, safe for all OT devices</td>
+</tr>
+<tr>
+<td>Active Querying</td>
+<td>Sending native protocol requests to extract detailed device information; requires careful scheduling</td>
+</tr>
+<tr>
+<td>Claroty Edge</td>
+<td>Claroty&#39;s safe active discovery collector that uses native industrial protocols rather than IT scanning</td>
+</tr>
+<tr>
+<td>Purdue Level</td>
+<td>Hierarchical classification of industrial network assets from Level 0 (physical process) to Level 5 (enterprise)</td>
+</tr>
+<tr>
+<td>Shadow OT Device</td>
+<td>Asset connected to the OT network that is not documented in the asset management system</td>
+</tr>
+<tr>
+<td>xDome</td>
+<td>Claroty&#39;s SaaS-based cyber-physical systems protection platform providing visibility, risk management, and threat detection</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<h3 id="s-scenario-brownfield-factory-asset-discovery">Scenario: Brownfield Factory Asset Discovery</h3>
+<p><strong>Context</strong>: A manufacturing plant with 20 years of equipment additions needs a complete OT asset inventory for an IEC 62443 risk assessment. No accurate asset records exist.</p>
+<p><strong>Approach</strong>:</p>
+<ol>
+<li>Deploy Claroty sensors on SPAN ports at each major network segment (control, supervisory, DMZ)</li>
+<li>Allow passive monitoring for 2-4 weeks to capture all regular communication patterns</li>
+<li>Schedule Claroty Edge active queries during a planned maintenance window</li>
+<li>Export discovered inventory and categorize assets by Purdue level, vendor, and criticality</li>
+<li>Cross-reference against any existing documentation (P&amp;ID diagrams, network drawings)</li>
+<li>Identify shadow devices and initiate a review process with plant operations</li>
+<li>Feed validated inventory into IEC 62443 zone and conduit risk assessment</li>
+</ol>
+<p><strong>Pitfalls</strong>: Do not rush active discovery before passive monitoring has captured baseline traffic patterns. Never use IT vulnerability scanners (Nessus active scans) directly against PLCs or RTUs -- this can crash legacy controllers. Always exclude Safety Instrumented Systems (SIS) from active queries.</p>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>ICS ASSET DISCOVERY REPORT
+============================
+Date: YYYY-MM-DD
+Platform: Claroty xDome
+Site: [Site Name]
+
+DISCOVERY SUMMARY:
+  Total Assets Discovered: [count]
+  New Assets (not in CMDB): [count]
+  High-Risk Assets: [count]
+
+PURDUE LEVEL DISTRIBUTION:
+  Level 0 (Process): [count] assets
+  Level 1 (Control): [count] assets
+  Level 2 (Supervisory): [count] assets
+  Level 3 (Operations): [count] assets
+  Level 3.5 (DMZ): [count] assets
+  Level 4-5 (Enterprise): [count] assets
+
+TOP VENDORS:
+  1. [Vendor] - [count] devices
+  2. [Vendor] - [count] devices
+
+CRITICAL FINDINGS:
+  - [Shadow device description]
+  - [End-of-life firmware finding]
+  - [Unencrypted protocol concern]</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/ot-ics-security">OT and ICS security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>performing-ics-asset-discovery-with-claroty</code></li>
+<li>MITRE ATT&amp;CK: T1078, T1190, T1059, T0816, T0836</li>
+<li>NIST CSF: PR.IR-01, DE.CM-01, ID.AM-05, GV.OC-02</li>
+<li><a href="/skills/performing-ics-asset-discovery-with-claroty/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/performing-ot-vulnerability-assessment-with-claroty">Performing OT Vulnerability Assessment with Claroty</a></li><li><a href="/wiki/guides/implementing-attack-surface-management">Implementing Attack Surface Management</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/implementing-rapid7-insightvm-for-scanning">Implementing Rapid7 InsightVM for Scanning</a></li><li><a href="/wiki/guides/detecting-anomalies-in-industrial-control-systems">Detecting Anomalies in Industrial Control Systems</a></li><li><a href="/wiki/guides/detecting-attacks-on-scada-systems">Detecting Attacks on SCADA Systems</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

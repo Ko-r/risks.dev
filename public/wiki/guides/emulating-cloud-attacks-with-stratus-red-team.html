@@ -1,0 +1,303 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Emulating Cloud Attacks with Stratus Red Team | risks.dev</title>
+<meta name="description" content="Install and run Stratus Red Team to detonate granular, MITRE ATT&amp;CK-mapped AWS, Azure, GCP, and Kubernetes attack techniques through their...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/emulating-cloud-attacks-with-stratus-red-team">
+<meta property="og:title" content="Emulating Cloud Attacks with Stratus Red Team | risks.dev">
+<meta property="og:description" content="Install and run Stratus Red Team to detonate granular, MITRE ATT&amp;CK-mapped AWS, Azure, GCP, and Kubernetes attack techniques through their...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/emulating-cloud-attacks-with-stratus-red-team">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/cloud-security">Cloud security</a></nav>
+<h1>Emulating Cloud Attacks with Stratus Red Team</h1>
+<p class="lead">Install and run Stratus Red Team to detonate granular, MITRE ATT&amp;CK-mapped AWS, Azure, GCP, and Kubernetes attack techniques through their warmup-detonate-revert-cleanup lifecycle, then verify the telemetry they generate. Use to validate that cloud detections (CloudTrail, GuardDuty, Microsoft Sentinel, GCP SCC, Falco) actually fire, or to run a repeatable purple-team exercise generating realistic attacker telemetry.</p>
+<p class="notice"><strong>Authorized testing only.</strong> This guide covers attack or security testing techniques. Use it only on systems you own or have written permission to test.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-objectives">Objectives</a></li><li><a href="#s-mitre-att-ck-mapping">MITRE ATT&amp;CK Mapping</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-tools-and-resources">Tools and Resources</a></li><li><a href="#s-detection-validation-mapping">Detection-Validation Mapping</a></li><li><a href="#s-cost-and-safety-notes">Cost and Safety Notes</a></li><li><a href="#s-lifecycle-state-reference">Lifecycle State Reference</a></li><li><a href="#s-validation-criteria">Validation Criteria</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> This guide mentions helper files that aren&#39;t included here. Get them from the <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills/tree/87435c9b130524649ac81fbc06a886d074600ba5/skills/emulating-cloud-attacks-with-stratus-red-team" rel="nofollow noopener">original library</a>, and review any script before you run it.</p>
+</blockquote>
+<blockquote>
+<p><strong>Legal Notice:</strong> This skill is for authorized security testing and detection-validation purposes only. Stratus Red Team spins up and modifies real cloud infrastructure in the account whose credentials you supply. Only run it in accounts you own or are explicitly authorized to test. Always <code>cleanup</code> afterwards to avoid orphaned, billable, or insecure resources. Unauthorized use against systems you do not control is illegal.</p>
+</blockquote>
+<h2 id="s-overview">Overview</h2>
+<p>Stratus Red Team is an open-source &quot;Atomic Red Team for the cloud,&quot; maintained by Datadog. It is a self-contained Go binary that programmatically <em>detonates</em> granular, well-documented offensive techniques against AWS, Azure, GCP, and Kubernetes, then lets you cleanly revert and remove everything it created. Unlike a full exploitation framework, Stratus is purpose-built for <strong>detection engineering and purple teaming</strong>: each technique maps to a MITRE ATT&amp;CK tactic and ships with a precise description of the cloud API calls it generates, so a blue team can confirm whether their CloudTrail/GuardDuty/Sentinel/Falco detections actually fire.</p>
+<p>Every technique has a deterministic lifecycle. Stratus first provisions any prerequisite infrastructure with embedded Terraform (the <strong>warmup</strong> phase), then performs the malicious actions (<strong>detonate</strong>), optionally <strong>revert</strong>s the side effects so you can detonate again, and finally <strong>cleanup</strong>s the prerequisite infrastructure. Because the prerequisites and the attack are decoupled, you can iterate on a detection by detonating the same technique repeatedly without re-provisioning. The tool uses your standard cloud SDK credential chain (AWS profiles/env vars, <code>az login</code>, GCP ADC, kubeconfig), so it operates with exactly the permissions of the identity you authenticate as.</p>
+<p>This skill covers installing Stratus, listing and filtering the technique catalog, running the full warmup-detonate-revert-cleanup lifecycle, mapping detonations to the telemetry they produce, and wiring the results into a detection-validation workflow. Source: github.com/DataDog/stratus-red-team and stratus-red-team.cloud official documentation.</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>Validating that a new or existing cloud detection rule (CloudTrail, GuardDuty, Microsoft Sentinel, GCP SCC, Falco) actually triggers on real attacker activity</li>
+<li>Building a repeatable purple-team exercise for cloud TTPs without writing bespoke attack scripts</li>
+<li>Generating realistic, MITRE-mapped telemetry to test SIEM ingestion and alert routing</li>
+<li>Measuring detection coverage of a cloud environment against a known catalog of techniques</li>
+<li>Onboarding analysts with safe, reversible hands-on cloud attack simulations</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Stratus Red Team binary (Go 1.23+ to build from source, or Homebrew/Docker):<pre tabindex="0"><code># Go install
+go install -v github.com/datadog/stratus-red-team/v2/cmd/stratus@latest
+
+# Homebrew
+brew tap datadog/stratus-red-team https://github.com/DataDog/stratus-red-team
+brew install datadog/stratus-red-team/stratus-red-team
+
+# Docker
+docker run --rm -v $HOME/.stratus-red-team/:/root/.stratus-red-team/ \
+  -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_SESSION_TOKEN \
+  ghcr.io/datadog/stratus-red-team list</code></pre>
+</li>
+<li>Authenticated cloud credentials for the target provider:<pre tabindex="0"><code># AWS — verify identity before detonating
+export AWS_PROFILE=stratus-lab
+aws sts get-caller-identity
+
+# Azure
+az login
+
+# GCP
+gcloud auth application-default login
+
+# Kubernetes
+kubectl config current-context</code></pre>
+</li>
+<li>A dedicated, non-production lab account or subscription (techniques create real resources)</li>
+<li>Terraform is embedded; no separate install is required, but outbound HTTPS to download provider plugins on first warmup is needed</li>
+</ul>
+<h2 id="s-objectives">Objectives</h2>
+<ul>
+<li>Install Stratus Red Team and confirm the target cloud identity</li>
+<li>Enumerate and filter techniques by platform and MITRE ATT&amp;CK tactic</li>
+<li>Execute the warmup -&gt; detonate -&gt; revert -&gt; cleanup lifecycle safely</li>
+<li>Map each detonation to the cloud API calls and log sources it generates</li>
+<li>Validate detection rules against the produced telemetry and track coverage</li>
+<li>Guarantee no residual infrastructure remains after testing</li>
+</ul>
+<h2 id="s-mitre-att-ck-mapping">MITRE ATT&amp;CK Mapping</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>ID</th>
+<th>Name</th>
+<th>Use in this skill</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>T1078</td>
+<td>Valid Accounts</td>
+<td>Emulation runs as a valid cloud identity; many techniques abuse legitimate credentials/API access</td>
+</tr>
+<tr>
+<td>T1078.004</td>
+<td>Valid Accounts: Cloud Accounts</td>
+<td>e.g. <code>aws.credential-access.ec2-steal-instance-credentials</code> produces cloud-account abuse telemetry</td>
+</tr>
+<tr>
+<td>T1580</td>
+<td>Cloud Infrastructure Discovery</td>
+<td>Discovery-tactic techniques such as <code>aws.discovery.*</code></td>
+</tr>
+<tr>
+<td>T1530</td>
+<td>Data from Cloud Storage</td>
+<td>Exfiltration techniques such as <code>aws.exfiltration.ec2-share-ebs-snapshot</code></td>
+</tr>
+<tr>
+<td>T1098</td>
+<td>Account Manipulation</td>
+<td>Persistence techniques such as <code>aws.persistence.iam-create-admin-user</code></td>
+</tr>
+</tbody></table></div>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-1-confirm-identity-and-list-the-technique-catalog">1. Confirm identity and list the technique catalog</h3>
+<p>Always confirm which account you are about to attack, then browse the catalog.</p>
+<pre tabindex="0"><code>aws sts get-caller-identity
+stratus list
+# Filter to a single platform
+stratus list --platform aws
+# Filter by MITRE ATT&amp;CK tactic
+stratus list --mitre-attack-tactic credential-access</code></pre>
+<h3 id="s-2-inspect-a-specific-technique-before-running-it">2. Inspect a specific technique before running it</h3>
+<p>Read exactly what a technique will do and which detonation/telemetry it produces.</p>
+<pre tabindex="0"><code>stratus show aws.credential-access.ec2-steal-instance-credentials</code></pre>
+<h3 id="s-3-warm-up-prerequisite-infrastructure">3. Warm up prerequisite infrastructure</h3>
+<p>Provision the prerequisites with embedded Terraform without performing the attack yet.</p>
+<pre tabindex="0"><code>stratus warmup aws.credential-access.ec2-steal-instance-credentials
+stratus status</code></pre>
+<h3 id="s-4-detonate-the-technique">4. Detonate the technique</h3>
+<p>Execute the malicious actions; this is what your detections must catch. Warmup is implicit if not already done.</p>
+<pre tabindex="0"><code>stratus detonate aws.credential-access.ec2-steal-instance-credentials
+# Detonate and force a re-warmup in one step
+stratus detonate aws.persistence.iam-create-admin-user --force</code></pre>
+<h3 id="s-5-inspect-status-and-the-telemetry-generated">5. Inspect status and the telemetry generated</h3>
+<p>Check lifecycle state, then pull the corresponding control-plane logs to confirm the attack landed.</p>
+<pre tabindex="0"><code>stratus status
+# Pull recent CloudTrail events to verify the detonation
+aws cloudtrail lookup-events \
+  --lookup-attributes AttributeKey=EventName,AttributeValue=CreateAccessKey \
+  --max-results 10</code></pre>
+<h3 id="s-6-validate-the-detection">6. Validate the detection</h3>
+<p>Confirm your SIEM/detection fired. Example: query Athena/CloudTrail or check GuardDuty findings.</p>
+<pre tabindex="0"><code>aws guardduty list-findings --detector-id &quot;$DETECTOR_ID&quot; \
+  --finding-criteria '{&quot;Criterion&quot;:{&quot;updatedAt&quot;:{&quot;GreaterThanOrEqual&quot;:'&quot;$(date -d '-1 hour' +%s)&quot;'000}}}'</code></pre>
+<h3 id="s-7-revert-side-effects-to-re-detonate">7. Revert side effects to re-detonate</h3>
+<p>Undo the detonation while keeping prerequisites so you can iterate on a detection.</p>
+<pre tabindex="0"><code>stratus revert aws.credential-access.ec2-steal-instance-credentials
+stratus detonate aws.credential-access.ec2-steal-instance-credentials   # run again</code></pre>
+<h3 id="s-8-clean-up-all-infrastructure">8. Clean up all infrastructure</h3>
+<p>Tear down everything a technique created. Always finish here.</p>
+<pre tabindex="0"><code>stratus cleanup aws.credential-access.ec2-steal-instance-credentials
+# Nuke everything Stratus ever provisioned in this account
+stratus cleanup --all
+stratus status   # confirm COLD state for all techniques</code></pre>
+<h3 id="s-9-drive-it-programmatically-for-coverage-runs">9. Drive it programmatically for coverage runs</h3>
+<p>Loop over a tactic to measure detection coverage, then clean up. See <code>scripts/agent.py</code>.</p>
+<pre tabindex="0"><code>python scripts/agent.py --platform aws --tactic credential-access --detonate --cleanup</code></pre>
+<h2 id="s-tools-and-resources">Tools and Resources</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Resource</th>
+<th>Purpose</th>
+<th>Link</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Stratus Red Team GitHub</td>
+<td>Source, releases, technique source</td>
+<td><a href="https://github.com/DataDog/stratus-red-team" rel="nofollow noopener">https://github.com/DataDog/stratus-red-team</a></td>
+</tr>
+<tr>
+<td>Stratus Red Team docs</td>
+<td>Technique catalog and lifecycle reference</td>
+<td><a href="https://stratus-red-team.cloud" rel="nofollow noopener">https://stratus-red-team.cloud</a></td>
+</tr>
+<tr>
+<td>Attack technique list</td>
+<td>Full per-platform technique IDs</td>
+<td><a href="https://stratus-red-team.cloud/attack-techniques/list/" rel="nofollow noopener">https://stratus-red-team.cloud/attack-techniques/list/</a></td>
+</tr>
+<tr>
+<td>MITRE ATT&amp;CK Cloud</td>
+<td>Tactic/technique reference for mapping</td>
+<td><a href="https://attack.mitre.org/matrices/enterprise/cloud/" rel="nofollow noopener">https://attack.mitre.org/matrices/enterprise/cloud/</a></td>
+</tr>
+<tr>
+<td>Atomic Red Team</td>
+<td>Complementary endpoint emulation</td>
+<td><a href="https://github.com/redcanaryco/atomic-red-team" rel="nofollow noopener">https://github.com/redcanaryco/atomic-red-team</a></td>
+</tr>
+</tbody></table></div>
+<h2 id="s-detection-validation-mapping">Detection-Validation Mapping</h2>
+<p>For purple-team value, pair each detonation with the telemetry and detection it should trigger:</p>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Technique</th>
+<th>Expected telemetry</th>
+<th>Detection to validate</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>aws.credential-access.ec2-steal-instance-credentials</code></td>
+<td>CloudTrail use of role creds from a non-EC2 IP</td>
+<td>GuardDuty <code>UnauthorizedAccess:IAMUser/InstanceCredentialExfiltration</code></td>
+</tr>
+<tr>
+<td><code>aws.persistence.iam-create-admin-user</code></td>
+<td><code>CreateUser</code> + <code>AttachUserPolicy</code> (AdministratorAccess)</td>
+<td>CloudTrail/Sentinel rule on admin-policy attach</td>
+</tr>
+<tr>
+<td><code>aws.exfiltration.ec2-share-ebs-snapshot</code></td>
+<td><code>ModifySnapshotAttribute</code> sharing to external account</td>
+<td>GuardDuty <code>Exfiltration:EC2/...</code> / custom rule</td>
+</tr>
+<tr>
+<td><code>aws.discovery.ec2-enumerate-from-instance</code></td>
+<td>Burst of <code>Describe*</code> from instance role</td>
+<td>Enumeration-burst detection</td>
+</tr>
+</tbody></table></div>
+<p>After detonation, confirm the alert fired end-to-end (source -&gt; SIEM -&gt; ticket). If it
+did not, you have found a coverage gap; document it before cleaning up.</p>
+<h2 id="s-cost-and-safety-notes">Cost and Safety Notes</h2>
+<ul>
+<li>Some techniques provision billable resources (EC2 instances, EBS snapshots). Always
+run <code>stratus cleanup --all</code> and verify <code>stratus status</code> returns COLD.</li>
+<li>Never run Stratus with production credentials; use a dedicated lab account/subscription.</li>
+<li>The state directory <code>~/.stratus-red-team/</code> holds Terraform state — preserve it until
+cleanup completes, or you may strand resources.</li>
+</ul>
+<h2 id="s-lifecycle-state-reference">Lifecycle State Reference</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>State</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>COLD</td>
+<td>No prerequisites provisioned; nothing to clean up</td>
+</tr>
+<tr>
+<td>WARM</td>
+<td>Prerequisites provisioned but not yet detonated</td>
+</tr>
+<tr>
+<td>DETONATED</td>
+<td>Attack actions performed; side effects present</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-validation-criteria">Validation Criteria</h2>
+<ul>
+<li><input disabled="" type="checkbox"> Stratus installed and <code>stratus list</code> returns the technique catalog</li>
+<li><input disabled="" type="checkbox"> Target cloud identity confirmed via <code>sts get-caller-identity</code> / equivalent</li>
+<li><input disabled="" type="checkbox"> Technique inspected with <code>stratus show</code> before detonation</li>
+<li><input disabled="" type="checkbox"> Warmup completed and status shows WARM</li>
+<li><input disabled="" type="checkbox"> Detonation completed and status shows DETONATED</li>
+<li><input disabled="" type="checkbox"> Generated telemetry located in CloudTrail/GuardDuty/SIEM</li>
+<li><input disabled="" type="checkbox"> Detection rule confirmed to fire (or coverage gap documented)</li>
+<li><input disabled="" type="checkbox"> Technique reverted and re-detonated to confirm repeatability</li>
+<li><input disabled="" type="checkbox"> <code>stratus cleanup --all</code> run and status returns COLD for every technique</li>
+<li><input disabled="" type="checkbox"> No orphaned billable resources remain in the account</li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/cloud-security">Cloud security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>emulating-cloud-attacks-with-stratus-red-team</code></li>
+<li>MITRE ATT&amp;CK: T1078</li>
+<li>NIST CSF: DE.CM-01</li>
+<li>Tools: <a href="/wiki/security-tools#t-stratus-red-team-github">Stratus Red Team GitHub</a>, <a href="/wiki/security-tools#t-stratus-red-team-docs">Stratus Red Team docs</a>, <a href="/wiki/security-tools#t-attack-technique-list">Attack technique list</a>, <a href="/wiki/security-tools#t-mitre-att-ck-cloud">MITRE ATT&amp;CK Cloud</a>, <a href="/wiki/security-tools#t-atomic-red-team">Atomic Red Team</a></li>
+<li><a href="/skills/emulating-cloud-attacks-with-stratus-red-team/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/performing-purple-team-exercise">Performing Purple Team Exercise</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/implementing-security-chaos-engineering">Implementing Security Chaos Engineering</a></li><li><a href="/wiki/guides/conducting-full-scope-red-team-engagement">Conducting Full-Scope Red Team Engagement</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/performing-purple-team-atomic-testing">Performing Purple Team Atomic Testing</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/performing-threat-emulation-with-atomic-red-team">Performing Threat Emulation with Atomic Red Team</a> <span class="badge">Authorized testing</span></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

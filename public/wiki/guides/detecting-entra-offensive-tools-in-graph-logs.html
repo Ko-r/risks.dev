@@ -1,0 +1,257 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Detecting Entra Offensive Tools in Graph Logs | risks.dev</title>
+<meta name="description" content="Hunt AADGraphActivityLogs and MicrosoftGraphActivityLogs in Microsoft Sentinel/Log Analytics using KQL to fingerprint offensive Entra ID enumeration...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/detecting-entra-offensive-tools-in-graph-logs">
+<meta property="og:title" content="Detecting Entra Offensive Tools in Graph Logs | risks.dev">
+<meta property="og:description" content="Hunt AADGraphActivityLogs and MicrosoftGraphActivityLogs in Microsoft Sentinel/Log Analytics using KQL to fingerprint offensive Entra ID enumeration...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/detecting-entra-offensive-tools-in-graph-logs">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/soc-operations">SOC operations</a></nav>
+<h1>Detecting Entra Offensive Tools in Graph Logs</h1>
+<p class="lead">Hunt AADGraphActivityLogs and MicrosoftGraphActivityLogs in Microsoft Sentinel/Log Analytics using KQL to fingerprint offensive Entra ID enumeration tools such as ROADtools, AADInternals, and AzureHound, including User-Agent signatures, roadrecon endpoint sweeps, and sign-in correlation. Use when investigating suspicious Microsoft Graph API activity, Entra ID reconnaissance, or building Sentinel analytics rules to detect these tools.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-objectives">Objectives</a></li><li><a href="#s-mitre-att-ck-mapping">MITRE ATT&amp;CK Mapping</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-tools-and-resources">Tools and Resources</a></li><li><a href="#s-detection-fingerprint-reference">Detection Fingerprint Reference</a></li><li><a href="#s-validation-criteria">Validation Criteria</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 20, 2026: corrected Sentinel column names.</p>
+</blockquote>
+<h2 id="s-overview">Overview</h2>
+<p>For nearly a decade the legacy <strong>Azure AD Graph API</strong> (<code>graph.windows.net</code>) was a defender blind spot: requests to it produced no first-class activity log, so tools like ROADtools (<code>roadrecon</code>) and AADInternals — which lean heavily on AAD Graph — could enumerate an entire tenant with little trace. That changed when Microsoft shipped <strong>AADGraphActivityLogs</strong> (general availability in 2026), the counterpart to the already-available <strong>MicrosoftGraphActivityLogs</strong> (<code>graph.microsoft.com</code>). Together these two tables give SOCs request-level visibility into directory API traffic: the caller identity, app, source IP, HTTP method, request URI, and crucially the <strong>User-Agent</strong>.</p>
+<p>This skill is the defensive complement to offensive Entra tooling. It hunts the two Graph activity tables for the behavioral and string fingerprints those tools leave behind. Many operators forget to spoof the User-Agent, so ROADtools (built on Python&#39;s <code>aiohttp</code>) emits a User-Agent like <code>Python/3.12 aiohttp/3.10.4</code>, and AADInternals frequently leaves <code>AADInternals</code> or library strings in the agent. Even when the agent is spoofed, the tools betray themselves through a characteristic <strong>endpoint-sweep pattern</strong>: <code>roadrecon gather</code> pulls <code>users</code>, <code>groups</code>, <code>applications</code>, <code>serviceprincipals</code>, <code>devices</code>, <code>directoryroles</code>, <code>roledefinitions</code>, <code>oauth2permissiongrants</code>, and more within a tight time window — a signature that survives header spoofing.</p>
+<p>The activity being detected maps to MITRE ATT&amp;CK <strong>T1078.004 – Valid Accounts: Cloud Accounts</strong>: an adversary using legitimate (often phished or token-stolen) cloud credentials to enumerate and operate against the tenant via the Graph APIs. These detections both surface live intrusions and validate that the offensive techniques in the companion red-team skills are observable.</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>Building or tuning detections for Microsoft Sentinel / Log Analytics covering Entra ID</li>
+<li>Threat hunting after suspected credential theft, device-code phishing, or OAuth consent abuse</li>
+<li>Purple-team exercises validating that ROADtools/AADInternals/AzureHound activity is detectable</li>
+<li>Investigating an alert and needing to correlate Graph API calls back to a sign-in/session</li>
+<li>Closing the legacy Azure AD Graph visibility gap after enabling AADGraphActivityLogs</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>A Microsoft Sentinel workspace (or Log Analytics) ingesting:<ul>
+<li><strong>MicrosoftGraphActivityLogs</strong> (diagnostic setting on Microsoft Entra ID -&gt; graph.microsoft.com)</li>
+<li><strong>AADGraphActivityLogs</strong> (diagnostic setting on Microsoft Entra ID -&gt; legacy Azure AD Graph)</li>
+</ul>
+</li>
+<li><code>SigninLogs</code> and <code>AADNonInteractiveUserSignInLogs</code> for correlation</li>
+<li>Microsoft Sentinel Reader/Responder (or Log Analytics Reader) RBAC to run KQL</li>
+<li>Familiarity with Kusto Query Language (KQL)</li>
+<li>Enable the diagnostic settings (Azure Portal -&gt; Microsoft Entra ID -&gt; Diagnostic settings -&gt; send <code>MicrosoftGraphActivityLogs</code> and <code>AADGraphActivityLogs</code> to your workspace), or via CLI:<pre tabindex="0"><code>az monitor diagnostic-settings create \
+  --name &quot;entra-graph-logs&quot; \
+  --resource &quot;/providers/microsoft.aadiam/diagnosticSettings&quot; \
+  --logs '[{&quot;category&quot;:&quot;MicrosoftGraphActivityLogs&quot;,&quot;enabled&quot;:true},{&quot;category&quot;:&quot;AADGraphActivityLogs&quot;,&quot;enabled&quot;:true}]' \
+  --workspace &quot;&lt;log-analytics-workspace-id&gt;&quot;</code></pre>
+</li>
+</ul>
+<h2 id="s-objectives">Objectives</h2>
+<ul>
+<li>Confirm both Graph activity tables are flowing into the workspace</li>
+<li>Detect User-Agent string fingerprints of ROADtools, AADInternals, and AzureHound</li>
+<li>Detect the endpoint-sweep behavioral fingerprint that survives User-Agent spoofing</li>
+<li>Correlate suspicious Graph activity back to a sign-in/session and source identity</li>
+<li>Operationalize the best queries as scheduled analytics rules</li>
+</ul>
+<h2 id="s-mitre-att-ck-mapping">MITRE ATT&amp;CK Mapping</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>ID</th>
+<th>Technique</th>
+<th>Application in this skill</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>T1078.004</td>
+<td>Valid Accounts: Cloud Accounts</td>
+<td>Detecting adversaries using valid cloud credentials/tokens to enumerate the tenant via the Microsoft Graph and legacy Azure AD Graph APIs</td>
+</tr>
+</tbody></table></div>
+<p>Related techniques surfaced by these hunts: <strong>T1087.004</strong> Account Discovery: Cloud Account, <strong>T1069.003</strong> Permission Groups Discovery: Cloud Groups, <strong>T1526</strong> Cloud Service Discovery.</p>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-confirm-both-tables-are-ingesting">Step 1: Confirm both tables are ingesting</h3>
+<p>Before hunting, verify the data exists and inspect the schema fields you will pivot on.</p>
+<pre tabindex="0"><code>union withsource=Tbl MicrosoftGraphActivityLogs, AADGraphActivityLogs
+| where TimeGenerated &gt; ago(1d)
+| summarize Records=count(), LastSeen=max(TimeGenerated) by Tbl</code></pre>
+<h3 id="s-step-2-hunt-user-agent-fingerprints-roadtools-aiohttp">Step 2: Hunt User-Agent fingerprints (ROADtools / aiohttp)</h3>
+<p>ROADtools uses <code>aiohttp</code>; an un-spoofed run shows <code>python</code> + <code>aiohttp</code> in the User-Agent.</p>
+<pre tabindex="0"><code>AADGraphActivityLogs
+| where TimeGenerated &gt; ago(7d)
+| where RequestMethod == &quot;GET&quot;
+| where UserAgent contains &quot;python&quot; and UserAgent contains &quot;aiohttp&quot;
+| summarize RequestCount = count() by CallerIpAddress, AppId, UserAgent, UserId
+| sort by RequestCount desc</code></pre>
+<h3 id="s-step-3-hunt-aadinternals-and-azurehound-agents">Step 3: Hunt AADInternals and AzureHound agents</h3>
+<p>AADInternals leaves toolkit/library strings; AzureHound&#39;s Go HTTP client and BloodHound tooling have distinctive agents.</p>
+<pre tabindex="0"><code>union MicrosoftGraphActivityLogs, AADGraphActivityLogs
+| where TimeGenerated &gt; ago(7d)
+| where UserAgent has_any (&quot;AADInternals&quot;, &quot;aad-internals&quot;, &quot;azurehound&quot;,
+                           &quot;BloodHound&quot;, &quot;python-requests&quot;, &quot;Go-http-client&quot;)
+| project TimeGenerated, UserAgent, CallerIpAddress, AppId, UserId, RequestUri
+| sort by TimeGenerated desc</code></pre>
+<h3 id="s-step-4-behavioral-hunt-the-roadrecon-endpoint-sweep-spoof-resistant">Step 4: Behavioral hunt — the roadrecon endpoint sweep (spoof-resistant)</h3>
+<p>Even with a spoofed agent, <code>roadrecon gather</code> touches a recognizable set of directory resources in a short window. Bucket by user and 5 minutes; alert when one identity hits the full sweep.</p>
+<pre tabindex="0"><code>AADGraphActivityLogs
+| where TimeGenerated &gt; ago(1d)
+| where RequestMethod == &quot;GET&quot;
+| extend TopLevelResource = tolower(tostring(split(split(RequestUri, &quot;?&quot;)[0], &quot;/&quot;)[3]))
+| summarize
+    TopLevelResources = make_set(TopLevelResource),
+    AppIds = make_set(AppId),
+    CallerIPs = make_set(CallerIpAddress),
+    UserAgents = make_set(UserAgent),
+    StartTime = min(TimeGenerated),
+    EndTime = max(TimeGenerated)
+    by UserId, bin(TimeGenerated, 5m)
+| where TopLevelResources has_all (&quot;users&quot;, &quot;tenantdetails&quot;, &quot;groups&quot;, &quot;applications&quot;,
+    &quot;serviceprincipals&quot;, &quot;devices&quot;, &quot;directoryroles&quot;, &quot;roledefinitions&quot;, &quot;contacts&quot;,
+    &quot;oauth2permissiongrants&quot;, &quot;authorizationpolicy&quot;)
+| project StartTime, EndTime, UserId, AppIds, CallerIPs, UserAgents</code></pre>
+<h3 id="s-step-5-high-volume-enumeration-outliers">Step 5: High-volume enumeration outliers</h3>
+<p>Catch tooling that simply makes far more directory reads than a human in a short window.</p>
+<pre tabindex="0"><code>MicrosoftGraphActivityLogs
+| where TimeGenerated &gt; ago(1d)
+| where RequestMethod == &quot;GET&quot;
+| where RequestUri has_any (&quot;/users&quot;, &quot;/groups&quot;, &quot;/servicePrincipals&quot;, &quot;/applications&quot;,
+                            &quot;/directoryRoles&quot;, &quot;/roleManagement&quot;)
+| summarize Reads=count(), Resources=dcount(RequestUri) by UserId, AppId, IPAddress, bin(TimeGenerated, 10m)
+| where Reads &gt; 200
+| sort by Reads desc</code></pre>
+<h3 id="s-step-6-correlate-graph-activity-to-the-originating-sign-in">Step 6: Correlate Graph activity to the originating sign-in</h3>
+<p>Pivot a suspicious Graph caller back to the sign-in to recover device, location, MFA, and conditional-access result. Note the <code>SignInActivityId</code> in AADGraphActivityLogs may carry <code>==</code> padding versus <code>SigninLogs.UniqueTokenIdentifier</code>.</p>
+<pre tabindex="0"><code>AADGraphActivityLogs
+| where TimeGenerated &gt; ago(1d)
+| where UserAgent contains &quot;aiohttp&quot;
+| extend TokenId = trim_end(&quot;=&quot;, tostring(SignInActivityId))
+| join kind=leftouter (
+    SigninLogs
+    | extend TokenId = tostring(UniqueTokenIdentifier)
+    | project TokenId, UserPrincipalName, IPAddress, AppDisplayName, ConditionalAccessStatus, DeviceDetail
+) on TokenId
+| project TimeGenerated, UserId, UserPrincipalName, CallerIpAddress, IPAddress,
+          AppDisplayName, ConditionalAccessStatus, UserAgent</code></pre>
+<h3 id="s-step-7-operationalize-as-analytics-rules">Step 7: Operationalize as analytics rules</h3>
+<p>Promote the highest-fidelity queries (Steps 2-4) to scheduled analytics rules. Set a query period/frequency (e.g., run every 1h over 1d), map the rule to T1078.004, and configure entity mappings (Account = UserId, IP = CallerIpAddress, Host/App = AppId) so incidents enrich automatically. Tune out known automation/service-principal App IDs and approved scanner IPs via a watchlist before enabling.</p>
+<h2 id="s-tools-and-resources">Tools and Resources</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Resource</th>
+<th>Purpose</th>
+<th>Source</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>AADGraphActivityLogs reference</td>
+<td>Schema and field meaning</td>
+<td><a href="https://learn.microsoft.com/entra/identity/monitoring-health/concept-aad-graph-activity-logs" rel="nofollow noopener">https://learn.microsoft.com/entra/identity/monitoring-health/concept-aad-graph-activity-logs</a></td>
+</tr>
+<tr>
+<td>MicrosoftGraphActivityLogs</td>
+<td>Graph API activity schema</td>
+<td><a href="https://learn.microsoft.com/graph/microsoft-graph-activity-logs-overview" rel="nofollow noopener">https://learn.microsoft.com/graph/microsoft-graph-activity-logs-overview</a></td>
+</tr>
+<tr>
+<td>Invictus-IR writeup</td>
+<td>AADGraphActivityLogs hunting queries</td>
+<td><a href="https://www.invictus-ir.com/news/the-missing-link-aadgraphactivitylogs-finally-arrives" rel="nofollow noopener">https://www.invictus-ir.com/news/the-missing-link-aadgraphactivitylogs-finally-arrives</a></td>
+</tr>
+<tr>
+<td>Cloudbrothers analysis</td>
+<td>Behavioral fingerprinting of ROADtools</td>
+<td><a href="https://cloudbrothers.info/en/aadgraphactivitylogs/" rel="nofollow noopener">https://cloudbrothers.info/en/aadgraphactivitylogs/</a></td>
+</tr>
+<tr>
+<td>ROADtools</td>
+<td>The offensive tool being detected</td>
+<td><a href="https://github.com/dirkjanm/ROADtools" rel="nofollow noopener">https://github.com/dirkjanm/ROADtools</a></td>
+</tr>
+<tr>
+<td>MITRE T1078.004</td>
+<td>Valid Accounts: Cloud Accounts</td>
+<td><a href="https://attack.mitre.org/techniques/T1078/004/" rel="nofollow noopener">https://attack.mitre.org/techniques/T1078/004/</a></td>
+</tr>
+</tbody></table></div>
+<h2 id="s-detection-fingerprint-reference">Detection Fingerprint Reference</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Tool</th>
+<th>Primary fingerprint</th>
+<th>Table</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>ROADtools (roadrecon)</td>
+<td><code>python</code> + <code>aiohttp</code> UA; full directory endpoint sweep in 5 min</td>
+<td>AADGraphActivityLogs</td>
+</tr>
+<tr>
+<td>AADInternals</td>
+<td><code>AADInternals</code> / toolkit strings in UA; AAD Graph reads</td>
+<td>AADGraphActivityLogs</td>
+</tr>
+<tr>
+<td>AzureHound</td>
+<td>Go HTTP client UA; broad MS Graph enumeration</td>
+<td>MicrosoftGraphActivityLogs</td>
+</tr>
+<tr>
+<td>Generic recon</td>
+<td>High GET volume across users/groups/apps/SPs in short window</td>
+<td>both</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-validation-criteria">Validation Criteria</h2>
+<ul>
+<li><input disabled="" type="checkbox"> Both MicrosoftGraphActivityLogs and AADGraphActivityLogs confirmed ingesting</li>
+<li><input disabled="" type="checkbox"> User-Agent fingerprint hunt for ROADtools/aiohttp executed</li>
+<li><input disabled="" type="checkbox"> AADInternals/AzureHound agent hunt executed</li>
+<li><input disabled="" type="checkbox"> Behavioral endpoint-sweep hunt executed and tuned for false positives</li>
+<li><input disabled="" type="checkbox"> High-volume enumeration outlier query executed</li>
+<li><input disabled="" type="checkbox"> At least one finding correlated back to a sign-in/session and source identity</li>
+<li><input disabled="" type="checkbox"> Best queries promoted to scheduled analytics rules with T1078.004 mapping and entity mappings</li>
+<li><input disabled="" type="checkbox"> Known-good service principals/IPs excluded via watchlist to control false positives</li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/soc-operations">SOC operations</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>detecting-entra-offensive-tools-in-graph-logs</code></li>
+<li>MITRE ATT&amp;CK: T1078.004</li>
+<li>NIST CSF: DE.CM-09</li>
+<li>Tools: <a href="/wiki/security-tools#t-aadgraphactivitylogs-reference">AADGraphActivityLogs reference</a>, <a href="/wiki/security-tools#t-microsoftgraphactivitylogs">MicrosoftGraphActivityLogs</a>, <a href="/wiki/security-tools#t-invictus-ir-writeup">Invictus-IR writeup</a>, <a href="/wiki/security-tools#t-cloudbrothers-analysis">Cloudbrothers analysis</a>, <a href="/wiki/security-tools#t-roadtools">ROADtools</a>, <a href="/wiki/security-tools#t-mitre-t1078-004">MITRE T1078.004</a></li>
+<li><a href="/skills/detecting-entra-offensive-tools-in-graph-logs/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/attacking-entra-id-with-roadtools">Attacking Entra ID with ROADtools</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/auditing-entra-id-with-aadinternals">Auditing Entra ID with AADInternals</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/detecting-azure-lateral-movement">Detecting Azure Lateral Movement</a></li><li><a href="/wiki/guides/performing-threat-hunting-with-elastic-siem">Performing Threat Hunting with Elastic SIEM</a></li><li><a href="/wiki/guides/implementing-siem-use-cases-for-detection">Implementing SIEM Use Cases for Detection</a> <span class="badge">Authorized testing</span></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

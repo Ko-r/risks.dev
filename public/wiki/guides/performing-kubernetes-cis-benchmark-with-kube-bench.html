@@ -1,0 +1,284 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Performing Kubernetes CIS Benchmark with kube-bench | risks.dev</title>
+<meta name="description" content="Turns kube-bench output into a finished CIS Kubernetes Benchmark audit: interpreting PASS/FAIL/WARN per control, judging which failures are genuine on...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/performing-kubernetes-cis-benchmark-with-kube-bench">
+<meta property="og:title" content="Performing Kubernetes CIS Benchmark with kube-bench | risks.dev">
+<meta property="og:description" content="Turns kube-bench output into a finished CIS Kubernetes Benchmark audit: interpreting PASS/FAIL/WARN per control, judging which failures are genuine on...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/performing-kubernetes-cis-benchmark-with-kube-bench">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/container-security">Container security</a></nav>
+<h1>Performing Kubernetes CIS Benchmark with kube-bench</h1>
+<p class="lead">Turns kube-bench output into a finished CIS Kubernetes Benchmark audit: interpreting PASS/FAIL/WARN per control, judging which failures are genuine on a managed cluster, writing remediation, and packaging evidence for SOC 2 or PCI DSS. Use when conducting a scheduled compliance audit, triaging kube-bench results, deciding which controls are not applicable on EKS, GKE, or AKS, or producing hardening evidence for an auditor. Keywords: CIS Kubernetes Benchmark, control plane, remediation, compliance evidence, SOC 2, PCI DSS, managed cluster exception. Do not use for installing and running the tool - use benchmarking-kubernetes-with-kube-bench.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-installation">Installation</a></li><li><a href="#s-running-benchmarks">Running Benchmarks</a></li><li><a href="#s-cis-benchmark-sections">CIS Benchmark Sections</a></li><li><a href="#s-output-example">Output Example</a></li><li><a href="#s-ci-cd-integration">CI/CD Integration</a></li><li><a href="#s-remediation-examples">Remediation Examples</a></li><li><a href="#s-best-practices">Best Practices</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 19, 2026: installs now use fixed versions and check downloads before running them.</p>
+</blockquote>
+<h2 id="s-overview">Overview</h2>
+<p>kube-bench is an open-source Go tool by Aqua Security that runs the CIS Kubernetes Benchmark checks. It verifies control plane, etcd, worker node, and policy configurations against security best practices, producing actionable pass/fail/warn reports.</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When conducting security assessments that involve performing kubernetes cis benchmark with kube bench</li>
+<li>When following incident response procedures for related security events</li>
+<li>When performing scheduled security testing or auditing activities</li>
+<li>When validating security controls through hands-on testing</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Kubernetes cluster (v1.24+)</li>
+<li>kubectl with cluster-admin access</li>
+<li>Node access for direct runs or privileged pod access</li>
+</ul>
+<h2 id="s-installation">Installation</h2>
+<pre tabindex="0"><code># Download a fixed release, and only install it if the SHA-256 matches
+# To use a newer release, change the version and the SHA-256 together, using the maker's release page.
+curl -fsSLO https://github.com/aquasecurity/kube-bench/releases/download/v0.17.0/kube-bench_0.17.0_linux_amd64.deb
+echo &quot;b27cf4a73bcb411dfa17da14ae219c52b4be2825d623677c62c46fcd7fdc609a  kube-bench_0.17.0_linux_amd64.deb&quot; | sha256sum -c - &amp;&amp; \
+  sudo apt-get install -y ./kube-bench_0.17.0_linux_amd64.deb
+
+# To run it in the cluster instead, download the job files and read them first.
+# They ask for access to the host. The sed command fixes the image version
+for f in job job-master job-node; do
+  curl -fsSLO &quot;https://raw.githubusercontent.com/aquasecurity/kube-bench/v0.17.0/$f.yaml&quot;
+done
+sed -i 's|kube-bench:latest|kube-bench:v0.17.0|' job-master.yaml job-node.yaml
+less job.yaml job-master.yaml job-node.yaml
+
+# Run as Kubernetes Job
+kubectl apply -f job.yaml
+kubectl logs job/kube-bench
+
+# Run as a pod with host access
+kubectl apply -f job-master.yaml
+kubectl apply -f job-node.yaml</code></pre>
+<h2 id="s-running-benchmarks">Running Benchmarks</h2>
+<h3 id="s-full-benchmark">Full Benchmark</h3>
+<pre tabindex="0"><code># Run all checks (auto-detects node type)
+kube-bench run
+
+# Run with JSON output
+kube-bench run --json &gt; kube-bench-results.json
+
+# Run with JUnit output for CI
+kube-bench run --junit &gt; kube-bench-results.xml</code></pre>
+<h3 id="s-component-specific-checks">Component-Specific Checks</h3>
+<pre tabindex="0"><code># Control plane (master) checks
+kube-bench run --targets master
+
+# Worker node checks
+kube-bench run --targets node
+
+# etcd checks
+kube-bench run --targets etcd
+
+# Policies checks
+kube-bench run --targets policies
+
+# Control plane + etcd
+kube-bench run --targets master,etcd</code></pre>
+<h3 id="s-managed-kubernetes">Managed Kubernetes</h3>
+<pre tabindex="0"><code># Amazon EKS
+kube-bench run --benchmark eks-1.2.0
+
+# Google GKE
+kube-bench run --benchmark gke-1.4.0
+
+# Azure AKS
+kube-bench run --benchmark aks-1.0
+
+# Red Hat OpenShift
+kube-bench run --benchmark rh-1.0</code></pre>
+<h3 id="s-filtering-results">Filtering Results</h3>
+<pre tabindex="0"><code># Show only failures
+kube-bench run --targets master | grep &quot;\[FAIL\]&quot;
+
+# Run specific check
+kube-bench run --check 1.2.1
+
+# Run check group
+kube-bench run --group 1.2</code></pre>
+<h2 id="s-cis-benchmark-sections">CIS Benchmark Sections</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Section</th>
+<th>Component</th>
+<th>Key Checks</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>1.1</td>
+<td>Control Plane - API Server</td>
+<td>Anonymous auth, RBAC, audit logging</td>
+</tr>
+<tr>
+<td>1.2</td>
+<td>Control Plane - API Server</td>
+<td>Admission controllers, encryption</td>
+</tr>
+<tr>
+<td>1.3</td>
+<td>Control Plane - Controller Manager</td>
+<td>Service account tokens, bind address</td>
+</tr>
+<tr>
+<td>1.4</td>
+<td>Control Plane - Scheduler</td>
+<td>Profiling, bind address</td>
+</tr>
+<tr>
+<td>2.1</td>
+<td>etcd</td>
+<td>Client cert auth, peer encryption</td>
+</tr>
+<tr>
+<td>3.1</td>
+<td>Control Plane - Authentication</td>
+<td>OIDC, client certs</td>
+</tr>
+<tr>
+<td>4.1</td>
+<td>Worker - kubelet</td>
+<td>Anonymous auth, authorization</td>
+</tr>
+<tr>
+<td>4.2</td>
+<td>Worker - kubelet</td>
+<td>TLS, read-only port</td>
+</tr>
+<tr>
+<td>5.1</td>
+<td>Policies - RBAC</td>
+<td>Cluster-admin usage, service accounts</td>
+</tr>
+<tr>
+<td>5.2</td>
+<td>Policies - Pod Security</td>
+<td>Privileged, host namespaces</td>
+</tr>
+<tr>
+<td>5.3</td>
+<td>Policies - Network</td>
+<td>Network policies per namespace</td>
+</tr>
+<tr>
+<td>5.7</td>
+<td>Policies - General</td>
+<td>Secrets, security context</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-output-example">Output Example</h2>
+<pre tabindex="0"><code>[INFO] 1 Control Plane Security Configuration
+[INFO] 1.1 Control Plane Node Configuration Files
+[PASS] 1.1.1 Ensure that the API server pod specification file permissions are set to 600
+[PASS] 1.1.2 Ensure that the API server pod specification file ownership is set to root:root
+[FAIL] 1.1.3 Ensure that the controller manager pod specification file permissions are set to 600
+[WARN] 1.1.4 Ensure that the scheduler pod specification file permissions are set to 600
+
+== Summary ==
+45 checks PASS
+12 checks FAIL
+8 checks WARN
+0 checks INFO</code></pre>
+<h2 id="s-ci-cd-integration">CI/CD Integration</h2>
+<h3 id="s-github-actions">GitHub Actions</h3>
+<pre tabindex="0"><code>name: CIS Benchmark
+on:
+  schedule:
+    - cron: '0 6 * * 1'
+
+jobs:
+  kube-bench:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Configure kubectl
+        uses: azure/setup-kubectl@v3
+
+      - name: Run kube-bench
+        run: |
+          kubectl apply -f https://raw.githubusercontent.com/aquasecurity/kube-bench/v0.17.0/job.yaml
+          kubectl wait --for=condition=complete job/kube-bench --timeout=120s
+          kubectl logs job/kube-bench &gt; kube-bench-report.txt
+
+      - name: Check for failures
+        run: |
+          FAILS=$(grep -c &quot;\[FAIL\]&quot; kube-bench-report.txt || true)
+          echo &quot;Failed checks: $FAILS&quot;
+          if [ &quot;$FAILS&quot; -gt 0 ]; then
+            echo &quot;::warning::$FAILS CIS benchmark checks failed&quot;
+          fi
+
+      - name: Upload report
+        uses: actions/upload-artifact@v4
+        with:
+          name: kube-bench-report
+          path: kube-bench-report.txt</code></pre>
+<h2 id="s-remediation-examples">Remediation Examples</h2>
+<h3 id="s-1-2-1-ensure-anonymous-auth-is-set-to-false">1.2.1 - Ensure --anonymous-auth is set to false</h3>
+<pre tabindex="0"><code># /etc/kubernetes/manifests/kube-apiserver.yaml
+spec:
+  containers:
+  - command:
+    - kube-apiserver
+    - --anonymous-auth=false</code></pre>
+<h3 id="s-4-2-1-ensure-anonymous-auth-is-set-to-false-on-kubelet">4.2.1 - Ensure --anonymous-auth is set to false on kubelet</h3>
+<pre tabindex="0"><code># /var/lib/kubelet/config.yaml
+authentication:
+  anonymous:
+    enabled: false
+  webhook:
+    enabled: true</code></pre>
+<h3 id="s-5-2-1-minimize-wildcard-rbac">5.2.1 - Minimize wildcard RBAC</h3>
+<pre tabindex="0"><code># Find roles with wildcard permissions
+kubectl get clusterroles -o json | jq '.items[] | select(.rules[].resources[] == &quot;*&quot;) | .metadata.name'</code></pre>
+<h2 id="s-best-practices">Best Practices</h2>
+<ol>
+<li><strong>Run kube-bench before and after</strong> cluster provisioning</li>
+<li><strong>Schedule weekly scans</strong> via CronJob for drift detection</li>
+<li><strong>Export JSON</strong> for SIEM/compliance reporting</li>
+<li><strong>Fix FAIL items first</strong>, then address WARN items</li>
+<li><strong>Use benchmark profiles</strong> matching your Kubernetes distribution</li>
+<li><strong>Track score over time</strong> to measure security posture improvement</li>
+<li><strong>Combine with admission controllers</strong> to prevent drift</li>
+</ol>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/container-security">Container security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>performing-kubernetes-cis-benchmark-with-kube-bench</code></li>
+<li>MITRE ATT&amp;CK: T1610, T1611, T1609, T1525</li>
+<li>NIST CSF: PR.PS-01, PR.IR-01, ID.AM-08, DE.CM-01</li>
+<li><a href="/skills/performing-kubernetes-cis-benchmark-with-kube-bench/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/benchmarking-kubernetes-with-kube-bench">Benchmarking Kubernetes with kube-bench</a></li><li><a href="/wiki/guides/hardening-docker-containers-for-production">Hardening Docker Containers for Production</a></li><li><a href="/wiki/guides/hardening-linux-endpoint-with-cis-benchmark">Hardening Linux Endpoint with CIS Benchmark</a></li><li><a href="/wiki/guides/hardening-windows-endpoint-with-cis-benchmark">Hardening Windows Endpoint with CIS Benchmark</a></li><li><a href="/wiki/guides/implementing-aws-security-hub-compliance">Implementing AWS Security Hub Compliance</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

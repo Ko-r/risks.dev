@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Securing Container Registry with Harbor | risks.dev</title>
+<meta name="description" content="Configures the security features of the Harbor open-source container registry - integrated Trivy scanning, Cosign and Notary content trust policies,...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/securing-container-registry-with-harbor">
+<meta property="og:title" content="Securing Container Registry with Harbor | risks.dev">
+<meta property="og:description" content="Configures the security features of the Harbor open-source container registry - integrated Trivy scanning, Cosign and Notary content trust policies,...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/securing-container-registry-with-harbor">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/container-security">Container security</a></nav>
+<h1>Securing Container Registry with Harbor</h1>
+<p class="lead">Configures the security features of the Harbor open-source container registry - integrated Trivy scanning, Cosign and Notary content trust policies, project-level RBAC, immutable tag and retention rules, and OIDC authentication - to enforce provenance and block deployment of vulnerable images. Use when deploying or hardening Harbor, or when compliance requires that only signed and scanned images can be pulled. Keywords: Harbor, project policy, content trust, immutable tag, retention, robot account, OIDC, replication. Do not use for signing images with Cosign outside a registry - use implementing-image-provenance-verification-with-cosign.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-validation-commands">Validation Commands</a></li><li><a href="#s-references">References</a></li></ul></details>
+<h2 id="s-overview">Overview</h2>
+<p>Harbor is an open-source container registry that provides security features including vulnerability scanning (integrated Trivy), image signing (Notary/Cosign), RBAC, content trust policies, replication, and audit logging. Securing Harbor involves configuring these features to enforce image provenance, prevent vulnerable image deployment, and maintain registry access control.</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When deploying or configuring securing container registry with harbor capabilities in your environment</li>
+<li>When establishing security controls aligned to compliance requirements</li>
+<li>When building or improving security architecture for this domain</li>
+<li>When conducting security assessments that require this implementation</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Harbor 2.10+ installed (Helm or Docker Compose)</li>
+<li>TLS certificates for HTTPS</li>
+<li>Trivy scanner integration</li>
+<li>OIDC/LDAP for authentication</li>
+<li>Kubernetes cluster (for deployment target)</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-install-harbor-with-security-configuration">Step 1: Install Harbor with Security Configuration</h3>
+<pre tabindex="0"><code># harbor-values.yaml for Helm deployment
+expose:
+  type: ingress
+  tls:
+    enabled: true
+    certSource: secret
+    secret:
+      secretName: harbor-tls
+      notarySecretName: harbor-tls
+  ingress:
+    hosts:
+      core: harbor.example.com
+      notary: notary.example.com
+
+externalURL: https://harbor.example.com
+
+persistence:
+  enabled: true
+  resourcePolicy: &quot;keep&quot;
+
+harborAdminPassword: &quot;&lt;strong-password&gt;&quot;
+
+trivy:
+  enabled: true
+  gitHubToken: &quot;&lt;github-token&gt;&quot;
+  severity: &quot;CRITICAL,HIGH,MEDIUM&quot;
+  autoScan: true
+
+notary:
+  enabled: true
+
+core:
+  secretKey: &quot;&lt;32-char-secret&gt;&quot;
+
+database:
+  type: external
+  external:
+    host: postgres.example.com
+    port: &quot;5432&quot;
+    username: harbor
+    password: &quot;&lt;db-password&gt;&quot;
+    sslmode: require</code></pre>
+<pre tabindex="0"><code>helm repo add harbor https://helm.getharbor.io
+helm install harbor harbor/harbor -f harbor-values.yaml -n harbor --create-namespace</code></pre>
+<h3 id="s-step-2-configure-vulnerability-scanning-policies">Step 2: Configure Vulnerability Scanning Policies</h3>
+<pre tabindex="0"><code># Enable auto-scan on push (via Harbor API)
+curl -k -X PUT &quot;https://harbor.example.com/api/v2.0/projects/myproject&quot; \
+  -H &quot;Authorization: Basic $(echo -n admin:Harbor12345 | base64)&quot; \
+  -H &quot;Content-Type: application/json&quot; \
+  -d '{
+    &quot;metadata&quot;: {
+      &quot;auto_scan&quot;: &quot;true&quot;,
+      &quot;severity&quot;: &quot;critical&quot;,
+      &quot;prevent_vul&quot;: &quot;true&quot;,
+      &quot;reuse_sys_cve_allowlist&quot;: &quot;true&quot;
+    }
+  }'</code></pre>
+<h3 id="s-step-3-configure-content-trust">Step 3: Configure Content Trust</h3>
+<pre tabindex="0"><code># Enable content trust at project level
+curl -k -X PUT &quot;https://harbor.example.com/api/v2.0/projects/myproject&quot; \
+  -H &quot;Authorization: Basic $(echo -n admin:Harbor12345 | base64)&quot; \
+  -H &quot;Content-Type: application/json&quot; \
+  -d '{
+    &quot;metadata&quot;: {
+      &quot;enable_content_trust&quot;: &quot;true&quot;,
+      &quot;enable_content_trust_cosign&quot;: &quot;true&quot;
+    }
+  }'
+
+# Sign image with Cosign
+cosign sign --key cosign.key harbor.example.com/myproject/myapp:v1.0.0
+
+# Verify signature
+cosign verify --key cosign.pub harbor.example.com/myproject/myapp:v1.0.0</code></pre>
+<h3 id="s-step-4-configure-rbac-and-project-isolation">Step 4: Configure RBAC and Project Isolation</h3>
+<pre tabindex="0"><code># Create project with private visibility
+curl -k -X POST &quot;https://harbor.example.com/api/v2.0/projects&quot; \
+  -H &quot;Authorization: Basic $(echo -n admin:Harbor12345 | base64)&quot; \
+  -H &quot;Content-Type: application/json&quot; \
+  -d '{
+    &quot;project_name&quot;: &quot;production&quot;,
+    &quot;metadata&quot;: {
+      &quot;public&quot;: &quot;false&quot;,
+      &quot;auto_scan&quot;: &quot;true&quot;,
+      &quot;prevent_vul&quot;: &quot;true&quot;,
+      &quot;severity&quot;: &quot;high&quot;
+    }
+  }'
+
+# Harbor roles: ProjectAdmin, Maintainer, Developer, Guest, LimitedGuest
+# Add member with specific role
+curl -k -X POST &quot;https://harbor.example.com/api/v2.0/projects/production/members&quot; \
+  -H &quot;Authorization: Basic $(echo -n admin:Harbor12345 | base64)&quot; \
+  -H &quot;Content-Type: application/json&quot; \
+  -d '{
+    &quot;role_id&quot;: 3,
+    &quot;member_user&quot;: {&quot;username&quot;: &quot;developer1&quot;}
+  }'</code></pre>
+<h3 id="s-step-5-configure-immutable-tags-and-retention">Step 5: Configure Immutable Tags and Retention</h3>
+<pre tabindex="0"><code># Create tag immutability rule (prevent overwriting release tags)
+curl -k -X POST &quot;https://harbor.example.com/api/v2.0/projects/production/immutabletagrules&quot; \
+  -H &quot;Authorization: Basic $(echo -n admin:Harbor12345 | base64)&quot; \
+  -H &quot;Content-Type: application/json&quot; \
+  -d '{
+    &quot;tag_filter&quot;: &quot;v*&quot;,
+    &quot;scope_selectors&quot;: {
+      &quot;repository&quot;: [{&quot;kind&quot;: &quot;doublestar&quot;, &quot;decoration&quot;: &quot;repoMatches&quot;, &quot;pattern&quot;: &quot;**&quot;}]
+    }
+  }'
+
+# Configure retention policy (keep last 10 tags, delete untagged after 7 days)
+curl -k -X POST &quot;https://harbor.example.com/api/v2.0/retentions&quot; \
+  -H &quot;Authorization: Basic $(echo -n admin:Harbor12345 | base64)&quot; \
+  -H &quot;Content-Type: application/json&quot; \
+  -d '{
+    &quot;algorithm&quot;: &quot;or&quot;,
+    &quot;rules&quot;: [
+      {
+        &quot;action&quot;: &quot;retain&quot;,
+        &quot;template&quot;: &quot;latestPushedK&quot;,
+        &quot;params&quot;: {&quot;latestPushedK&quot;: 10},
+        &quot;tag_selectors&quot;: [{&quot;kind&quot;: &quot;doublestar&quot;, &quot;decoration&quot;: &quot;matches&quot;, &quot;pattern&quot;: &quot;**&quot;}],
+        &quot;scope_selectors&quot;: {&quot;repository&quot;: [{&quot;kind&quot;: &quot;doublestar&quot;, &quot;decoration&quot;: &quot;repoMatches&quot;, &quot;pattern&quot;: &quot;**&quot;}]}
+      }
+    ],
+    &quot;trigger&quot;: {&quot;kind&quot;: &quot;Schedule&quot;, &quot;settings&quot;: {&quot;cron&quot;: &quot;0 0 * * *&quot;}}
+  }'</code></pre>
+<h3 id="s-step-6-oidc-authentication-integration">Step 6: OIDC Authentication Integration</h3>
+<pre tabindex="0"><code># Harbor configuration for OIDC
+auth_mode: oidc_auth
+oidc_name: &quot;Okta&quot;
+oidc_endpoint: &quot;https://company.okta.com/oauth2/default&quot;
+oidc_client_id: &quot;harbor-client-id&quot;
+oidc_client_secret: &quot;harbor-client-secret&quot;
+oidc_groups_claim: &quot;groups&quot;
+oidc_admin_group: &quot;harbor-admins&quot;
+oidc_scope: &quot;openid,profile,email,groups&quot;
+oidc_verify_cert: true
+oidc_auto_onboard: true</code></pre>
+<h2 id="s-validation-commands">Validation Commands</h2>
+<pre tabindex="0"><code># Test vulnerability prevention (should block pull of vulnerable image)
+docker pull harbor.example.com/production/vulnerable-app:latest
+# Expected: Error - image blocked due to vulnerabilities
+
+# Verify content trust enforcement
+DOCKER_CONTENT_TRUST=0 docker push harbor.example.com/production/unsigned:latest
+# Expected: Push rejected due to content trust policy
+
+# Check scan results via API
+curl -k &quot;https://harbor.example.com/api/v2.0/projects/production/repositories/myapp/artifacts/v1.0.0/additions/vulnerabilities&quot; \
+  -H &quot;Authorization: Basic $(echo -n admin:Harbor12345 | base64)&quot;
+
+# Audit log check
+curl -k &quot;https://harbor.example.com/api/v2.0/audit-logs?page=1&amp;page_size=10&quot; \
+  -H &quot;Authorization: Basic $(echo -n admin:Harbor12345 | base64)&quot;</code></pre>
+<h2 id="s-references">References</h2>
+<ul>
+<li><a href="https://goharbor.io/docs/" rel="nofollow noopener">Harbor Documentation</a></li>
+<li><a href="https://goharbor.io/docs/2.10.0/administration/vulnerability-scanning/" rel="nofollow noopener">Harbor Security Best Practices</a></li>
+<li><a href="https://github.com/goharbor/harbor" rel="nofollow noopener">Harbor GitHub Repository</a></li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/container-security">Container security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>securing-container-registry-with-harbor</code></li>
+<li>MITRE ATT&amp;CK: T1610, T1611, T1609, T1525, T1190</li>
+<li>NIST CSF: PR.PS-01, PR.IR-01, ID.AM-08, DE.CM-01</li>
+<li><a href="/skills/securing-container-registry-with-harbor/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/detecting-container-escape-attempts">Detecting Container Escape Attempts</a></li><li><a href="/wiki/guides/hardening-docker-containers-for-production">Hardening Docker Containers for Production</a></li><li><a href="/wiki/guides/performing-docker-bench-security-assessment">Performing Docker Bench Security Assessment</a></li><li><a href="/wiki/guides/scanning-docker-images-with-trivy">Scanning Docker Images with Trivy</a></li><li><a href="/wiki/guides/implementing-kubernetes-pod-security-standards">Implementing Kubernetes Pod Security Standards</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

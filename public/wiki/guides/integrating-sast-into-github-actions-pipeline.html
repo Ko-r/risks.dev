@@ -1,0 +1,337 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Integrating SAST into GitHub Actions Pipeline | risks.dev</title>
+<meta name="description" content="Integrates CodeQL and Semgrep SAST scanning into GitHub Actions, covering scans on pull requests/pushes, rule tuning to cut false positives, SARIF...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/integrating-sast-into-github-actions-pipeline">
+<meta property="og:title" content="Integrating SAST into GitHub Actions Pipeline | risks.dev">
+<meta property="og:description" content="Integrates CodeQL and Semgrep SAST scanning into GitHub Actions, covering scans on pull requests/pushes, rule tuning to cut false positives, SARIF...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/integrating-sast-into-github-actions-pipeline">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/devsecops">DevSecOps</a></nav>
+<h1>Integrating SAST into GitHub Actions Pipeline</h1>
+<p class="lead">Integrates CodeQL and Semgrep SAST scanning into GitHub Actions, covering scans on pull requests/pushes, rule tuning to cut false positives, SARIF upload to GitHub Advanced Security, and merge-blocking quality gates for high-severity findings. Use when adding automated code vulnerability detection to CI, enforcing consistent SAST org-wide, or producing SOC 2/PCI DSS/NIST SSDF compliance evidence.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When development teams need automated code-level vulnerability detection on every pull request</li>
+<li>When security teams require consistent SAST enforcement across all repositories in an organization</li>
+<li>When migrating from manual or periodic security reviews to continuous security testing</li>
+<li>When compliance frameworks (SOC 2, PCI DSS, NIST SSDF) require evidence of automated code analysis</li>
+<li>When multiple languages coexist in a monorepo and need unified scanning under one workflow</li>
+</ul>
+<p><strong>Do not use</strong> for runtime vulnerability detection (use DAST instead), for scanning third-party dependencies (use SCA tools like Snyk), or for infrastructure-as-code scanning (use Checkov or tfsec).</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>GitHub repository with GitHub Actions enabled</li>
+<li>GitHub Advanced Security license (required for CodeQL on private repos; free for public repos)</li>
+<li>Semgrep account for managed rules and Semgrep App dashboard (free tier available)</li>
+<li>Repository code in a supported language: Python, JavaScript/TypeScript, Java, C/C++, C#, Go, Ruby, Swift, Kotlin</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-configure-codeql-analysis-workflow">Step 1: Configure CodeQL Analysis Workflow</h3>
+<p>Create a CodeQL workflow that runs on pull requests and on a weekly schedule to catch vulnerabilities in existing code.</p>
+<pre tabindex="0"><code># .github/workflows/codeql-analysis.yml
+name: &quot;CodeQL Analysis&quot;
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: '30 2 * * 1'  # Weekly Monday 2:30 AM
+
+jobs:
+  analyze:
+    name: Analyze (${{ matrix.language }})
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+
+    strategy:
+      fail-fast: false
+      matrix:
+        language: ['javascript', 'python']
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@v3
+        with:
+          languages: ${{ matrix.language }}
+          queries: security-extended,security-and-quality
+
+      - name: Autobuild
+        uses: github/codeql-action/autobuild@v3
+
+      - name: Perform CodeQL Analysis
+        uses: github/codeql-action/analyze@v3
+        with:
+          category: &quot;/language:${{ matrix.language }}&quot;</code></pre>
+<h3 id="s-step-2-add-semgrep-scanning-for-custom-rules">Step 2: Add Semgrep Scanning for Custom Rules</h3>
+<p>Semgrep complements CodeQL with faster scans and support for custom pattern-based rules. Configure it to upload SARIF results to the same GitHub Security tab.</p>
+<pre tabindex="0"><code># .github/workflows/semgrep.yml
+name: &quot;Semgrep SAST Scan&quot;
+
+on:
+  pull_request:
+    branches: [main, develop]
+  push:
+    branches: [main]
+
+jobs:
+  semgrep:
+    name: Semgrep Scan
+    runs-on: ubuntu-latest
+    permissions:
+      security-events: write
+      contents: read
+
+    container:
+      image: semgrep/semgrep:latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Run Semgrep
+        run: |
+          semgrep ci \
+            --config auto \
+            --config p/owasp-top-ten \
+            --config p/cwe-top-25 \
+            --sarif --output semgrep-results.sarif \
+            --severity ERROR \
+            --error
+        env:
+          SEMGREP_APP_TOKEN: ${{ secrets.SEMGREP_APP_TOKEN }}
+
+      - name: Upload SARIF
+        if: always()
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: semgrep-results.sarif
+          category: semgrep</code></pre>
+<h3 id="s-step-3-create-custom-semgrep-rules-for-organization-patterns">Step 3: Create Custom Semgrep Rules for Organization Patterns</h3>
+<p>Write organization-specific rules to catch patterns unique to your codebase, such as deprecated internal APIs or insecure configuration patterns.</p>
+<pre tabindex="0"><code># .semgrep/custom-rules.yml
+rules:
+  - id: hardcoded-database-url
+    patterns:
+      - pattern: |
+          $DB_URL = &quot;...$PROTO://...:...$PASS@...&quot;
+    message: |
+      Hardcoded database connection string with credentials detected.
+      Use environment variables or a secrets manager instead.
+    languages: [python, javascript, typescript]
+    severity: ERROR
+    metadata:
+      cwe: &quot;CWE-798: Use of Hard-coded Credentials&quot;
+      owasp: &quot;A07:2021 - Identification and Authentication Failures&quot;
+
+  - id: unsafe-deserialization
+    patterns:
+      - pattern-either:
+          - pattern: pickle.loads(...)
+          - pattern: yaml.load(..., Loader=yaml.Loader)
+          - pattern: yaml.load(..., Loader=yaml.FullLoader)
+    message: |
+      Unsafe deserialization detected. Use safe alternatives to prevent
+      remote code execution vulnerabilities.
+    languages: [python]
+    severity: ERROR
+    metadata:
+      cwe: &quot;CWE-502: Deserialization of Untrusted Data&quot;
+
+  - id: missing-csrf-protection
+    patterns:
+      - pattern: |
+          @app.route(&quot;...&quot;, methods=[&quot;POST&quot;])
+          def $FUNC(...):
+              ...
+      - pattern-not-inside: |
+          @csrf.exempt
+          ...
+    message: &quot;POST endpoint may lack CSRF protection.&quot;
+    languages: [python]
+    severity: WARNING</code></pre>
+<h3 id="s-step-4-establish-quality-gates-with-branch-protection">Step 4: Establish Quality Gates with Branch Protection</h3>
+<p>Configure branch protection rules that require SAST checks to pass before merging, preventing vulnerable code from reaching production branches.</p>
+<pre tabindex="0"><code># Use GitHub CLI to set branch protection requiring SAST checks
+gh api repos/{owner}/{repo}/branches/main/protection \
+  --method PUT \
+  --field required_status_checks='{&quot;strict&quot;:true,&quot;contexts&quot;:[&quot;Analyze (javascript)&quot;,&quot;Analyze (python)&quot;,&quot;Semgrep Scan&quot;]}' \
+  --field enforce_admins=true \
+  --field required_pull_request_reviews='{&quot;required_approving_review_count&quot;:1}'</code></pre>
+<h3 id="s-step-5-tune-and-suppress-false-positives">Step 5: Tune and Suppress False Positives</h3>
+<p>Manage false positives through CodeQL query filters and Semgrep nosemgrep annotations to maintain developer trust in scan results.</p>
+<pre tabindex="0"><code># codeql-config.yml - Custom CodeQL configuration
+name: &quot;Custom CodeQL Config&quot;
+queries:
+  - uses: security-extended
+  - uses: security-and-quality
+  - excludes:
+      id: js/unused-local-variable
+paths-ignore:
+  - '**/test/**'
+  - '**/tests/**'
+  - '**/vendor/**'
+  - '**/node_modules/**'
+  - '**/*.test.js'
+  - '**/*.spec.py'</code></pre>
+<pre tabindex="0"><code># Example: Suppressing a known false positive in Semgrep
+import subprocess
+
+def run_safe_command(cmd_list):
+    # nosemgrep: python.lang.security.audit.dangerous-subprocess-use
+    result = subprocess.run(cmd_list, capture_output=True, text=True, shell=False)
+    return result.stdout</code></pre>
+<h3 id="s-step-6-aggregate-and-report-findings">Step 6: Aggregate and Report Findings</h3>
+<p>Use the GitHub Security Overview dashboard and configure notifications for security alerts across repositories.</p>
+<pre tabindex="0"><code># Query SARIF results via GitHub API for reporting
+gh api repos/{owner}/{repo}/code-scanning/alerts \
+  --jq '.[] | select(.state==&quot;open&quot;) | {rule: .rule.id, severity: .rule.security_severity_level, file: .most_recent_instance.location.path, line: .most_recent_instance.location.start_line}'
+
+# Count open alerts by severity
+gh api repos/{owner}/{repo}/code-scanning/alerts \
+  --jq '[.[] | select(.state==&quot;open&quot;)] | group_by(.rule.security_severity_level) | map({severity: .[0].rule.security_severity_level, count: length})'</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>SAST</td>
+<td>Static Application Security Testing — analyzes source code without executing it to find security vulnerabilities</td>
+</tr>
+<tr>
+<td>SARIF</td>
+<td>Static Analysis Results Interchange Format — standardized JSON format for expressing results from static analysis tools</td>
+</tr>
+<tr>
+<td>CodeQL</td>
+<td>GitHub&#39;s semantic code analysis engine that treats code as data and queries it for vulnerability patterns</td>
+</tr>
+<tr>
+<td>Semgrep</td>
+<td>Lightweight static analysis tool using pattern matching to find bugs and security issues across many languages</td>
+</tr>
+<tr>
+<td>Security Extended</td>
+<td>CodeQL query suite that includes additional security queries beyond the default set for deeper analysis</td>
+</tr>
+<tr>
+<td>Quality Gate</td>
+<td>Automated checkpoint that blocks code from progressing through the pipeline unless security criteria are met</td>
+</tr>
+<tr>
+<td>False Positive</td>
+<td>A scan finding that incorrectly identifies secure code as vulnerable, requiring suppression or tuning</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>CodeQL</strong>: GitHub&#39;s semantic code analysis engine with deep dataflow and taint tracking analysis</li>
+<li><strong>Semgrep</strong>: Fast, lightweight pattern-matching SAST tool with 3000+ community rules and custom rule support</li>
+<li><strong>GitHub Advanced Security</strong>: Platform providing code scanning, secret scanning, and dependency review in GitHub</li>
+<li><strong>SARIF Viewer</strong>: VS Code extension for reviewing SARIF results locally during development</li>
+<li><strong>GitHub Security Overview</strong>: Organization-level dashboard aggregating security alerts across all repositories</li>
+</ul>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<h3 id="s-scenario-monorepo-with-multiple-languages-needs-unified-sast">Scenario: Monorepo with Multiple Languages Needs Unified SAST</h3>
+<p><strong>Context</strong>: A platform team manages a monorepo containing Python microservices, TypeScript frontends, and Go infrastructure tools. Security reviews happen manually every quarter, missing vulnerabilities between reviews.</p>
+<p><strong>Approach</strong>:</p>
+<ol>
+<li>Configure CodeQL with a matrix strategy covering Python, JavaScript, and Go languages</li>
+<li>Add Semgrep with <code>--config auto</code> to detect language automatically and apply relevant rulesets</li>
+<li>Create path-based triggers so only changed language directories trigger their respective scans</li>
+<li>Upload all SARIF results to GitHub Security tab with unique categories per tool and language</li>
+<li>Set branch protection requiring all SAST jobs to pass before merge</li>
+<li>Schedule weekly full-repository scans to catch issues in unchanged code from newly published CVE patterns</li>
+</ol>
+<p><strong>Pitfalls</strong>: Setting CodeQL to analyze all languages on every PR increases CI time significantly. Use path filters to trigger only relevant language scans. Semgrep&#39;s <code>--config auto</code> may enable rules that conflict with CodeQL findings, creating duplicate alerts.</p>
+<h3 id="s-scenario-reducing-alert-fatigue-from-high-false-positive-rate">Scenario: Reducing Alert Fatigue from High False Positive Rate</h3>
+<p><strong>Context</strong>: After enabling SAST, developers ignore findings because 40% are false positives, undermining the security program.</p>
+<p><strong>Approach</strong>:</p>
+<ol>
+<li>Export all current alerts and categorize them as true positive, false positive, or informational</li>
+<li>Create a custom CodeQL config excluding noisy query IDs that produce the most false positives</li>
+<li>Write <code>.semgrepignore</code> patterns for test files, generated code, and vendored dependencies</li>
+<li>Establish a weekly triage meeting where security and development leads review new rule additions</li>
+<li>Track false positive rate as a metric and target below 15% for developer trust</li>
+</ol>
+<p><strong>Pitfalls</strong>: Over-suppressing rules to reduce noise can create blind spots. Always validate suppressions against the OWASP Top 10 and CWE Top 25 to ensure critical vulnerability classes remain covered.</p>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>SAST Pipeline Scan Report
+==========================
+Repository: org/web-application
+Branch: feature/user-auth-refactor
+Scan Date: 2026-02-23
+Commit: a1b2c3d4
+
+CodeQL Results:
+  Language    Queries Run   Findings   Critical   High   Medium
+  javascript  312           4          1          2      1
+  python      287           2          0          1      1
+
+Semgrep Results:
+  Ruleset          Rules Matched   Findings   Errors   Warnings
+  auto             1,847           3          1        2
+  owasp-top-ten    186             2          1        1
+  custom-rules     12              1          0        1
+
+QUALITY GATE: FAILED
+  Blocking findings: 2 Critical/High severity issues
+  - [CRITICAL] CWE-89: SQL Injection in src/api/users.py:47
+  - [HIGH] CWE-79: Cross-site Scripting in src/components/Search.tsx:123
+
+Action Required: Fix blocking findings before merge is permitted.</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/devsecops">DevSecOps</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>integrating-sast-into-github-actions-pipeline</code></li>
+<li>MITRE ATT&amp;CK: T1195, T1554, T1059.004</li>
+<li>NIST CSF: PR.PS-01, GV.SC-07, ID.IM-04, PR.PS-04</li>
+<li>Tools: <a href="/wiki/security-tools#t-codeql">CodeQL</a>, <a href="/wiki/security-tools#t-semgrep">Semgrep</a>, <a href="/wiki/security-tools#t-github-advanced-security">GitHub Advanced Security</a>, <a href="/wiki/security-tools#t-sarif-viewer">SARIF Viewer</a>, <a href="/wiki/security-tools#t-github-security-overview">GitHub Security Overview</a></li>
+<li><a href="/skills/integrating-sast-into-github-actions-pipeline/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/implementing-github-advanced-security-for-code-scanning">Implementing GitHub Advanced Security for Code Scanning</a></li><li><a href="/wiki/guides/implementing-semgrep-for-custom-sast-rules">Implementing Semgrep for Custom SAST Rules</a></li><li><a href="/wiki/guides/implementing-devsecops-security-scanning">Implementing DevSecOps Security Scanning</a></li><li><a href="/wiki/guides/implementing-code-signing-for-artifacts">Implementing Code Signing for Artifacts</a></li><li><a href="/wiki/guides/implementing-infrastructure-as-code-security-scanning">Implementing Infrastructure as Code Security Scanning</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

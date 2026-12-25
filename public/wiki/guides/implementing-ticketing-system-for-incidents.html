@@ -1,0 +1,440 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Implementing Ticketing System for Incidents | risks.dev</title>
+<meta name="description" content="Implements an integrated incident ticketing system connecting SIEM alerts to ServiceNow, Jira, or TheHive for structured incident tracking, SLA...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/implementing-ticketing-system-for-incidents">
+<meta property="og:title" content="Implementing Ticketing System for Incidents | risks.dev">
+<meta property="og:description" content="Implements an integrated incident ticketing system connecting SIEM alerts to ServiceNow, Jira, or TheHive for structured incident tracking, SLA...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/implementing-ticketing-system-for-incidents">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/soc-operations">SOC operations</a></nav>
+<h1>Implementing Ticketing System for Incidents</h1>
+<p class="lead">Implements an integrated incident ticketing system connecting SIEM alerts to ServiceNow, Jira, or TheHive for structured incident tracking, SLA management, escalation workflows, and compliance documentation. Use when SOC teams need formalized incident lifecycle management with automated ticket creation, assignment routing, and resolution tracking.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<h2 id="s-when-to-use">When to Use</h2>
+<p>Use this skill when:</p>
+<ul>
+<li>SOC teams need to formalize incident tracking beyond SIEM notable event management</li>
+<li>Compliance requirements mandate documented incident lifecycle with timestamps and audit trails</li>
+<li>Multi-team coordination requires ticket-based workflows with assignment and escalation</li>
+<li>SLA tracking needs automated measurement of response and resolution times</li>
+<li>Post-incident reviews require structured data for trend analysis and reporting</li>
+</ul>
+<p><strong>Do not use</strong> for individual alert triage — ticketing is for confirmed incidents requiring multi-step investigation and remediation, not every SIEM alert.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Ticketing platform: ServiceNow ITSM, Jira Service Management, or TheHive</li>
+<li>SIEM integration capability (REST API, webhook, or SOAR connector)</li>
+<li>Incident classification taxonomy (categories, severity levels, escalation paths)</li>
+<li>On-call rotation schedule for analyst assignment</li>
+<li>SLA definitions aligned to incident severity</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-define-incident-classification-taxonomy">Step 1: Define Incident Classification Taxonomy</h3>
+<p>Establish standardized incident categories and severity:</p>
+<pre tabindex="0"><code>incident_taxonomy:
+  categories:
+    - malware_infection
+    - phishing_campaign
+    - unauthorized_access
+    - data_exfiltration
+    - denial_of_service
+    - ransomware
+    - insider_threat
+    - vulnerability_exploitation
+    - account_compromise
+    - policy_violation
+
+  severity_levels:
+    critical:
+      definition: &quot;Active data breach, ransomware, or business-critical system compromise&quot;
+      response_sla: 15 minutes
+      resolution_sla: 4 hours
+      escalation: immediate to Tier 3 + CISO notification
+      examples: [&quot;Active ransomware&quot;, &quot;Domain admin compromise&quot;, &quot;Customer data breach&quot;]
+
+    high:
+      definition: &quot;Confirmed compromise of business systems or multiple user accounts&quot;
+      response_sla: 30 minutes
+      resolution_sla: 8 hours
+      escalation: Tier 2 immediate, Tier 3 if unresolved in 2 hours
+      examples: [&quot;Malware with C2&quot;, &quot;Lateral movement detected&quot;, &quot;Phishing with credential theft&quot;]
+
+    medium:
+      definition: &quot;Confirmed security event requiring investigation and remediation&quot;
+      response_sla: 2 hours
+      resolution_sla: 24 hours
+      escalation: Tier 2 within 4 hours
+      examples: [&quot;Single phishing click&quot;, &quot;Unauthorized software&quot;, &quot;Policy violation&quot;]
+
+    low:
+      definition: &quot;Minor security event with limited impact&quot;
+      response_sla: 8 hours
+      resolution_sla: 72 hours
+      escalation: Tier 1 standard queue
+      examples: [&quot;Scan attempt&quot;, &quot;Failed brute force (no compromise)&quot;, &quot;Info disclosure&quot;]</code></pre>
+<h3 id="s-step-2-automate-ticket-creation-from-siem">Step 2: Automate Ticket Creation from SIEM</h3>
+<p><strong>ServiceNow Integration via REST API:</strong></p>
+<pre tabindex="0"><code>import requests
+import json
+from datetime import datetime
+
+class IncidentTicketManager:
+    def __init__(self, snow_url, snow_user, snow_password):
+        self.snow_url = snow_url
+        self.auth = (snow_user, snow_password)
+        self.headers = {
+            &quot;Content-Type&quot;: &quot;application/json&quot;,
+            &quot;Accept&quot;: &quot;application/json&quot;
+        }
+
+    def create_incident(self, alert_data):
+        &quot;&quot;&quot;Create ServiceNow incident from SIEM alert&quot;&quot;&quot;
+        severity_map = {
+            &quot;critical&quot;: &quot;1&quot;,
+            &quot;high&quot;: &quot;2&quot;,
+            &quot;medium&quot;: &quot;3&quot;,
+            &quot;low&quot;: &quot;4&quot;
+        }
+
+        payload = {
+            &quot;short_description&quot;: f&quot;[SEC] {alert_data['rule_name']} — {alert_data['src']}&quot;,
+            &quot;description&quot;: self._build_description(alert_data),
+            &quot;category&quot;: &quot;Security&quot;,
+            &quot;subcategory&quot;: alert_data.get(&quot;category&quot;, &quot;Investigation&quot;),
+            &quot;urgency&quot;: severity_map.get(alert_data[&quot;severity&quot;], &quot;3&quot;),
+            &quot;impact&quot;: severity_map.get(alert_data[&quot;severity&quot;], &quot;3&quot;),
+            &quot;assignment_group&quot;: self._get_assignment_group(alert_data[&quot;severity&quot;]),
+            &quot;caller_id&quot;: &quot;soc_automation&quot;,
+            &quot;u_siem_event_id&quot;: alert_data.get(&quot;notable_id&quot;, &quot;&quot;),
+            &quot;u_mitre_technique&quot;: alert_data.get(&quot;mitre_technique&quot;, &quot;&quot;),
+            &quot;u_affected_hosts&quot;: &quot;, &quot;.join(alert_data.get(&quot;affected_hosts&quot;, [])),
+            &quot;u_iocs&quot;: json.dumps(alert_data.get(&quot;iocs&quot;, {}))
+        }
+
+        response = requests.post(
+            f&quot;{self.snow_url}/api/now/table/incident&quot;,
+            auth=self.auth,
+            headers=self.headers,
+            json=payload
+        )
+        result = response.json()[&quot;result&quot;]
+        return {
+            &quot;ticket_number&quot;: result[&quot;number&quot;],
+            &quot;sys_id&quot;: result[&quot;sys_id&quot;],
+            &quot;state&quot;: result[&quot;state&quot;]
+        }
+
+    def _build_description(self, alert_data):
+        return f&quot;&quot;&quot;
+SECURITY INCIDENT — Auto-generated from SIEM
+================================================
+Alert Rule:       {alert_data['rule_name']}
+SIEM Event ID:    {alert_data.get('notable_id', 'N/A')}
+Detection Time:   {alert_data['detection_time']}
+Severity:         {alert_data['severity'].upper()}
+MITRE ATT&amp;CK:    {alert_data.get('mitre_technique', 'N/A')}
+
+Source:           {alert_data.get('src', 'N/A')}
+Destination:      {alert_data.get('dest', 'N/A')}
+User:             {alert_data.get('user', 'N/A')}
+
+Initial Context:
+{alert_data.get('description', 'See SIEM for details.')}
+
+IOCs:
+{json.dumps(alert_data.get('iocs', {}), indent=2)}
+&quot;&quot;&quot;
+
+    def _get_assignment_group(self, severity):
+        if severity in (&quot;critical&quot;, &quot;high&quot;):
+            return &quot;SOC Tier 2&quot;
+        return &quot;SOC Tier 1&quot;
+
+    def update_incident(self, ticket_number, updates):
+        &quot;&quot;&quot;Update an existing incident&quot;&quot;&quot;
+        # First get sys_id from ticket number
+        response = requests.get(
+            f&quot;{self.snow_url}/api/now/table/incident&quot;,
+            auth=self.auth,
+            headers=self.headers,
+            params={&quot;sysparm_query&quot;: f&quot;number={ticket_number}&quot;, &quot;sysparm_limit&quot;: 1}
+        )
+        sys_id = response.json()[&quot;result&quot;][0][&quot;sys_id&quot;]
+
+        # Update
+        response = requests.patch(
+            f&quot;{self.snow_url}/api/now/table/incident/{sys_id}&quot;,
+            auth=self.auth,
+            headers=self.headers,
+            json=updates
+        )
+        return response.json()[&quot;result&quot;]
+
+    def add_work_note(self, ticket_number, note):
+        &quot;&quot;&quot;Add investigation note to incident&quot;&quot;&quot;
+        self.update_incident(ticket_number, {&quot;work_notes&quot;: note})
+
+    def escalate_incident(self, ticket_number, reason):
+        &quot;&quot;&quot;Escalate to next tier&quot;&quot;&quot;
+        self.update_incident(ticket_number, {
+            &quot;assignment_group&quot;: &quot;SOC Tier 3&quot;,
+            &quot;urgency&quot;: &quot;1&quot;,
+            &quot;work_notes&quot;: f&quot;ESCALATED: {reason}&quot;
+        })
+
+    def resolve_incident(self, ticket_number, resolution):
+        &quot;&quot;&quot;Resolve and close incident&quot;&quot;&quot;
+        self.update_incident(ticket_number, {
+            &quot;state&quot;: &quot;6&quot;,  # Resolved
+            &quot;close_code&quot;: &quot;Resolved&quot;,
+            &quot;close_notes&quot;: resolution,
+            &quot;u_incident_disposition&quot;: resolution.split(&quot;:&quot;)[0] if &quot;:&quot; in resolution else &quot;Resolved&quot;
+        })</code></pre>
+<h3 id="s-step-3-configure-thehive-for-security-focused-ticketing">Step 3: Configure TheHive for Security-Focused Ticketing</h3>
+<p><strong>TheHive Case Creation (alternative to ServiceNow):</strong></p>
+<pre tabindex="0"><code>import requests
+
+class TheHiveCaseManager:
+    def __init__(self, thehive_url, api_key):
+        self.url = thehive_url
+        self.headers = {
+            &quot;Authorization&quot;: f&quot;Bearer {api_key}&quot;,
+            &quot;Content-Type&quot;: &quot;application/json&quot;
+        }
+
+    def create_case(self, alert_data):
+        &quot;&quot;&quot;Create case in TheHive from SIEM alert&quot;&quot;&quot;
+        case = {
+            &quot;title&quot;: f&quot;[{alert_data['severity'].upper()}] {alert_data['rule_name']}&quot;,
+            &quot;description&quot;: self._build_markdown_description(alert_data),
+            &quot;severity&quot;: {&quot;critical&quot;: 4, &quot;high&quot;: 3, &quot;medium&quot;: 2, &quot;low&quot;: 1}.get(
+                alert_data[&quot;severity&quot;], 2
+            ),
+            &quot;tlp&quot;: 2,  # TLP:AMBER
+            &quot;pap&quot;: 2,  # PAP:AMBER
+            &quot;tags&quot;: [
+                alert_data.get(&quot;mitre_technique&quot;, &quot;&quot;),
+                alert_data.get(&quot;category&quot;, &quot;&quot;),
+                f&quot;source:{alert_data.get('src', 'unknown')}&quot;
+            ],
+            &quot;tasks&quot;: self._generate_tasks(alert_data[&quot;severity&quot;]),
+            &quot;customFields&quot;: {
+                &quot;siem-event-id&quot;: {&quot;string&quot;: alert_data.get(&quot;notable_id&quot;, &quot;&quot;)},
+                &quot;mitre-technique&quot;: {&quot;string&quot;: alert_data.get(&quot;mitre_technique&quot;, &quot;&quot;)},
+                &quot;detection-source&quot;: {&quot;string&quot;: &quot;Splunk ES&quot;}
+            }
+        }
+
+        response = requests.post(
+            f&quot;{self.url}/api/case&quot;,
+            headers=self.headers,
+            json=case
+        )
+        return response.json()
+
+    def _generate_tasks(self, severity):
+        &quot;&quot;&quot;Generate investigation tasks based on severity&quot;&quot;&quot;
+        tasks = [
+            {&quot;title&quot;: &quot;Initial Triage&quot;, &quot;group&quot;: &quot;Phase 1&quot;, &quot;description&quot;: &quot;Review SIEM alert and validate findings&quot;},
+            {&quot;title&quot;: &quot;IOC Enrichment&quot;, &quot;group&quot;: &quot;Phase 1&quot;, &quot;description&quot;: &quot;Enrich all IOCs with VT, AbuseIPDB&quot;},
+            {&quot;title&quot;: &quot;Scope Assessment&quot;, &quot;group&quot;: &quot;Phase 2&quot;, &quot;description&quot;: &quot;Determine affected systems and users&quot;},
+        ]
+        if severity in (&quot;critical&quot;, &quot;high&quot;):
+            tasks.extend([
+                {&quot;title&quot;: &quot;Containment Actions&quot;, &quot;group&quot;: &quot;Phase 2&quot;, &quot;description&quot;: &quot;Isolate affected systems&quot;},
+                {&quot;title&quot;: &quot;Evidence Collection&quot;, &quot;group&quot;: &quot;Phase 3&quot;, &quot;description&quot;: &quot;Preserve forensic artifacts&quot;},
+                {&quot;title&quot;: &quot;Eradication&quot;, &quot;group&quot;: &quot;Phase 3&quot;, &quot;description&quot;: &quot;Remove threat from environment&quot;},
+                {&quot;title&quot;: &quot;Recovery&quot;, &quot;group&quot;: &quot;Phase 4&quot;, &quot;description&quot;: &quot;Restore systems to normal operations&quot;},
+                {&quot;title&quot;: &quot;Post-Incident Review&quot;, &quot;group&quot;: &quot;Phase 4&quot;, &quot;description&quot;: &quot;Document lessons learned&quot;},
+            ])
+        else:
+            tasks.append(
+                {&quot;title&quot;: &quot;Resolution and Documentation&quot;, &quot;group&quot;: &quot;Phase 2&quot;, &quot;description&quot;: &quot;Document findings and close&quot;}
+            )
+        return tasks
+
+    def add_observable(self, case_id, ioc_type, ioc_value, description=&quot;&quot;):
+        &quot;&quot;&quot;Add IOC observable to case&quot;&quot;&quot;
+        observable = {
+            &quot;dataType&quot;: ioc_type,
+            &quot;data&quot;: ioc_value,
+            &quot;message&quot;: description,
+            &quot;tlp&quot;: 2,
+            &quot;ioc&quot;: True,
+            &quot;tags&quot;: [&quot;auto-extracted&quot;]
+        }
+        response = requests.post(
+            f&quot;{self.url}/api/case/{case_id}/artifact&quot;,
+            headers=self.headers,
+            json=observable
+        )
+        return response.json()</code></pre>
+<h3 id="s-step-4-implement-sla-tracking-and-escalation">Step 4: Implement SLA Tracking and Escalation</h3>
+<p><strong>Splunk SLA Monitoring Dashboard:</strong></p>
+<pre tabindex="0"><code>--- Active incidents approaching SLA breach
+index=servicenow sourcetype=&quot;snow:incident&quot; category=&quot;Security&quot; state IN (&quot;New&quot;, &quot;In Progress&quot;)
+| eval sla_minutes = case(
+    urgency=&quot;1&quot;, 15,
+    urgency=&quot;2&quot;, 30,
+    urgency=&quot;3&quot;, 120,
+    urgency=&quot;4&quot;, 480
+  )
+| eval age_minutes = round((now() - strptime(opened_at, &quot;%Y-%m-%d %H:%M:%S&quot;)) / 60, 0)
+| eval sla_remaining = sla_minutes - age_minutes
+| eval sla_status = case(
+    sla_remaining &lt; 0, &quot;BREACHED&quot;,
+    sla_remaining &lt; sla_minutes * 0.25, &quot;AT RISK&quot;,
+    1=1, &quot;ON TRACK&quot;
+  )
+| where sla_status IN (&quot;BREACHED&quot;, &quot;AT RISK&quot;)
+| sort sla_remaining
+| table number, short_description, urgency, assignment_group, assigned_to,
+        age_minutes, sla_minutes, sla_remaining, sla_status</code></pre>
+<p><strong>Auto-Escalation Logic:</strong></p>
+<pre tabindex="0"><code>def check_sla_breaches(ticket_manager):
+    &quot;&quot;&quot;Check for SLA breaches and auto-escalate&quot;&quot;&quot;
+    open_incidents = ticket_manager.get_open_incidents()
+
+    for incident in open_incidents:
+        age_minutes = (datetime.utcnow() - incident[&quot;opened_at&quot;]).total_seconds() / 60
+        sla_minutes = {&quot;1&quot;: 15, &quot;2&quot;: 30, &quot;3&quot;: 120, &quot;4&quot;: 480}[incident[&quot;urgency&quot;]]
+
+        if age_minutes &gt; sla_minutes and incident[&quot;state&quot;] == &quot;New&quot;:
+            ticket_manager.escalate_incident(
+                incident[&quot;number&quot;],
+                f&quot;SLA BREACH: {int(age_minutes)}min elapsed, {sla_minutes}min SLA. Auto-escalating.&quot;
+            )</code></pre>
+<h3 id="s-step-5-build-reporting-and-metrics">Step 5: Build Reporting and Metrics</h3>
+<pre tabindex="0"><code>--- Monthly incident metrics
+index=servicenow sourcetype=&quot;snow:incident&quot; category=&quot;Security&quot;
+opened_at &gt; &quot;2024-03-01&quot; opened_at &lt; &quot;2024-04-01&quot;
+| stats count AS total,
+        avg(eval((resolved_at - opened_at) / 3600)) AS avg_resolution_hours,
+        sum(eval(if(urgency=&quot;1&quot;, 1, 0))) AS critical,
+        sum(eval(if(urgency=&quot;2&quot;, 1, 0))) AS high,
+        sum(eval(if(urgency=&quot;3&quot;, 1, 0))) AS medium,
+        sum(eval(if(urgency=&quot;4&quot;, 1, 0))) AS low
+| eval avg_resolution = round(avg_resolution_hours, 1)
+
+--- SLA compliance rate
+index=servicenow sourcetype=&quot;snow:incident&quot; category=&quot;Security&quot; state=&quot;Resolved&quot;
+| eval sla_target = case(urgency=&quot;1&quot;, 4, urgency=&quot;2&quot;, 8, urgency=&quot;3&quot;, 24, urgency=&quot;4&quot;, 72)
+| eval resolution_hours = (resolved_at - opened_at) / 3600
+| eval sla_met = if(resolution_hours &lt;= sla_target, 1, 0)
+| stats sum(sla_met) AS met, count AS total
+| eval compliance_pct = round(met / total * 100, 1)</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>Incident Ticket</strong></td>
+<td>Formal tracking record for a confirmed security incident with lifecycle management</td>
+</tr>
+<tr>
+<td><strong>SLA</strong></td>
+<td>Service Level Agreement defining maximum response and resolution times by severity</td>
+</tr>
+<tr>
+<td><strong>Escalation Path</strong></td>
+<td>Defined routing from Tier 1 to Tier 2/3 based on severity, time elapsed, or analyst request</td>
+</tr>
+<tr>
+<td><strong>Disposition</strong></td>
+<td>Final classification of a closed incident (true positive, false positive, duplicate, policy violation)</td>
+</tr>
+<tr>
+<td><strong>MTTR</strong></td>
+<td>Mean Time to Resolve — average time from ticket creation to resolution across all incidents</td>
+</tr>
+<tr>
+<td><strong>Case Management</strong></td>
+<td>Structured approach to managing complex incidents with tasks, observables, and audit trails</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>ServiceNow ITSM</strong>: Enterprise IT service management platform with security incident module and SLA tracking</li>
+<li><strong>Jira Service Management</strong>: Atlassian&#39;s service management platform with customizable incident workflows</li>
+<li><strong>TheHive</strong>: Open-source security incident response platform with case management and Cortex integration</li>
+<li><strong>PagerDuty</strong>: On-call management and incident notification platform for SOC analyst alerting</li>
+<li><strong>Splunk ITSI</strong>: IT Service Intelligence module for SLA tracking and service health dashboards</li>
+</ul>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<ul>
+<li><strong>SIEM-to-Ticket Automation</strong>: Auto-create ServiceNow ticket for every critical/high notable event in Splunk ES</li>
+<li><strong>Multi-Team Coordination</strong>: Route malware incidents to SOC for triage, IT for remediation, Legal for notification</li>
+<li><strong>Compliance Documentation</strong>: Generate incident reports from ticket data for PCI DSS, HIPAA audit evidence</li>
+<li><strong>On-Call Alerting</strong>: Page on-call analyst via PagerDuty when critical ticket created after hours</li>
+<li><strong>Post-Incident Review</strong>: Query closed tickets to identify recurring incident types and systemic gaps</li>
+</ul>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>INCIDENT TICKET — INC0012567
+━━━━━━━━━━━━━━━━━━━━━━━━━━━
+Title:        [SEC] Cobalt Strike C2 Beacon Detected — WORKSTATION-042
+Category:     Security &gt; Malware Infection
+Severity:     Critical (P1)
+SLA:          Response: 15 min | Resolution: 4 hours
+
+Timeline:
+  14:23  Ticket created (auto from Splunk ES NE-2024-08921)
+  14:25  Assigned to analyst_jdoe (Tier 2)
+  14:28  Work note: &quot;VT confirms Cobalt Strike beacon, hash a1b2c3...&quot;
+  14:35  Work note: &quot;Host isolated via CrowdStrike, C2 domain blocked&quot;
+  15:00  Work note: &quot;Enterprise IOC scan — 2 additional hosts found&quot;
+  15:30  Escalated to Tier 3 for forensic analysis
+  16:00  Work note: &quot;All affected hosts contained and cleaned&quot;
+  18:00  Resolved: &quot;Malware eradicated, systems restored, monitoring for 72h&quot;
+
+Metrics:
+  Time to Acknowledge: 2 minutes
+  Time to Contain:     12 minutes
+  Time to Resolve:     3 hours 37 minutes
+  SLA Status:          MET (within 4-hour resolution target)</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/soc-operations">SOC operations</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>implementing-ticketing-system-for-incidents</code></li>
+<li>MITRE ATT&amp;CK: T1078, T1685.002, T1685.005, T1566</li>
+<li>NIST CSF: DE.CM-01, DE.AE-02, RS.MA-01, DE.AE-06</li>
+<li>Tools: <a href="/wiki/security-tools#t-servicenow-itsm">ServiceNow ITSM</a>, <a href="/wiki/security-tools#t-jira-service-management">Jira Service Management</a>, <a href="/wiki/security-tools#t-thehive">TheHive</a>, <a href="/wiki/security-tools#t-pagerduty">PagerDuty</a>, <a href="/wiki/security-tools#t-splunk-itsi">Splunk ITSI</a></li>
+<li><a href="/skills/implementing-ticketing-system-for-incidents/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/building-soc-escalation-matrix">Building SOC Escalation Matrix</a></li><li><a href="/wiki/guides/building-vulnerability-dashboard-with-defectdojo">Building Vulnerability Dashboard with DefectDojo</a></li><li><a href="/wiki/guides/implementing-vulnerability-remediation-sla">Implementing Vulnerability Remediation SLA</a></li><li><a href="/wiki/guides/analyzing-dns-logs-for-exfiltration">Analyzing DNS Logs for Exfiltration</a></li><li><a href="/wiki/guides/analyzing-windows-event-logs-in-splunk">Analyzing Windows Event Logs in Splunk</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

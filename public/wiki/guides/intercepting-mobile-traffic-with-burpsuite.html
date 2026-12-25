@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Intercepting Mobile Traffic with Burp Suite | risks.dev</title>
+<meta name="description" content="Intercepts and analyzes HTTP/HTTPS traffic from mobile applications using Burp Suite proxy to identify insecure API communications, authentication...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/intercepting-mobile-traffic-with-burpsuite">
+<meta property="og:title" content="Intercepting Mobile Traffic with Burp Suite | risks.dev">
+<meta property="og:description" content="Intercepts and analyzes HTTP/HTTPS traffic from mobile applications using Burp Suite proxy to identify insecure API communications, authentication...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/intercepting-mobile-traffic-with-burpsuite">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/mobile-security">Mobile security</a></nav>
+<h1>Intercepting Mobile Traffic with Burp Suite</h1>
+<p class="lead">Intercepts and analyzes HTTP/HTTPS traffic from mobile applications using Burp Suite proxy to identify insecure API communications, authentication flaws, data leakage, and server-side vulnerabilities. Use when performing mobile application penetration testing, assessing API security, or evaluating client-server communication patterns. Activates for requests involving mobile traffic interception, Burp Suite mobile proxy, API security testing, or mobile HTTPS analysis.</p>
+<p class="notice"><strong>Authorized testing only.</strong> This guide covers attack or security testing techniques. Use it only on systems you own or have written permission to test.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-pitfalls">Common Pitfalls</a></li></ul></details>
+<h2 id="s-when-to-use">When to Use</h2>
+<p>Use this skill when:</p>
+<ul>
+<li>Testing mobile application API endpoints for authentication, authorization, and injection vulnerabilities</li>
+<li>Analyzing data transmitted between mobile apps and backend servers during penetration tests</li>
+<li>Evaluating certificate pinning implementations and their bypass difficulty</li>
+<li>Identifying sensitive data leakage in mobile network traffic</li>
+</ul>
+<p><strong>Do not use</strong> this skill to intercept traffic from applications you are not authorized to test -- traffic interception without authorization violates computer fraud laws.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Burp Suite Professional or Community Edition installed on testing workstation</li>
+<li>Android device/emulator or iOS device on the same network as Burp Suite host</li>
+<li>Burp Suite CA certificate installed on the target device</li>
+<li>For Android 7+: Network security config modification or Magisk module for system CA trust</li>
+<li>For SSL pinning bypass: Frida + Objection or custom Frida scripts</li>
+<li>Wi-Fi network where proxy configuration is possible</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-configure-burp-suite-proxy-listener">Step 1: Configure Burp Suite Proxy Listener</h3>
+<pre tabindex="0"><code>Burp Suite &gt; Proxy &gt; Options &gt; Proxy Listeners:
+- Bind to address: All interfaces (or specific IP)
+- Bind to port: 8080
+- Enable &quot;Support invisible proxying&quot;</code></pre>
+<p>Verify the listener is active and note the workstation&#39;s IP address on the shared network.</p>
+<h3 id="s-step-2-configure-mobile-device-proxy">Step 2: Configure Mobile Device Proxy</h3>
+<p><strong>Android:</strong></p>
+<pre tabindex="0"><code>Settings &gt; Wi-Fi &gt; [Network] &gt; Advanced &gt; Manual Proxy
+- Host: &lt;burp_workstation_ip&gt;
+- Port: 8080</code></pre>
+<p><strong>iOS:</strong></p>
+<pre tabindex="0"><code>Settings &gt; Wi-Fi &gt; [Network] &gt; Configure Proxy &gt; Manual
+- Server: &lt;burp_workstation_ip&gt;
+- Port: 8080</code></pre>
+<h3 id="s-step-3-install-burp-suite-ca-certificate">Step 3: Install Burp Suite CA Certificate</h3>
+<p><strong>Android (below API 24):</strong></p>
+<pre tabindex="0"><code># Export Burp CA from Proxy &gt; Options &gt; Import/Export CA Certificate
+# Transfer to device and install via Settings &gt; Security &gt; Install from storage</code></pre>
+<p><strong>Android (API 24+ / Android 7+):</strong>
+Apps targeting API 24+ do not trust user-installed CAs by default. Options:</p>
+<pre tabindex="0"><code># Option A: Modify app's network_security_config.xml (requires APK rebuild)
+# Add to res/xml/network_security_config.xml:
+# &lt;network-security-config&gt;
+#   &lt;debug-overrides&gt;
+#     &lt;trust-anchors&gt;
+#       &lt;certificates src=&quot;user&quot; /&gt;
+#     &lt;/trust-anchors&gt;
+#   &lt;/debug-overrides&gt;
+# &lt;/network-security-config&gt;
+
+# Option B: Install as system CA (rooted device)
+openssl x509 -inform DER -in burp-ca.der -out burp-ca.pem
+HASH=$(openssl x509 -inform PEM -subject_hash_old -in burp-ca.pem | head -1)
+cp burp-ca.pem &quot;$HASH.0&quot;
+adb push &quot;$HASH.0&quot; /system/etc/security/cacerts/
+adb shell chmod 644 /system/etc/security/cacerts/$HASH.0
+
+# Option C: Magisk module (MagiskTrustUserCerts)</code></pre>
+<p><strong>iOS:</strong></p>
+<pre tabindex="0"><code>1. Navigate to http://&lt;burp_ip&gt;:8080 in Safari
+2. Download Burp CA certificate
+3. Settings &gt; General &gt; VPN &amp; Device Management &gt; Install profile
+4. Settings &gt; General &gt; About &gt; Certificate Trust Settings &gt; Enable full trust</code></pre>
+<h3 id="s-step-4-intercept-and-analyze-traffic">Step 4: Intercept and Analyze Traffic</h3>
+<p>With proxy configured, open the target app and navigate through its functionality:</p>
+<p><strong>Burp Suite &gt; Proxy &gt; HTTP History</strong>: Review all captured requests and responses.</p>
+<p>Key areas to analyze:</p>
+<ul>
+<li><strong>Authentication tokens</strong>: JWT structure, token expiration, refresh mechanisms</li>
+<li><strong>API endpoints</strong>: RESTful paths, GraphQL queries, parameter patterns</li>
+<li><strong>Sensitive data in transit</strong>: PII, credentials, financial data</li>
+<li><strong>Response headers</strong>: Security headers (HSTS, CSP, X-Frame-Options)</li>
+<li><strong>Error responses</strong>: Stack traces, debug information, internal paths</li>
+</ul>
+<h3 id="s-step-5-test-api-vulnerabilities-using-burp-repeater">Step 5: Test API Vulnerabilities Using Burp Repeater</h3>
+<p>Forward intercepted requests to Repeater for manual testing:</p>
+<pre tabindex="0"><code>Right-click request &gt; Send to Repeater
+
+Test categories:
+- Authentication bypass: Remove/modify auth tokens
+- IDOR: Modify user IDs, object references
+- Injection: SQL injection, NoSQL injection in parameters
+- Rate limiting: Rapid request replay for brute force assessment
+- Business logic: Modify prices, quantities, permissions in requests</code></pre>
+<h3 id="s-step-6-automate-testing-with-burp-scanner">Step 6: Automate Testing with Burp Scanner</h3>
+<pre tabindex="0"><code>Right-click request &gt; Do active scan (Professional only)
+
+Scanner checks:
+- SQL injection (error-based, blind, time-based)
+- XSS (reflected, stored)
+- Command injection
+- Path traversal
+- XML/JSON injection
+- Authentication flaws</code></pre>
+<h3 id="s-step-7-handle-certificate-pinning">Step 7: Handle Certificate Pinning</h3>
+<p>If traffic is not visible due to certificate pinning:</p>
+<pre tabindex="0"><code># Frida-based bypass (generic)
+frida -U -f com.target.app -l ssl-pinning-bypass.js
+
+# Objection bypass
+objection --gadget com.target.app explore
+ios sslpinning disable  # or
+android sslpinning disable</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>MITM Proxy</strong></td>
+<td>Man-in-the-middle proxy that terminates and re-establishes TLS connections to inspect encrypted traffic</td>
+</tr>
+<tr>
+<td><strong>Certificate Pinning</strong></td>
+<td>Client-side validation that restricts accepted server certificates beyond the OS trust store</td>
+</tr>
+<tr>
+<td><strong>Network Security Config</strong></td>
+<td>Android XML configuration controlling app trust anchors, cleartext traffic policy, and certificate pinning</td>
+</tr>
+<tr>
+<td><strong>Invisible Proxying</strong></td>
+<td>Burp feature handling non-proxy-aware clients that don&#39;t send CONNECT requests</td>
+</tr>
+<tr>
+<td><strong>IDOR</strong></td>
+<td>Insecure Direct Object Reference -- accessing resources by manipulating identifiers without authorization checks</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>Burp Suite Professional</strong>: Full-featured web application security testing proxy with active scanner</li>
+<li><strong>Burp Suite Community</strong>: Free version with manual interception and basic tools</li>
+<li><strong>Frida</strong>: Dynamic instrumentation for runtime SSL pinning bypass</li>
+<li><strong>mitmproxy</strong>: Open-source alternative to Burp Suite for programmatic traffic analysis</li>
+<li><strong>Charles Proxy</strong>: Alternative HTTP proxy with mobile-friendly certificate installation</li>
+</ul>
+<h2 id="s-common-pitfalls">Common Pitfalls</h2>
+<ul>
+<li><strong>Android 7+ CA trust</strong>: User-installed certificates are not trusted by apps targeting API 24+. Must use system CA installation or app modification.</li>
+<li><strong>Certificate transparency</strong>: Some apps use Certificate Transparency logs to detect MITM. Check for CT enforcement in the app.</li>
+<li><strong>Non-HTTP protocols</strong>: Burp Suite only handles HTTP/HTTPS. Use Wireshark for WebSocket, MQTT, gRPC, or custom binary protocols.</li>
+<li><strong>VPN-based apps</strong>: Apps using VPN tunnels bypass device proxy settings. May need iptables rules on a rooted device to redirect traffic.</li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/mobile-security">Mobile security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>intercepting-mobile-traffic-with-burpsuite</code></li>
+<li>MITRE ATT&amp;CK: T1059, T1056, T1036, T1078</li>
+<li>NIST CSF: PR.PS-01, PR.AA-05, ID.RA-01, DE.CM-09</li>
+<li>Tools: <a href="/wiki/security-tools#t-burp-suite-professional">Burp Suite Professional</a>, <a href="/wiki/security-tools#t-burp-suite-community">Burp Suite Community</a>, <a href="/wiki/security-tools#t-frida">Frida</a>, <a href="/wiki/security-tools#t-mitmproxy">mitmproxy</a>, <a href="/wiki/security-tools#t-charles-proxy">Charles Proxy</a></li>
+<li><a href="/skills/intercepting-mobile-traffic-with-burpsuite/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/detecting-mobile-malware-behavior">Detecting Mobile Malware Behavior</a></li><li><a href="/wiki/guides/exploiting-deeplink-vulnerabilities">Exploiting Deep Link Vulnerabilities</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/exploiting-insecure-data-storage-in-mobile">Exploiting Insecure Data Storage in Mobile</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/performing-mobile-app-certificate-pinning-bypass">Performing Mobile App Certificate Pinning Bypass</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/testing-mobile-api-authentication">Testing Mobile API Authentication</a> <span class="badge">Authorized testing</span></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

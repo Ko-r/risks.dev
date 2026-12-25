@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Implementing Envelope Encryption with AWS KMS | risks.dev</title>
+<meta name="description" content="Implements envelope encryption with AWS KMS, encrypting data locally with a data encryption key (DEK) and protecting that DEK with a KMS-managed key...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/implementing-envelope-encryption-with-aws-kms">
+<meta property="og:title" content="Implementing Envelope Encryption with AWS KMS | risks.dev">
+<meta property="og:description" content="Implements envelope encryption with AWS KMS, encrypting data locally with a data encryption key (DEK) and protecting that DEK with a KMS-managed key...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/implementing-envelope-encryption-with-aws-kms">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/cryptography">Cryptography</a></nav>
+<h1>Implementing Envelope Encryption with AWS KMS</h1>
+<p class="lead">Implements envelope encryption with AWS KMS, encrypting data locally with a data encryption key (DEK) and protecting that DEK with a KMS-managed key (KEK), covering the encrypt/decrypt flow, KMS key types, and security validation criteria. Use when designing key management for encrypting large or numerous data objects on AWS, or when reducing direct KMS API call volume.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-objectives">Objectives</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-security-considerations">Security Considerations</a></li><li><a href="#s-validation-criteria">Validation Criteria</a></li></ul></details>
+<h2 id="s-overview">Overview</h2>
+<p>Envelope encryption is a strategy where data is encrypted with a data encryption key (DEK), and the DEK itself is encrypted with a master key (KEK) managed by AWS KMS. This approach allows encrypting large volumes of data locally while keeping the master key secure in a hardware security module (HSM) managed by AWS. This skill covers implementing envelope encryption using AWS KMS GenerateDataKey API.</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When deploying or configuring implementing envelope encryption with aws kms capabilities in your environment</li>
+<li>When establishing security controls aligned to compliance requirements</li>
+<li>When building or improving security architecture for this domain</li>
+<li>When conducting security assessments that require this implementation</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Familiarity with cryptography concepts and tools</li>
+<li>Access to a test or lab environment for safe execution</li>
+<li>Python 3.8+ with required dependencies installed</li>
+<li>Appropriate authorization for any testing activities</li>
+</ul>
+<h2 id="s-objectives">Objectives</h2>
+<ul>
+<li>Understand the envelope encryption pattern and its advantages</li>
+<li>Generate data encryption keys using AWS KMS GenerateDataKey</li>
+<li>Encrypt/decrypt data locally using DEKs</li>
+<li>Store encrypted DEK alongside ciphertext</li>
+<li>Implement key caching to reduce KMS API calls</li>
+<li>Handle key rotation with automatic re-encryption</li>
+<li>Implement multi-region encryption for disaster recovery</li>
+</ul>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<h3 id="s-envelope-encryption-flow">Envelope Encryption Flow</h3>
+<ol>
+<li>Call <code>kms:GenerateDataKey</code> to get plaintext DEK + encrypted DEK</li>
+<li>Use plaintext DEK to encrypt data locally (AES-256-GCM)</li>
+<li>Store encrypted DEK alongside ciphertext</li>
+<li>Discard plaintext DEK from memory</li>
+<li>For decryption: call <code>kms:Decrypt</code> on encrypted DEK, then decrypt data</li>
+</ol>
+<h3 id="s-advantages-over-direct-kms-encryption">Advantages Over Direct KMS Encryption</h3>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Aspect</th>
+<th>Direct KMS</th>
+<th>Envelope Encryption</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Max data size</td>
+<td>4 KB</td>
+<td>Unlimited</td>
+</tr>
+<tr>
+<td>Latency</td>
+<td>Network round-trip per operation</td>
+<td>Local encryption</td>
+</tr>
+<tr>
+<td>Cost</td>
+<td>$0.03/10,000 requests</td>
+<td>Fewer KMS requests</td>
+</tr>
+<tr>
+<td>Offline</td>
+<td>Not possible</td>
+<td>Yes (with cached DEKs)</td>
+</tr>
+</tbody></table></div>
+<h3 id="s-kms-key-types">KMS Key Types</h3>
+<ul>
+<li><strong>AWS Managed</strong>: AWS creates and manages (<code>aws/s3</code>, <code>aws/ebs</code>)</li>
+<li><strong>Customer Managed</strong>: You create and manage policies</li>
+<li><strong>Custom Key Store</strong>: Backed by CloudHSM cluster</li>
+</ul>
+<h2 id="s-security-considerations">Security Considerations</h2>
+<ul>
+<li>Never store plaintext DEK; only keep encrypted DEK</li>
+<li>Use key policies to restrict who can call GenerateDataKey and Decrypt</li>
+<li>Enable AWS CloudTrail logging for all KMS API calls</li>
+<li>Implement key rotation (automatic annual rotation for CMKs)</li>
+<li>Use encryption context for authenticated encryption metadata</li>
+<li>Handle KMS throttling with exponential backoff</li>
+</ul>
+<h2 id="s-validation-criteria">Validation Criteria</h2>
+<ul>
+<li><input disabled="" type="checkbox"> GenerateDataKey returns plaintext and encrypted DEK</li>
+<li><input disabled="" type="checkbox"> Data encrypts correctly with plaintext DEK using AES-256-GCM</li>
+<li><input disabled="" type="checkbox"> Encrypted DEK can be decrypted via KMS Decrypt API</li>
+<li><input disabled="" type="checkbox"> Decrypted DEK recovers the original data</li>
+<li><input disabled="" type="checkbox"> Plaintext DEK is wiped from memory after use</li>
+<li><input disabled="" type="checkbox"> Encryption context is validated during decryption</li>
+<li><input disabled="" type="checkbox"> Key rotation re-encrypts DEKs with new master key</li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/cryptography">Cryptography</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>implementing-envelope-encryption-with-aws-kms</code></li>
+<li>MITRE ATT&amp;CK: T1600, T1573, T1553, T1078.004, T1530</li>
+<li>NIST CSF: PR.DS-01, PR.DS-02, PR.DS-10</li>
+<li><a href="/skills/implementing-envelope-encryption-with-aws-kms/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/implementing-aws-nitro-enclave-security">Implementing AWS Nitro Enclave Security</a></li><li><a href="/wiki/guides/configuring-hsm-for-key-storage">Configuring HSM for Key Storage</a></li><li><a href="/wiki/guides/implementing-rsa-key-pair-management">Implementing RSA Key Pair Management</a></li><li><a href="/wiki/guides/performing-ssl-certificate-lifecycle-management">Performing SSL Certificate Lifecycle Management</a></li><li><a href="/wiki/guides/performing-hardware-security-module-integration">Performing Hardware Security Module Integration</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

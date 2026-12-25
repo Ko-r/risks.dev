@@ -1,0 +1,378 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Building IOC Defanging and Sharing Pipeline | risks.dev</title>
+<meta name="description" content="Build an automated pipeline that ingests raw IOCs (URLs, IPs, domains, emails), normalizes and deduplicates them, then produces defanged renderings for...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/building-ioc-defanging-and-sharing-pipeline">
+<meta property="og:title" content="Building IOC Defanging and Sharing Pipeline | risks.dev">
+<meta property="og:description" content="Build an automated pipeline that ingests raw IOCs (URLs, IPs, domains, emails), normalizes and deduplicates them, then produces defanged renderings for...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/building-ioc-defanging-and-sharing-pipeline">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/threat-intelligence">Threat intelligence</a></nav>
+<h1>Building IOC Defanging and Sharing Pipeline</h1>
+<p class="lead">Build an automated pipeline that ingests raw IOCs (URLs, IPs, domains, emails), normalizes and deduplicates them, then produces defanged renderings for safe human reading alongside canonical STIX 2.1 bundles distributed via TAXII servers, MISP, or email reports. Use when preparing indicators of compromise for safe analyst sharing or automating threat intel distribution to TAXII/MISP feeds.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-validation-criteria">Validation Criteria</a></li><li><a href="#s-references">References</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 19, 2026: added imports that a Python sample needs to run.</p>
+</blockquote>
+<h2 id="s-overview">Overview</h2>
+<p>IOC defanging modifies potentially malicious indicators (URLs, IP addresses, domains, email addresses) to prevent accidental clicks or execution while preserving readability for analysis and sharing. This skill covers building an automated pipeline that ingests raw IOCs from multiple sources, normalizes and deduplicates them, applies defanging for safe human consumption, converts them to STIX 2.1 format for machine consumption, and distributes through TAXII servers, MISP instances, and email reports.</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When deploying or configuring building ioc defanging and sharing pipeline capabilities in your environment</li>
+<li>When establishing security controls aligned to compliance requirements</li>
+<li>When building or improving security architecture for this domain</li>
+<li>When conducting security assessments that require this implementation</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Python 3.9+ with <code>defang</code>, <code>ioc-fanger</code>, <code>stix2</code>, <code>requests</code>, <code>validators</code> libraries</li>
+<li>MISP instance or TAXII server for automated sharing</li>
+<li>Understanding of IOC types: IPv4/IPv6, domains, URLs, email addresses, file hashes</li>
+<li>Familiarity with STIX 2.1 Indicator patterns and TLP marking definitions</li>
+<li>Access to threat intelligence feeds for IOC ingestion</li>
+</ul>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<h3 id="s-ioc-defanging-standards">IOC Defanging Standards</h3>
+<p>Defanging replaces active protocol and domain components to prevent execution: <code>http://</code> becomes <code>hxxp://</code>, <code>https://</code> becomes <code>hxxps://</code>, dots in domains/IPs become <code>[.]</code>, <code>@</code> in emails becomes <code>[@]</code>. This is critical for sharing IOCs in reports, emails, Slack channels, and paste sites where auto-linking could trigger network connections to malicious infrastructure.</p>
+<h3 id="s-ioc-normalization">IOC Normalization</h3>
+<p>Raw IOCs from different sources come in inconsistent formats. Normalization involves converting to lowercase, removing trailing slashes and whitespace, extracting domains from URLs, resolving URL encoding, validating format correctness, and deduplicating across sources.</p>
+<h3 id="s-stix-2-1-indicator-patterns">STIX 2.1 Indicator Patterns</h3>
+<p>STIX patterns express IOCs in a standardized format: <code>[ipv4-addr:value = '203.0.113.1']</code>, <code>[domain-name:value = 'malicious.example.com']</code>, <code>[url:value = 'http://evil.com/payload']</code>, <code>[file:hashes.'SHA-256' = 'abc123...']</code>. Each indicator includes valid_from, indicator_types, confidence, and optional TLP markings.</p>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-build-ioc-extraction-and-normalization">Step 1: Build IOC Extraction and Normalization</h3>
+<pre tabindex="0"><code>import re
+import hashlib
+from urllib.parse import urlparse, unquote
+from datetime import datetime
+
+class IOCExtractor:
+    &quot;&quot;&quot;Extract and normalize IOCs from text.&quot;&quot;&quot;
+
+    PATTERNS = {
+        &quot;ipv4&quot;: r'\b(?:(?:25[0-5]|2[0-4]\d|1\d{2}|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d{2}|[1-9]?\d)\b',
+        &quot;domain&quot;: r'\b(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,}\b',
+        &quot;url&quot;: r'https?://[^\s&lt;&gt;&quot;{}|\\^`\[\]]+',
+        &quot;email&quot;: r'\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}\b',
+        &quot;md5&quot;: r'\b[a-fA-F0-9]{32}\b',
+        &quot;sha1&quot;: r'\b[a-fA-F0-9]{40}\b',
+        &quot;sha256&quot;: r'\b[a-fA-F0-9]{64}\b',
+    }
+
+    WHITELIST_DOMAINS = {
+        &quot;google.com&quot;, &quot;microsoft.com&quot;, &quot;amazon.com&quot;, &quot;github.com&quot;,
+        &quot;cloudflare.com&quot;, &quot;akamai.com&quot;, &quot;example.com&quot;,
+    }
+
+    def extract_from_text(self, text):
+        &quot;&quot;&quot;Extract all IOC types from free text.&quot;&quot;&quot;
+        # Refang any already-defanged indicators first
+        text = self._refang(text)
+        iocs = {&quot;ipv4&quot;: set(), &quot;domain&quot;: set(), &quot;url&quot;: set(),
+                &quot;email&quot;: set(), &quot;md5&quot;: set(), &quot;sha1&quot;: set(), &quot;sha256&quot;: set()}
+
+        for ioc_type, pattern in self.PATTERNS.items():
+            matches = re.findall(pattern, text)
+            for match in matches:
+                normalized = self._normalize(match, ioc_type)
+                if normalized and not self._is_whitelisted(normalized, ioc_type):
+                    iocs[ioc_type].add(normalized)
+
+        # Remove domains that are part of URLs
+        url_domains = set()
+        for url in iocs[&quot;url&quot;]:
+            parsed = urlparse(url)
+            url_domains.add(parsed.netloc)
+        iocs[&quot;domain&quot;] -= url_domains
+
+        total = sum(len(v) for v in iocs.values())
+        print(f&quot;[+] Extracted {total} unique IOCs from text&quot;)
+        return {k: sorted(v) for k, v in iocs.items()}
+
+    def _refang(self, text):
+        &quot;&quot;&quot;Convert defanged indicators back to active form.&quot;&quot;&quot;
+        text = text.replace(&quot;hxxp://&quot;, &quot;http://&quot;).replace(&quot;hxxps://&quot;, &quot;https://&quot;)
+        text = text.replace(&quot;[.]&quot;, &quot;.&quot;).replace(&quot;[@]&quot;, &quot;@&quot;)
+        text = text.replace(&quot;[://]&quot;, &quot;://&quot;).replace(&quot;(.)&quot;, &quot;.&quot;)
+        return text
+
+    def _normalize(self, value, ioc_type):
+        &quot;&quot;&quot;Normalize an IOC value.&quot;&quot;&quot;
+        value = value.strip().lower()
+        if ioc_type == &quot;url&quot;:
+            value = unquote(value).rstrip(&quot;/&quot;)
+        elif ioc_type == &quot;domain&quot;:
+            value = value.rstrip(&quot;.&quot;)
+        return value
+
+    def _is_whitelisted(self, value, ioc_type):
+        &quot;&quot;&quot;Check if IOC is in whitelist.&quot;&quot;&quot;
+        if ioc_type == &quot;domain&quot;:
+            return value in self.WHITELIST_DOMAINS
+        if ioc_type == &quot;url&quot;:
+            parsed = urlparse(value)
+            return parsed.netloc in self.WHITELIST_DOMAINS
+        return False
+
+extractor = IOCExtractor()
+sample_text = &quot;&quot;&quot;
+Malware C2: hxxps://evil-domain[.]com/beacon
+Drops payload from 192.168.1.100 and contacts 10[.]0[.]0[.]1
+SHA256: 275a021bbfb6489e54d471899f7db9d1663fc695ec2fe2a2c4538aabf651fd0f
+Phishing email from attacker[@]phishing-domain[.]com
+&quot;&quot;&quot;
+iocs = extractor.extract_from_text(sample_text)</code></pre>
+<h3 id="s-step-2-defanging-engine">Step 2: Defanging Engine</h3>
+<pre tabindex="0"><code>class IOCDefanger:
+    &quot;&quot;&quot;Defang IOCs for safe sharing in reports and communications.&quot;&quot;&quot;
+
+    def defang_url(self, url):
+        return url.replace(&quot;http://&quot;, &quot;hxxp://&quot;).replace(&quot;https://&quot;, &quot;hxxps://&quot;).replace(&quot;.&quot;, &quot;[.]&quot;)
+
+    def defang_domain(self, domain):
+        return domain.replace(&quot;.&quot;, &quot;[.]&quot;)
+
+    def defang_ip(self, ip):
+        return ip.replace(&quot;.&quot;, &quot;[.]&quot;)
+
+    def defang_email(self, email):
+        return email.replace(&quot;@&quot;, &quot;[@]&quot;).replace(&quot;.&quot;, &quot;[.]&quot;)
+
+    def defang_all(self, iocs):
+        &quot;&quot;&quot;Defang all IOCs in a dictionary.&quot;&quot;&quot;
+        defanged = {}
+        for ioc_type, values in iocs.items():
+            if ioc_type == &quot;url&quot;:
+                defanged[ioc_type] = [self.defang_url(v) for v in values]
+            elif ioc_type == &quot;domain&quot;:
+                defanged[ioc_type] = [self.defang_domain(v) for v in values]
+            elif ioc_type == &quot;ipv4&quot;:
+                defanged[ioc_type] = [self.defang_ip(v) for v in values]
+            elif ioc_type == &quot;email&quot;:
+                defanged[ioc_type] = [self.defang_email(v) for v in values]
+            else:
+                defanged[ioc_type] = values  # Hashes don't need defanging
+        return defanged
+
+    def generate_sharing_report(self, iocs, defanged, report_name=&quot;IOC Report&quot;):
+        &quot;&quot;&quot;Generate a human-readable defanged IOC report.&quot;&quot;&quot;
+        report = f&quot;# {report_name}\n&quot;
+        report += f&quot;Generated: {datetime.now().isoformat()}\n\n&quot;
+
+        for ioc_type in [&quot;url&quot;, &quot;domain&quot;, &quot;ipv4&quot;, &quot;email&quot;, &quot;sha256&quot;, &quot;sha1&quot;, &quot;md5&quot;]:
+            values = defanged.get(ioc_type, [])
+            if values:
+                report += f&quot;## {ioc_type.upper()} ({len(values)})\n&quot;
+                for v in values:
+                    report += f&quot;- `{v}`\n&quot;
+                report += &quot;\n&quot;
+
+        return report
+
+defanger = IOCDefanger()
+defanged = defanger.defang_all(iocs)
+report = defanger.generate_sharing_report(iocs, defanged, &quot;Malware Campaign IOCs&quot;)
+print(report)</code></pre>
+<h3 id="s-step-3-convert-to-stix-2-1-format">Step 3: Convert to STIX 2.1 Format</h3>
+<pre tabindex="0"><code>from stix2 import Indicator, Bundle, TLP_WHITE, TLP_GREEN, TLP_AMBER
+from datetime import datetime
+
+class STIXConverter:
+    &quot;&quot;&quot;Convert raw IOCs to STIX 2.1 Indicator objects.&quot;&quot;&quot;
+
+    TLP_MAP = {&quot;white&quot;: TLP_WHITE, &quot;green&quot;: TLP_GREEN, &quot;amber&quot;: TLP_AMBER}
+
+    def iocs_to_stix(self, iocs, tlp=&quot;green&quot;, confidence=75):
+        &quot;&quot;&quot;Convert IOC dictionary to STIX 2.1 bundle.&quot;&quot;&quot;
+        stix_objects = []
+        marking = self.TLP_MAP.get(tlp, TLP_GREEN)
+
+        for ip in iocs.get(&quot;ipv4&quot;, []):
+            stix_objects.append(Indicator(
+                name=f&quot;Malicious IP: {ip}&quot;,
+                pattern=f&quot;[ipv4-addr:value = '{ip}']&quot;,
+                pattern_type=&quot;stix&quot;,
+                valid_from=datetime.now(),
+                indicator_types=[&quot;malicious-activity&quot;],
+                confidence=confidence,
+                object_marking_refs=[marking],
+            ))
+
+        for domain in iocs.get(&quot;domain&quot;, []):
+            stix_objects.append(Indicator(
+                name=f&quot;Malicious Domain: {domain}&quot;,
+                pattern=f&quot;[domain-name:value = '{domain}']&quot;,
+                pattern_type=&quot;stix&quot;,
+                valid_from=datetime.now(),
+                indicator_types=[&quot;malicious-activity&quot;],
+                confidence=confidence,
+                object_marking_refs=[marking],
+            ))
+
+        for url in iocs.get(&quot;url&quot;, []):
+            escaped = url.replace(&quot;'&quot;, &quot;\\'&quot;)
+            stix_objects.append(Indicator(
+                name=f&quot;Malicious URL: {url[:60]}&quot;,
+                pattern=f&quot;[url:value = '{escaped}']&quot;,
+                pattern_type=&quot;stix&quot;,
+                valid_from=datetime.now(),
+                indicator_types=[&quot;malicious-activity&quot;],
+                confidence=confidence,
+                object_marking_refs=[marking],
+            ))
+
+        for sha256 in iocs.get(&quot;sha256&quot;, []):
+            stix_objects.append(Indicator(
+                name=f&quot;Malicious File Hash: {sha256[:16]}...&quot;,
+                pattern=f&quot;[file:hashes.'SHA-256' = '{sha256}']&quot;,
+                pattern_type=&quot;stix&quot;,
+                valid_from=datetime.now(),
+                indicator_types=[&quot;malicious-activity&quot;],
+                confidence=confidence,
+                object_marking_refs=[marking],
+            ))
+
+        bundle = Bundle(objects=stix_objects)
+        print(f&quot;[+] Created STIX bundle with {len(stix_objects)} indicators&quot;)
+        return bundle
+
+converter = STIXConverter()
+stix_bundle = converter.iocs_to_stix(iocs, tlp=&quot;amber&quot;, confidence=80)
+with open(&quot;iocs_stix_bundle.json&quot;, &quot;w&quot;) as f:
+    f.write(stix_bundle.serialize(pretty=True))</code></pre>
+<h3 id="s-step-4-distribute-through-misp-and-taxii">Step 4: Distribute Through MISP and TAXII</h3>
+<pre tabindex="0"><code>import os
+import requests
+import json
+
+class IOCDistributor:
+    &quot;&quot;&quot;Distribute IOCs through various channels.&quot;&quot;&quot;
+
+    def push_to_misp(self, iocs, misp_url, misp_key, event_info):
+        &quot;&quot;&quot;Push IOCs to MISP as a new event.&quot;&quot;&quot;
+        headers = {
+            &quot;Authorization&quot;: misp_key,
+            &quot;Content-Type&quot;: &quot;application/json&quot;,
+            &quot;Accept&quot;: &quot;application/json&quot;,
+        }
+        event = {
+            &quot;Event&quot;: {
+                &quot;info&quot;: event_info,
+                &quot;distribution&quot;: &quot;1&quot;,  # This community only
+                &quot;threat_level_id&quot;: &quot;2&quot;,  # Medium
+                &quot;analysis&quot;: &quot;2&quot;,  # Completed
+                &quot;Attribute&quot;: [],
+            }
+        }
+
+        type_mapping = {
+            &quot;ipv4&quot;: &quot;ip-dst&quot;,
+            &quot;domain&quot;: &quot;domain&quot;,
+            &quot;url&quot;: &quot;url&quot;,
+            &quot;email&quot;: &quot;email-src&quot;,
+            &quot;md5&quot;: &quot;md5&quot;,
+            &quot;sha1&quot;: &quot;sha1&quot;,
+            &quot;sha256&quot;: &quot;sha256&quot;,
+        }
+
+        for ioc_type, values in iocs.items():
+            misp_type = type_mapping.get(ioc_type)
+            if misp_type:
+                for value in values:
+                    event[&quot;Event&quot;][&quot;Attribute&quot;].append({
+                        &quot;type&quot;: misp_type,
+                        &quot;value&quot;: value,
+                        &quot;category&quot;: &quot;Network activity&quot; if ioc_type in (&quot;ipv4&quot;, &quot;domain&quot;, &quot;url&quot;) else &quot;Payload delivery&quot;,
+                        &quot;to_ids&quot;: True,
+                    })
+
+        resp = requests.post(
+            f&quot;{misp_url}/events&quot;,
+            headers=headers,
+            json=event,
+            verify=not os.environ.get(&quot;SKIP_TLS_VERIFY&quot;, &quot;&quot;).lower() == &quot;true&quot;,  # Set SKIP_TLS_VERIFY=true for self-signed certs in lab environments
+        )
+        if resp.status_code == 200:
+            event_id = resp.json().get(&quot;Event&quot;, {}).get(&quot;id&quot;, &quot;&quot;)
+            print(f&quot;[+] MISP event created: {event_id}&quot;)
+            return event_id
+        else:
+            print(f&quot;[-] MISP error: {resp.status_code} - {resp.text[:200]}&quot;)
+            return None
+
+    def push_to_taxii(self, stix_bundle, taxii_url, collection_id, username, password):
+        &quot;&quot;&quot;Push STIX bundle to TAXII 2.1 collection.&quot;&quot;&quot;
+        from taxii2client.v21 import Collection
+        collection = Collection(
+            f&quot;{taxii_url}/collections/{collection_id}/&quot;,
+            user=username, password=password,
+        )
+        response = collection.add_objects(stix_bundle.serialize())
+        print(f&quot;[+] TAXII: Published bundle, status: {response.status}&quot;)
+        return response
+
+distributor = IOCDistributor()
+distributor.push_to_misp(
+    iocs,
+    misp_url=&quot;https://misp.organization.com&quot;,
+    misp_key=&quot;YOUR_MISP_API_KEY&quot;,
+    event_info=&quot;Malware Campaign IOCs - 2025&quot;,
+)</code></pre>
+<h2 id="s-validation-criteria">Validation Criteria</h2>
+<ul>
+<li>IOCs extracted correctly from free text with refanging support</li>
+<li>Defanging produces safe, non-clickable indicators</li>
+<li>STIX 2.1 bundle contains valid indicator patterns</li>
+<li>IOCs distributed to MISP and TAXII successfully</li>
+<li>Deduplication prevents duplicate indicators</li>
+<li>Whitelisting prevents false positives on known-good domains</li>
+</ul>
+<h2 id="s-references">References</h2>
+<ul>
+<li><a href="https://www.cisa.gov/sites/default/files/publications/Operational%20Value%20of%20IOCs_508c.pdf" rel="nofollow noopener">CISA: Cybersecurity Automation and Threat Intelligence Sharing</a></li>
+<li><a href="https://pypi.org/project/defang/" rel="nofollow noopener">Defang Python Library</a></li>
+<li><a href="https://pypi.org/project/ioc-fanger/" rel="nofollow noopener">ioc-fanger</a></li>
+<li><a href="https://docs.oasis-open.org/cti/stix/v2.1/os/stix-v2.1-os.html" rel="nofollow noopener">STIX 2.1 Indicator Specification</a></li>
+<li><a href="https://grokipedia.com/page/defanging" rel="nofollow noopener">Grokipedia: Defanging</a></li>
+<li><a href="https://hunt.io/glossary/best-ioc-feeds" rel="nofollow noopener">Hunt.io: Best IOC Feeds</a></li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/threat-intelligence">Threat intelligence</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>building-ioc-defanging-and-sharing-pipeline</code></li>
+<li>MITRE ATT&amp;CK: T1071.001, T1583.001, T1105, T1566.002</li>
+<li>NIST CSF: ID.RA-01, ID.RA-05, DE.CM-01, DE.AE-02</li>
+<li><a href="/skills/building-ioc-defanging-and-sharing-pipeline/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/building-automated-malware-submission-pipeline">Building Automated Malware Submission Pipeline</a></li><li><a href="/wiki/guides/building-threat-feed-aggregation-with-misp">Building Threat Feed Aggregation with MISP</a></li><li><a href="/wiki/guides/implementing-taxii-server-with-opentaxii">Implementing TAXII Server with OpenTAXII</a></li><li><a href="/wiki/guides/collecting-threat-intelligence-with-misp">Collecting Threat Intelligence with MISP</a></li><li><a href="/wiki/guides/implementing-security-information-sharing-with-stix2">Implementing Security Information Sharing with STIX 2.1</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

@@ -1,0 +1,283 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Integrating DAST with OWASP ZAP in Pipeline | risks.dev</title>
+<meta name="description" content="Integrates OWASP ZAP (Zed Attack Proxy) into GitHub Actions and GitLab CI pipelines, covering baseline, full, and API scan configuration against...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/integrating-dast-with-owasp-zap-in-pipeline">
+<meta property="og:title" content="Integrating DAST with OWASP ZAP in Pipeline | risks.dev">
+<meta property="og:description" content="Integrates OWASP ZAP (Zed Attack Proxy) into GitHub Actions and GitLab CI pipelines, covering baseline, full, and API scan configuration against...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/integrating-dast-with-owasp-zap-in-pipeline">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/devsecops">DevSecOps</a></nav>
+<h1>Integrating DAST with OWASP ZAP in Pipeline</h1>
+<p class="lead">Integrates OWASP ZAP (Zed Attack Proxy) into GitHub Actions and GitLab CI pipelines, covering baseline, full, and API scan configuration against running applications, ZAP finding interpretation, scan policy tuning, and DAST quality gates. Use when testing running web apps or REST/GraphQL APIs for XSS, SQLi, CSRF, and auth/authz flaws, or when SAST alone is insufficient and runtime DAST is required for compliance or release gating.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When testing running web applications for vulnerabilities like XSS, SQLi, CSRF, and misconfigurations</li>
+<li>When SAST alone is insufficient and runtime behavior testing is required</li>
+<li>When compliance mandates dynamic security testing of web applications before production</li>
+<li>When testing APIs (REST/GraphQL) for authentication, authorization, and injection flaws</li>
+<li>When establishing continuous DAST scanning in staging environments before production deployment</li>
+</ul>
+<p><strong>Do not use</strong> for scanning source code (use SAST), for scanning dependencies (use SCA), or for infrastructure configuration scanning (use IaC scanning tools).</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>OWASP ZAP Docker image or installed locally (zaproxy/zap-stable or zaproxy/action-*)</li>
+<li>Running target application accessible from the CI/CD runner (staging URL or Docker service)</li>
+<li>ZAP scan rules configuration (optional, for tuning)</li>
+<li>OpenAPI/Swagger specification for API scanning (optional)</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-configure-zap-baseline-scan-in-github-actions">Step 1: Configure ZAP Baseline Scan in GitHub Actions</h3>
+<pre tabindex="0"><code># .github/workflows/dast-scan.yml
+name: DAST Security Scan
+
+on:
+  deployment_status:
+  workflow_dispatch:
+    inputs:
+      target_url:
+        description: 'Target URL to scan'
+        required: true
+
+jobs:
+  zap-baseline:
+    name: ZAP Baseline Scan
+    runs-on: ubuntu-latest
+    services:
+      webapp:
+        image: ${{ github.repository }}:${{ github.sha }}
+        ports:
+          - 8080:8080
+        options: --health-cmd=&quot;curl -f http://localhost:8080/health&quot; --health-interval=10s --health-timeout=5s --health-retries=5
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: ZAP Baseline Scan
+        uses: zaproxy/action-baseline@v0.12.0
+        with:
+          target: 'http://webapp:8080'
+          rules_file_name: '.zap/rules.tsv'
+          cmd_options: '-a -j'
+          allow_issue_writing: false
+
+      - name: Upload ZAP Report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: zap-baseline-report
+          path: report_html.html</code></pre>
+<h3 id="s-step-2-configure-zap-full-scan-for-comprehensive-testing">Step 2: Configure ZAP Full Scan for Comprehensive Testing</h3>
+<pre tabindex="0"><code>  zap-full-scan:
+    name: ZAP Full Scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: ZAP Full Scan
+        uses: zaproxy/action-full-scan@v0.12.0
+        with:
+          target: ${{ github.event.inputs.target_url || 'https://staging.example.com' }}
+          rules_file_name: '.zap/rules.tsv'
+          cmd_options: '-a -j -T 60'
+
+      - name: Upload Reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: zap-full-report
+          path: |
+            report_html.html
+            report_json.json</code></pre>
+<h3 id="s-step-3-configure-api-scan-with-openapi-specification">Step 3: Configure API Scan with OpenAPI Specification</h3>
+<pre tabindex="0"><code>  zap-api-scan:
+    name: ZAP API Scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: ZAP API Scan
+        uses: zaproxy/action-api-scan@v0.12.0
+        with:
+          target: 'https://staging.example.com/api/openapi.json'
+          format: openapi
+          rules_file_name: '.zap/api-rules.tsv'
+          cmd_options: '-a -j'</code></pre>
+<h3 id="s-step-4-configure-zap-scan-rules">Step 4: Configure ZAP Scan Rules</h3>
+<pre tabindex="0"><code># .zap/rules.tsv
+# Rule ID	Action (IGNORE/WARN/FAIL)	Description
+10003	IGNORE	# Vulnerable JS Library (handled by SCA)
+10015	WARN	# Incomplete or No Cache-control Header
+10021	FAIL	# X-Content-Type-Options Missing
+10035	FAIL	# Strict-Transport-Security Missing
+10038	FAIL	# Content Security Policy Missing
+10098	IGNORE	# Cross-Domain Misconfiguration (CDN)
+40012	FAIL	# Cross Site Scripting (Reflected)
+40014	FAIL	# Cross Site Scripting (Persistent)
+40018	FAIL	# SQL Injection
+40019	FAIL	# SQL Injection (MySQL)
+40032	FAIL	# .htaccess Information Leak
+90033	FAIL	# Loosely Scoped Cookie</code></pre>
+<h3 id="s-step-5-run-zap-with-docker-compose-for-local-testing">Step 5: Run ZAP with Docker Compose for Local Testing</h3>
+<pre tabindex="0"><code># docker-compose.zap.yml
+version: '3.8'
+services:
+  webapp:
+    build: .
+    ports:
+      - &quot;8080:8080&quot;
+    healthcheck:
+      test: [&quot;CMD&quot;, &quot;curl&quot;, &quot;-f&quot;, &quot;http://localhost:8080/health&quot;]
+      interval: 10s
+      retries: 5
+
+  zap:
+    image: zaproxy/zap-stable:latest
+    depends_on:
+      webapp:
+        condition: service_healthy
+    command: &gt;
+      zap-baseline.py
+        -t http://webapp:8080
+        -r /zap/wrk/report.html
+        -J /zap/wrk/report.json
+        -c /zap/wrk/rules.tsv
+        -I
+    volumes:
+      - ./zap-reports:/zap/wrk
+      - ./.zap/rules.tsv:/zap/wrk/rules.tsv</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>DAST</td>
+<td>Dynamic Application Security Testing — tests running applications by sending requests and analyzing responses</td>
+</tr>
+<tr>
+<td>Baseline Scan</td>
+<td>Quick passive scan that spiders the application without active attacks, suitable for CI/CD</td>
+</tr>
+<tr>
+<td>Full Scan</td>
+<td>Active scan including attack payloads for XSS, SQLi, and other injection vulnerabilities</td>
+</tr>
+<tr>
+<td>API Scan</td>
+<td>Targeted scan using OpenAPI/Swagger specs to test all documented API endpoints</td>
+</tr>
+<tr>
+<td>Spider</td>
+<td>ZAP&#39;s crawler that discovers application pages and endpoints by following links</td>
+</tr>
+<tr>
+<td>Active Scan</td>
+<td>Phase where ZAP sends attack payloads to discovered endpoints to find exploitable vulnerabilities</td>
+</tr>
+<tr>
+<td>Passive Scan</td>
+<td>Analysis of HTTP responses for security headers, cookies, and information disclosure without sending attacks</td>
+</tr>
+<tr>
+<td>Scan Policy</td>
+<td>Configuration defining which attack types to enable and their intensity levels</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>OWASP ZAP</strong>: Open-source web application security scanner for DAST testing</li>
+<li><strong>zaproxy/action-baseline</strong>: GitHub Action for ZAP passive baseline scanning</li>
+<li><strong>zaproxy/action-full-scan</strong>: GitHub Action for ZAP active full scanning</li>
+<li><strong>zaproxy/action-api-scan</strong>: GitHub Action for API-focused scanning with OpenAPI support</li>
+<li><strong>Nuclei</strong>: Alternative vulnerability scanner with template-based detection for CI/CD integration</li>
+</ul>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<h3 id="s-scenario-integrating-dast-into-a-staging-deployment-pipeline">Scenario: Integrating DAST into a Staging Deployment Pipeline</h3>
+<p><strong>Context</strong>: A team deploys to staging before production and needs automated DAST scanning between stages to catch runtime vulnerabilities.</p>
+<p><strong>Approach</strong>:</p>
+<ol>
+<li>Add a DAST job in the pipeline that triggers after successful staging deployment</li>
+<li>Run ZAP baseline scan first for quick passive feedback (2-5 minutes)</li>
+<li>Follow with a targeted API scan using the application&#39;s OpenAPI specification</li>
+<li>Configure rules.tsv to FAIL on critical findings (XSS, SQLi) and WARN on headers/cookies</li>
+<li>Upload ZAP reports as pipeline artifacts for review</li>
+<li>Block production deployment if any FAIL-level findings are detected</li>
+<li>Schedule weekly full scans against staging for deeper coverage</li>
+</ol>
+<p><strong>Pitfalls</strong>: ZAP full scans can take 30+ minutes and may overwhelm staging servers with attack traffic. Use baseline scans in CI and full scans on schedule. Running DAST against production without coordination can trigger WAF blocks and incident alerts.</p>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>ZAP DAST Scan Report
+======================
+Target: https://staging.example.com
+Scan Type: Baseline + API
+Date: 2026-02-23
+Duration: 4m 32s
+
+FINDINGS:
+  FAIL: 3
+  WARN: 7
+  INFO: 12
+  PASS: 45
+
+FAILING ALERTS:
+  [HIGH] 40012 - Cross Site Scripting (Reflected)
+    URL: https://staging.example.com/search?q=&lt;script&gt;
+    Method: GET
+    Evidence: &lt;script&gt;alert(1)&lt;/script&gt;
+
+  [MEDIUM] 10021 - X-Content-Type-Options Missing
+    URL: https://staging.example.com/api/v1/*
+    Evidence: Response header missing
+
+  [MEDIUM] 10035 - Strict-Transport-Security Missing
+    URL: https://staging.example.com/
+    Evidence: HSTS header not present
+
+QUALITY GATE: FAILED (1 HIGH, 2 MEDIUM findings)</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/devsecops">DevSecOps</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>integrating-dast-with-owasp-zap-in-pipeline</code></li>
+<li>MITRE ATT&amp;CK: T1195, T1554, T1059.004</li>
+<li>NIST CSF: PR.PS-01, GV.SC-07, ID.IM-04, PR.PS-04</li>
+<li>Tools: <a href="/wiki/security-tools#t-owasp-zap">OWASP ZAP</a>, <a href="/wiki/security-tools#t-zaproxy-action-baseline">zaproxy/action-baseline</a>, <a href="/wiki/security-tools#t-zaproxy-action-full-scan">zaproxy/action-full-scan</a>, <a href="/wiki/security-tools#t-zaproxy-action-api-scan">zaproxy/action-api-scan</a>, <a href="/wiki/security-tools#t-nuclei">Nuclei</a></li>
+<li><a href="/skills/integrating-dast-with-owasp-zap-in-pipeline/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/implementing-devsecops-security-scanning">Implementing DevSecOps Security Scanning</a></li><li><a href="/wiki/guides/building-devsecops-pipeline-with-gitlab-ci">Building DevSecOps Pipeline with GitLab CI</a></li><li><a href="/wiki/guides/implementing-code-signing-for-artifacts">Implementing Code Signing for Artifacts</a></li><li><a href="/wiki/guides/implementing-infrastructure-as-code-security-scanning">Implementing Infrastructure as Code Security Scanning</a></li><li><a href="/wiki/guides/implementing-policy-as-code-with-open-policy-agent">Implementing Policy as Code with Open Policy Agent</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

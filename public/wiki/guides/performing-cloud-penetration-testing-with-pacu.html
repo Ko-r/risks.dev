@@ -1,0 +1,315 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Performing Cloud Penetration Testing with Pacu | risks.dev</title>
+<meta name="description" content="Run authorized AWS penetration tests with Pacu, the open-source AWS exploitation framework, to enumerate IAM configuration, scan for privilege...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/performing-cloud-penetration-testing-with-pacu">
+<meta property="og:title" content="Performing Cloud Penetration Testing with Pacu | risks.dev">
+<meta property="og:description" content="Run authorized AWS penetration tests with Pacu, the open-source AWS exploitation framework, to enumerate IAM configuration, scan for privilege...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/performing-cloud-penetration-testing-with-pacu">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/cloud-security">Cloud security</a></nav>
+<h1>Performing Cloud Penetration Testing with Pacu</h1>
+<p class="lead">Run authorized AWS penetration tests with Pacu, the open-source AWS exploitation framework, to enumerate IAM configuration, scan for privilege escalation paths, and test data access and lateral movement using compromised credentials. Use when conducting authorized red-team assessments of AWS environments, validating IAM policies and SCPs, or determining the blast radius of compromised AWS credentials.</p>
+<p class="notice"><strong>Authorized testing only.</strong> This guide covers attack or security testing techniques. Use it only on systems you own or have written permission to test.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 19, 2026: corrected tool options that don&#39;t exist in current versions.</p>
+</blockquote>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When conducting authorized penetration testing of AWS environments</li>
+<li>When validating the effectiveness of IAM policies, SCPs, and permission boundaries</li>
+<li>When assessing the blast radius of a compromised set of AWS credentials</li>
+<li>When testing detection capabilities of GuardDuty, Security Hub, and custom alerting</li>
+<li>When building red team exercises against AWS cloud infrastructure</li>
+</ul>
+<p><strong>Do not use</strong> for unauthorized testing of any AWS account, for testing AWS infrastructure itself (covered by shared responsibility), for DDoS or volumetric attacks without AWS approval, or for production account testing without explicit authorization and breakglass procedures.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Written authorization from the AWS account owner with defined scope and rules of engagement</li>
+<li>Pacu v1.5+ installed (<code>pip install pacu</code>)</li>
+<li>Test AWS credentials with limited starting permissions (simulates compromised credential scenario)</li>
+<li>CloudTrail logging enabled to capture all Pacu activity for post-engagement review</li>
+<li>GuardDuty enabled to validate detection of Pacu activities</li>
+<li>Emergency contact and rollback procedures documented</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-initialize-pacu-session-and-configure-credentials">Step 1: Initialize Pacu Session and Configure Credentials</h3>
+<p>Set up a Pacu session with the test credentials and define the engagement scope.</p>
+<pre tabindex="0"><code># Install Pacu
+pip install pacu
+
+# Start Pacu
+pacu
+
+# Create a new session for the engagement
+Pacu &gt; set_keys
+# Enter key alias: pentest-target
+# Enter Access Key ID: AKIA...
+# Enter Secret Access Key: ...
+
+# Verify identity
+Pacu &gt; whoami
+
+# Review available modules
+Pacu &gt; list
+Pacu &gt; search iam
+Pacu &gt; search ec2
+Pacu &gt; search s3</code></pre>
+<h3 id="s-step-2-enumerate-iam-configuration">Step 2: Enumerate IAM Configuration</h3>
+<p>Run IAM enumeration modules to map users, roles, policies, and group memberships.</p>
+<pre tabindex="0"><code># Comprehensive IAM enumeration
+Pacu &gt; run iam__enum_users_roles_policies_groups
+
+# Enumerate detailed permissions for the current principal
+Pacu &gt; run iam__enum_permissions
+
+# Enumerate account authorization details (requires iam:GetAccountAuthorizationDetails)
+Pacu &gt; run iam__get_credential_report
+
+# Enumerate role trust policies for cross-account access
+Pacu &gt; run iam__enum_roles
+
+# Check current session data
+Pacu &gt; data iam</code></pre>
+<h3 id="s-step-3-scan-for-privilege-escalation-paths">Step 3: Scan for Privilege Escalation Paths</h3>
+<p>Use Pacu&#39;s privilege escalation scanner to identify all exploitable escalation vectors.</p>
+<pre tabindex="0"><code># Run the privilege escalation scanner
+Pacu &gt; run iam__privesc_scan
+
+# The scanner tests for 21+ escalation methods:
+# Method 1:  iam:CreatePolicyVersion
+# Method 2:  iam:SetDefaultPolicyVersion
+# Method 3:  iam:PassRole + ec2:RunInstances
+# Method 4:  iam:PassRole + lambda:CreateFunction + lambda:InvokeFunction
+# Method 5:  iam:PassRole + lambda:CreateFunction + lambda:CreateEventSourceMapping
+# Method 6:  iam:PassRole + glue:CreateDevEndpoint
+# Method 7:  iam:PassRole + cloudformation:CreateStack
+# Method 8:  iam:PassRole + datapipeline:CreatePipeline
+# Method 9:  iam:CreateAccessKey
+# Method 10: iam:CreateLoginProfile
+# Method 11: iam:UpdateLoginProfile
+# Method 12: iam:AttachUserPolicy
+# Method 13: iam:AttachGroupPolicy
+# Method 14: iam:AttachRolePolicy
+# Method 15: iam:PutUserPolicy
+# Method 16: iam:PutGroupPolicy
+# Method 17: iam:PutRolePolicy
+# Method 18: iam:AddUserToGroup
+# Method 19: iam:UpdateAssumeRolePolicy
+# Method 20: sts:AssumeRole
+# Method 21: lambda:UpdateFunctionCode
+
+# If escalation paths found, attempt exploitation
+Pacu &gt; run iam__privesc_scan --escalate</code></pre>
+<h3 id="s-step-4-enumerate-and-test-data-access">Step 4: Enumerate and Test Data Access</h3>
+<p>Discover accessible data stores including S3, DynamoDB, RDS, and Secrets Manager.</p>
+<pre tabindex="0"><code># Enumerate S3 buckets
+Pacu &gt; run s3__bucket_finder
+
+# Download S3 bucket data for analysis
+Pacu &gt; run s3__download_bucket --bucket target-bucket --dl-names
+
+# Enumerate EC2 instances and extract user data
+Pacu &gt; run ec2__enum
+Pacu &gt; run ec2__download_userdata
+
+# Enumerate Lambda functions and check for secrets in environment variables
+Pacu &gt; run lambda__enum
+
+# Enumerate Secrets Manager
+Pacu &gt; run secretsmanager__enum
+
+# Enumerate SSM parameters (often contain secrets)
+Pacu &gt; run ssm__download_parameters
+
+# Check for exposed EBS snapshots
+Pacu &gt; run ebs__enum_snapshots_unauth</code></pre>
+<h3 id="s-step-5-test-lateral-movement-and-persistence">Step 5: Test Lateral Movement and Persistence</h3>
+<p>Evaluate cross-account access, service exploitation, and persistence mechanisms.</p>
+<pre tabindex="0"><code># Test cross-account role assumption
+Pacu &gt; run sts__assume_role --role-arn arn:aws:iam::TARGET:role/CrossAccountRole
+
+# Enumerate Lambda for code execution opportunities
+Pacu &gt; run lambda__enum
+# If lambda:UpdateFunctionCode permission exists, could inject code
+
+# Test EC2 instance connect for lateral movement
+Pacu &gt; run ec2__enum
+# Check for instances with instance profiles that have broader permissions
+
+# Check for CodeBuild projects (potential credential access)
+Pacu &gt; run codebuild__enum
+
+# Enumerate ECS/Fargate for container-based lateral movement
+Pacu &gt; run ecs__enum
+
+# Export all discovered data
+Pacu &gt; data all</code></pre>
+<h3 id="s-step-6-validate-detection-and-generate-report">Step 6: Validate Detection and Generate Report</h3>
+<p>Review whether security controls detected the testing activities and compile findings.</p>
+<pre tabindex="0"><code># Check GuardDuty findings generated during testing
+aws guardduty list-findings \
+  --detector-id $(aws guardduty list-detectors --query 'DetectorIds[0]' --output text) \
+  --finding-criteria '{
+    &quot;Criterion&quot;: {
+      &quot;updatedAt&quot;: {&quot;GreaterThanOrEqual&quot;: ENGAGEMENT_START_EPOCH}
+    }
+  }' --output json
+
+# Check Security Hub findings
+aws securityhub get-findings \
+  --filters '{
+    &quot;CreatedAt&quot;: [{&quot;Start&quot;: &quot;ENGAGEMENT_START_ISO&quot;, &quot;End&quot;: &quot;ENGAGEMENT_END_ISO&quot;}]
+  }'
+
+# Export Pacu session data for reporting
+Pacu &gt; export_keys --all
+Pacu &gt; data all &gt; pacu-session-export.json
+
+# Clean up any test artifacts created during assessment
+aws iam delete-user --user-name pacu-test-user 2&gt;/dev/null
+aws iam delete-access-key --user-name pacu-test-user --access-key-id AKIA... 2&gt;/dev/null</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Pacu</td>
+<td>Open-source AWS exploitation framework maintained by Rhino Security Labs, providing modular attack capabilities for authorized penetration testing</td>
+</tr>
+<tr>
+<td>Privilege Escalation Scan</td>
+<td>Automated analysis of IAM policies to identify known methods for elevating permissions from limited access to administrative control</td>
+</tr>
+<tr>
+<td>iam:PassRole</td>
+<td>Critical IAM action allowing a principal to assign roles to AWS services, enabling indirect privilege escalation through Lambda, EC2, or Glue</td>
+</tr>
+<tr>
+<td>Cross-Account Role Assumption</td>
+<td>Using sts:AssumeRole to obtain temporary credentials in another AWS account through trust policy configurations</td>
+</tr>
+<tr>
+<td>Rules of Engagement</td>
+<td>Documented agreement defining the scope, methods, timing, and boundaries of a penetration testing engagement</td>
+</tr>
+<tr>
+<td>Post-Exploitation</td>
+<td>Activities performed after initial access to demonstrate impact, including data access, lateral movement, and persistence establishment</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>Pacu</strong>: AWS exploitation framework with 50+ modules for enumeration, escalation, persistence, and data exfiltration</li>
+<li><strong>CloudFox</strong>: AWS enumeration tool for identifying attack paths from an attacker perspective</li>
+<li><strong>Principal Mapper</strong>: IAM privilege escalation graph analysis tool for visualizing escalation paths</li>
+<li><strong>ScoutSuite</strong>: Multi-cloud security assessment tool for identifying misconfigurations before testing</li>
+<li><strong>AWS CloudTrail</strong>: Audit logging for capturing all Pacu activities during the engagement</li>
+</ul>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<h3 id="s-scenario-red-team-assessment-starting-from-compromised-developer-credentials">Scenario: Red Team Assessment Starting from Compromised Developer Credentials</h3>
+<p><strong>Context</strong>: A red team exercise simulates a scenario where an attacker obtains a developer&#39;s AWS access key from a leaked repository. The goal is to determine the maximum impact achievable from this starting point.</p>
+<p><strong>Approach</strong>:</p>
+<ol>
+<li>Initialize Pacu with the compromised credentials and run <code>whoami</code> to confirm identity</li>
+<li>Run <code>iam__enum_permissions</code> to map the developer&#39;s effective permissions</li>
+<li>Execute <code>iam__privesc_scan</code> to identify escalation paths from developer to admin</li>
+<li>Discover the developer can call <code>iam:PassRole</code> + <code>lambda:CreateFunction</code>, creating a Lambda with an admin role</li>
+<li>Exploit the escalation to obtain admin-level temporary credentials</li>
+<li>Enumerate S3 buckets, download sensitive data, and access Secrets Manager</li>
+<li>Verify whether GuardDuty detected the escalation and data access activities</li>
+<li>Clean up all test artifacts and document the complete attack chain</li>
+</ol>
+<p><strong>Pitfalls</strong>: Pacu modules can be noisy and generate many API calls in a short time. GuardDuty may trigger <code>Recon:IAMUser/MaliciousIPCaller</code> findings from the tester&#39;s IP. Coordinate with the SOC team to whitelist the testing IP or establish a clear communication channel to distinguish testing from real attacks. Always clean up persistence artifacts after testing.</p>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>AWS Penetration Test Report (Pacu)
+=====================================
+Target Account: 123456789012
+Engagement Period: 2026-02-20 to 2026-02-23
+Starting Credentials: Developer role (read-only S3, Lambda invoke)
+Authorization: Signed ROE document #PT-2026-015
+
+ATTACK PATH SUMMARY:
+  Starting access: S3 read-only, Lambda invoke
+  Maximum access achieved: AdministratorAccess (full account compromise)
+  Time to admin: 47 minutes
+  Detection by GuardDuty: Yes (after 12 minutes)
+  Detection by Security Hub: Yes (after 18 minutes)
+  SOC response time: 45 minutes (missed the escalation window)
+
+PACU MODULES EXECUTED:
+  iam__enum_users_roles_policies_groups: SUCCESS
+  iam__enum_permissions: SUCCESS
+  iam__privesc_scan: 3 escalation paths found
+  s3__download_bucket: 4 buckets accessed
+  lambda__enum: 12 functions enumerated
+  secretsmanager__enum: 8 secrets retrieved
+
+ESCALATION PATHS EXPLOITED:
+  [1] iam:PassRole + lambda:CreateFunction -&gt; AdminRole (CRITICAL)
+  [2] sts:AssumeRole -&gt; CrossAccountProdRole (HIGH)
+  [3] iam:CreatePolicyVersion on dev-policy (CRITICAL)
+
+DATA ACCESSED:
+  S3 objects downloaded: 1,247 files (2.3 GB)
+  Secrets Manager values: 8 secrets including DB credentials
+  SSM parameters: 23 parameters including API keys
+
+DETECTION RESULTS:
+  GuardDuty findings generated: 7
+  Security Hub findings: 12
+  Custom CloudWatch alarms triggered: 3
+  SOC acknowledged: Yes (45 min response)
+
+RECOMMENDATIONS:
+  1. Apply permission boundaries to all developer roles
+  2. Remove iam:PassRole from non-admin principals
+  3. Reduce SOC response time to &lt; 15 minutes for IAM escalation alerts
+  4. Implement SCP blocking iam:CreatePolicyVersion in non-admin OUs</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/cloud-security">Cloud security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>performing-cloud-penetration-testing-with-pacu</code></li>
+<li>MITRE ATT&amp;CK: T1078.004, T1530, T1537, T1580, T1068</li>
+<li>NIST CSF: PR.IR-01, ID.AM-08, GV.SC-06, DE.CM-01</li>
+<li>Tools: <a href="/wiki/security-tools#t-pacu">Pacu</a>, <a href="/wiki/security-tools#t-cloudfox">CloudFox</a>, <a href="/wiki/security-tools#t-principal-mapper">Principal Mapper</a>, <a href="/wiki/security-tools#t-scoutsuite">ScoutSuite</a>, <a href="/wiki/security-tools#t-aws-cloudtrail">AWS CloudTrail</a></li>
+<li><a href="/skills/performing-cloud-penetration-testing-with-pacu/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/performing-aws-privilege-escalation-assessment">Performing AWS Privilege Escalation Assessment</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/exploiting-aws-with-pacu">Exploiting AWS with Pacu</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/enumerating-cloud-with-cloudfox">Enumerating Cloud with CloudFox</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/conducting-full-scope-red-team-engagement">Conducting Full-Scope Red Team Engagement</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/performing-kubernetes-penetration-testing">Performing Kubernetes Penetration Testing</a> <span class="badge">Authorized testing</span></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

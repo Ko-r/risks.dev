@@ -1,0 +1,1390 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Detecting Command and Control Over DNS | risks.dev</title>
+<meta name="description" content="Detect command-and-control (C2) traffic tunneled over DNS from tools like Iodine, dnscat2, dns2tcp, and Cobalt Strike DNS beacon, using Shannon entropy...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/detecting-command-and-control-over-dns">
+<meta property="og:title" content="Detecting Command and Control Over DNS | risks.dev">
+<meta property="og:description" content="Detect command-and-control (C2) traffic tunneled over DNS from tools like Iodine, dnscat2, dns2tcp, and Cobalt Strike DNS beacon, using Shannon entropy...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/detecting-command-and-control-over-dns">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/network-security">Network security</a></nav>
+<h1>Detecting Command and Control Over DNS</h1>
+<p class="lead">Detect command-and-control (C2) traffic tunneled over DNS from tools like Iodine, dnscat2, dns2tcp, and Cobalt Strike DNS beacon, using Shannon entropy analysis of query subdomains, ML-based DGA classification, passive DNS correlation, and Zeek/Suricata signatures. Use when investigating suspected DNS tunneling, classifying DGA domains, detecting DNS beaconing, or building DNS anomaly rules for a SOC/SIEM.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 20, 2026: corrected Suricata rules that looked for the DNS record type inside the domain name, so they could never match.</p>
+</blockquote>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>Investigating suspected DNS tunneling used for C2 communication or data exfiltration</li>
+<li>Analyzing DNS query logs for signs of encoded payloads in subdomain strings</li>
+<li>Classifying domains as DGA-generated vs. legitimate using statistical or ML methods</li>
+<li>Detecting DNS beaconing patterns (regular intervals, consistent query sizes)</li>
+<li>Hunting for Iodine, dnscat2, dns2tcp, Cobalt Strike DNS, or Sliver DNS traffic</li>
+<li>Monitoring TXT record abuse for command delivery or staged payload download</li>
+<li>Building DNS anomaly detection rules for SOC/SIEM deployment</li>
+</ul>
+<p><strong>Do not use</strong> for general DNS performance monitoring or DNS configuration auditing; use DNS health monitoring tools for those. For HTTP/HTTPS-based C2 detection, use network traffic analysis skills focused on web protocols.</p>
+<p><strong>DISCLAIMER</strong>: DNS tunneling tools referenced in this skill (Iodine, dnscat2, dns2tcp) are dual-use. They have legitimate uses (bypassing captive portals, security research) and malicious uses (C2 channels, exfiltration). Only deploy detection in networks you are authorized to monitor. Testing tunneling tools requires explicit authorization.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>DNS query logs from recursive resolver, Zeek/Bro, Suricata, or passive DNS tap</li>
+<li>Python 3.9+ with <code>numpy</code>, <code>scikit-learn</code>, <code>pandas</code>, <code>tldextract</code>, and <code>dnspython</code></li>
+<li>Zeek (formerly Bro) with dns.log output or Suricata with DNS EVE JSON logging</li>
+<li>SIEM access (Splunk, Elastic, Microsoft Sentinel) for log correlation</li>
+<li>Passive DNS database access (CIRCL pDNS, Farsight DNSDB, or internal) for enrichment</li>
+<li>Wireshark/tshark for packet-level DNS inspection</li>
+<li>Known-good domain whitelist (Alexa/Tranco top 1M or Majestic Million)</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-collect-and-parse-dns-query-logs">Step 1: Collect and Parse DNS Query Logs</h3>
+<p>Ingest DNS traffic from network sensors and parse into analyzable format:</p>
+<pre tabindex="0"><code># Zeek - extract dns.log fields
+# Default Zeek dns.log columns:
+# ts uid id.orig_h id.orig_p id.resp_h id.resp_p proto trans_id rtt query
+# qclass qclass_name qtype qtype_name rcode rcode_name AA TC RD RA Z
+# answers TTLs rejected
+
+# Filter for potentially suspicious record types
+cat dns.log | zeek-cut ts id.orig_h query qtype_name answers rcode_name | \
+    grep -E &quot;TXT|NULL|CNAME|MX&quot; &gt; suspicious_qtypes.log
+
+# Extract unique queried domains
+cat dns.log | zeek-cut query | sort -u &gt; unique_domains.txt
+
+# Suricata EVE JSON - extract DNS events
+cat eve.json | jq -r 'select(.event_type==&quot;dns&quot;) |
+    [.timestamp, .src_ip, .dns.rrname, .dns.rrtype, .dns.rcode] |
+    @tsv' &gt; dns_events.tsv
+
+# tshark - extract DNS queries from pcap
+tshark -r capture.pcap -T fields \
+    -e frame.time -e ip.src -e ip.dst \
+    -e dns.qry.name -e dns.qry.type \
+    -e dns.resp.type -e dns.txt \
+    -Y &quot;dns&quot; &gt; dns_queries.tsv
+
+# Count queries per domain (find high-volume destinations)
+cat dns.log | zeek-cut query | \
+    awk -F. '{print $(NF-1)&quot;.&quot;$NF}' | \
+    sort | uniq -c | sort -rn | head -50</code></pre>
+<h3 id="s-step-2-shannon-entropy-analysis-of-dns-queries">Step 2: Shannon Entropy Analysis of DNS Queries</h3>
+<p>Calculate entropy of subdomain strings to identify encoded/encrypted data:</p>
+<pre tabindex="0"><code>#!/usr/bin/env python3
+&quot;&quot;&quot;Shannon entropy analysis for DNS query subdomains.&quot;&quot;&quot;
+
+import math
+import csv
+import sys
+from collections import Counter
+
+try:
+    import tldextract
+    HAS_TLDEXTRACT = True
+except ImportError:
+    HAS_TLDEXTRACT = False
+
+
+def shannon_entropy(data):
+    &quot;&quot;&quot;Calculate Shannon entropy of a string (bits per character).&quot;&quot;&quot;
+    if not data:
+        return 0.0
+    counter = Counter(data)
+    length = len(data)
+    entropy = -sum(
+        (count / length) * math.log2(count / length)
+        for count in counter.values()
+    )
+    return entropy
+
+
+def extract_subdomain(fqdn):
+    &quot;&quot;&quot;Extract the subdomain portion from a fully qualified domain name.&quot;&quot;&quot;
+    if HAS_TLDEXTRACT:
+        ext = tldextract.extract(fqdn)
+        if ext.subdomain:
+            return ext.subdomain, f&quot;{ext.domain}.{ext.suffix}&quot;
+        return &quot;&quot;, f&quot;{ext.domain}.{ext.suffix}&quot;
+    else:
+        # Fallback: assume last two labels are domain + TLD
+        parts = fqdn.rstrip(&quot;.&quot;).split(&quot;.&quot;)
+        if len(parts) &gt; 2:
+            return &quot;.&quot;.join(parts[:-2]), &quot;.&quot;.join(parts[-2:])
+        return &quot;&quot;, fqdn
+
+
+def analyze_dns_entropy(queries, entropy_threshold=3.5, length_threshold=30):
+    &quot;&quot;&quot;
+    Analyze DNS queries for tunneling indicators using entropy.
+
+    Thresholds (tunable per environment):
+      - entropy_threshold: Shannon entropy above this flags as suspicious (3.5-4.0 typical)
+      - length_threshold: Subdomain length above this flags as suspicious (30-50 chars)
+
+    Returns list of flagged queries with scores.
+    &quot;&quot;&quot;
+    results = []
+
+    for query_record in queries:
+        fqdn = query_record.get(&quot;query&quot;, &quot;&quot;).lower().rstrip(&quot;.&quot;)
+        if not fqdn:
+            continue
+
+        subdomain, base_domain = extract_subdomain(fqdn)
+        if not subdomain:
+            continue
+
+        # Remove dots from subdomain for entropy calculation
+        subdomain_flat = subdomain.replace(&quot;.&quot;, &quot;&quot;)
+        if not subdomain_flat:
+            continue
+
+        entropy = shannon_entropy(subdomain_flat)
+        length = len(subdomain_flat)
+        label_count = subdomain.count(&quot;.&quot;) + 1
+
+        # Scoring: higher = more suspicious
+        score = 0.0
+        flags = []
+
+        if entropy &gt; entropy_threshold:
+            score += (entropy - entropy_threshold) * 25
+            flags.append(f&quot;high_entropy:{entropy:.2f}&quot;)
+
+        if length &gt; length_threshold:
+            score += (length - length_threshold) * 0.5
+            flags.append(f&quot;long_subdomain:{length}&quot;)
+
+        if label_count &gt; 4:
+            score += label_count * 2
+            flags.append(f&quot;many_labels:{label_count}&quot;)
+
+        # Check for hex/base32/base64 encoding patterns
+        hex_ratio = sum(1 for c in subdomain_flat if c in &quot;0123456789abcdef&quot;) / max(len(subdomain_flat), 1)
+        if hex_ratio &gt; 0.85 and length &gt; 20:
+            score += 20
+            flags.append(&quot;hex_encoded&quot;)
+
+        b32_chars = set(&quot;abcdefghijklmnopqrstuvwxyz234567&quot;)
+        b32_ratio = sum(1 for c in subdomain_flat if c in b32_chars) / max(len(subdomain_flat), 1)
+        if b32_ratio &gt; 0.95 and length &gt; 20:
+            score += 15
+            flags.append(&quot;base32_encoded&quot;)
+
+        # Only report if at least one flag triggered
+        if flags:
+            results.append({
+                &quot;fqdn&quot;: fqdn,
+                &quot;subdomain&quot;: subdomain,
+                &quot;base_domain&quot;: base_domain,
+                &quot;entropy&quot;: round(entropy, 4),
+                &quot;subdomain_length&quot;: length,
+                &quot;label_count&quot;: label_count,
+                &quot;score&quot;: round(score, 2),
+                &quot;flags&quot;: flags,
+                &quot;src_ip&quot;: query_record.get(&quot;src_ip&quot;, &quot;&quot;),
+                &quot;timestamp&quot;: query_record.get(&quot;timestamp&quot;, &quot;&quot;),
+                &quot;qtype&quot;: query_record.get(&quot;qtype&quot;, &quot;&quot;),
+            })
+
+    # Sort by score descending
+    results.sort(key=lambda x: x[&quot;score&quot;], reverse=True)
+    return results
+
+
+# Thresholds for known tunneling tools
+TOOL_SIGNATURES = {
+    &quot;iodine&quot;: {
+        &quot;subdomain_pattern&quot;: r&quot;^[a-z0-9]{50,}$&quot;,  # Long hex-like subdomains
+        &quot;common_qtypes&quot;: [&quot;NULL&quot;, &quot;TXT&quot;, &quot;CNAME&quot;, &quot;MX&quot;, &quot;A&quot;],
+        &quot;typical_entropy&quot;: (3.8, 4.2),
+        &quot;description&quot;: &quot;Iodine DNS tunnel - IPv4 over DNS, uses NULL/TXT records&quot;,
+    },
+    &quot;dnscat2&quot;: {
+        &quot;subdomain_pattern&quot;: r&quot;^dnscat\.|^[a-f0-9]{16,}&quot;,
+        &quot;common_qtypes&quot;: [&quot;TXT&quot;, &quot;CNAME&quot;, &quot;MX&quot;, &quot;A&quot;],
+        &quot;typical_entropy&quot;: (3.5, 4.5),
+        &quot;description&quot;: &quot;dnscat2 encrypted C2 channel over DNS&quot;,
+    },
+    &quot;dns2tcp&quot;: {
+        &quot;subdomain_pattern&quot;: r&quot;^[a-z2-7]{20,}&quot;,  # Base32 encoding
+        &quot;common_qtypes&quot;: [&quot;TXT&quot;, &quot;KEY&quot;],
+        &quot;typical_entropy&quot;: (3.6, 4.0),
+        &quot;description&quot;: &quot;dns2tcp tunnel - TCP over DNS using TXT/KEY records&quot;,
+    },
+    &quot;cobalt_strike_dns&quot;: {
+        &quot;subdomain_pattern&quot;: r&quot;^[a-f0-9]{12,}\.&quot;,
+        &quot;common_qtypes&quot;: [&quot;A&quot;, &quot;AAAA&quot;, &quot;TXT&quot;],
+        &quot;typical_entropy&quot;: (3.2, 4.0),
+        &quot;description&quot;: &quot;Cobalt Strike DNS beacon - encoded commands in A/TXT records&quot;,
+    },
+}
+
+
+def print_entropy_report(results, top_n=25):
+    &quot;&quot;&quot;Print formatted entropy analysis report.&quot;&quot;&quot;
+    print(&quot;=&quot; * 80)
+    print(&quot;  DNS ENTROPY ANALYSIS - TUNNELING DETECTION&quot;)
+    print(&quot;=&quot; * 80)
+    print(f&quot;  Suspicious queries found: {len(results)}&quot;)
+    print()
+
+    if not results:
+        print(&quot;  No suspicious queries detected.&quot;)
+        return
+
+    # Group by base domain
+    domain_groups = {}
+    for r in results:
+        bd = r[&quot;base_domain&quot;]
+        if bd not in domain_groups:
+            domain_groups[bd] = {&quot;count&quot;: 0, &quot;max_entropy&quot;: 0, &quot;max_score&quot;: 0, &quot;queries&quot;: []}
+        domain_groups[bd][&quot;count&quot;] += 1
+        domain_groups[bd][&quot;max_entropy&quot;] = max(domain_groups[bd][&quot;max_entropy&quot;], r[&quot;entropy&quot;])
+        domain_groups[bd][&quot;max_score&quot;] = max(domain_groups[bd][&quot;max_score&quot;], r[&quot;score&quot;])
+        domain_groups[bd][&quot;queries&quot;].append(r)
+
+    # Sort domains by total suspicious query count
+    sorted_domains = sorted(domain_groups.items(), key=lambda x: x[1][&quot;count&quot;], reverse=True)
+
+    print(&quot;  TOP SUSPICIOUS BASE DOMAINS&quot;)
+    print(&quot;  &quot; + &quot;-&quot; * 76)
+    print(f&quot;  {'Domain':&lt;35} {'Queries':&gt;8} {'Max Ent':&gt;8} {'Max Score':&gt;10}&quot;)
+    print(&quot;  &quot; + &quot;-&quot; * 76)
+    for domain, data in sorted_domains[:20]:
+        print(f&quot;  {domain:&lt;35} {data['count']:&gt;8} {data['max_entropy']:&gt;8.3f} {data['max_score']:&gt;10.1f}&quot;)
+    print()
+
+    print(f&quot;  TOP {top_n} HIGHEST-SCORING QUERIES&quot;)
+    print(&quot;  &quot; + &quot;-&quot; * 76)
+    for r in results[:top_n]:
+        print(f&quot;  Score: {r['score']:.1f}  Entropy: {r['entropy']:.3f}  Len: {r['subdomain_length']}&quot;)
+        print(f&quot;    FQDN:   {r['fqdn'][:75]}&quot;)
+        print(f&quot;    Flags:  {', '.join(r['flags'])}&quot;)
+        print(f&quot;    Source: {r['src_ip']}  Type: {r['qtype']}&quot;)
+        print()</code></pre>
+<h3 id="s-step-3-txt-record-payload-detection">Step 3: TXT Record Payload Detection</h3>
+<p>Identify C2 commands or staged payloads delivered via DNS TXT records:</p>
+<pre tabindex="0"><code>#!/usr/bin/env python3
+&quot;&quot;&quot;DNS TXT record payload detection for C2 command delivery.&quot;&quot;&quot;
+
+import base64
+import re
+import math
+from collections import Counter
+
+
+def shannon_entropy(data):
+    &quot;&quot;&quot;Calculate Shannon entropy.&quot;&quot;&quot;
+    if not data:
+        return 0.0
+    counter = Counter(data)
+    length = len(data)
+    return -sum((c / length) * math.log2(c / length) for c in counter.values())
+
+
+def analyze_txt_record(txt_data, domain=&quot;&quot;):
+    &quot;&quot;&quot;
+    Analyze a DNS TXT record response for C2 payload indicators.
+
+    Indicators:
+      - High entropy content (encoded/encrypted payloads)
+      - Base64-encoded executable content
+      - PowerShell stager patterns
+      - Unusually large TXT records (&gt;255 bytes per string, multiple strings)
+      - Known C2 framework patterns
+    &quot;&quot;&quot;
+    findings = {
+        &quot;domain&quot;: domain,
+        &quot;txt_length&quot;: len(txt_data),
+        &quot;entropy&quot;: shannon_entropy(txt_data),
+        &quot;suspicious&quot;: False,
+        &quot;indicators&quot;: [],
+        &quot;decoded_preview&quot;: None,
+    }
+
+    # Length check - legitimate TXT records are typically short (SPF, DKIM, verification)
+    if len(txt_data) &gt; 500:
+        findings[&quot;indicators&quot;].append({
+            &quot;type&quot;: &quot;oversized_txt&quot;,
+            &quot;detail&quot;: f&quot;TXT record length {len(txt_data)} exceeds normal threshold (500)&quot;,
+            &quot;severity&quot;: &quot;medium&quot;,
+        })
+
+    # High entropy - suggests encoded/encrypted payload
+    if findings[&quot;entropy&quot;] &gt; 4.5 and len(txt_data) &gt; 100:
+        findings[&quot;indicators&quot;].append({
+            &quot;type&quot;: &quot;high_entropy_payload&quot;,
+            &quot;detail&quot;: f&quot;Entropy {findings['entropy']:.3f} suggests encoded data&quot;,
+            &quot;severity&quot;: &quot;high&quot;,
+        })
+
+    # Base64 detection
+    b64_pattern = re.compile(r'^[A-Za-z0-9+/]{40,}={0,2}$')
+    if b64_pattern.match(txt_data.strip()):
+        findings[&quot;indicators&quot;].append({
+            &quot;type&quot;: &quot;base64_encoded&quot;,
+            &quot;detail&quot;: &quot;Content matches base64 pattern&quot;,
+            &quot;severity&quot;: &quot;high&quot;,
+        })
+        try:
+            decoded = base64.b64decode(txt_data.strip())
+            preview = decoded[:200]
+
+            # Check for PE header (MZ)
+            if preview[:2] == b'MZ':
+                findings[&quot;indicators&quot;].append({
+                    &quot;type&quot;: &quot;pe_executable&quot;,
+                    &quot;detail&quot;: &quot;Decoded base64 contains PE executable (MZ header)&quot;,
+                    &quot;severity&quot;: &quot;critical&quot;,
+                })
+
+            # Check for ELF header
+            if preview[:4] == b'\x7fELF':
+                findings[&quot;indicators&quot;].append({
+                    &quot;type&quot;: &quot;elf_executable&quot;,
+                    &quot;detail&quot;: &quot;Decoded base64 contains ELF executable&quot;,
+                    &quot;severity&quot;: &quot;critical&quot;,
+                })
+
+            # Check for PowerShell patterns
+            decoded_str = decoded.decode(&quot;utf-8&quot;, errors=&quot;ignore&quot;)
+            ps_patterns = [
+                r&quot;Invoke-Expression&quot;,
+                r&quot;IEX\s*\(&quot;,
+                r&quot;New-Object\s+System\.Net&quot;,
+                r&quot;DownloadString&quot;,
+                r&quot;FromBase64String&quot;,
+                r&quot;Start-Process&quot;,
+                r&quot;\-enc\s&quot;,
+                r&quot;powershell\s.*\-e\s&quot;,
+            ]
+            for pattern in ps_patterns:
+                if re.search(pattern, decoded_str, re.IGNORECASE):
+                    findings[&quot;indicators&quot;].append({
+                        &quot;type&quot;: &quot;powershell_stager&quot;,
+                        &quot;detail&quot;: f&quot;Decoded content contains PowerShell pattern: {pattern}&quot;,
+                        &quot;severity&quot;: &quot;critical&quot;,
+                    })
+                    break
+
+            findings[&quot;decoded_preview&quot;] = repr(preview[:100])
+
+        except Exception:
+            pass
+
+    # Known C2 TXT patterns
+    cobalt_pattern = re.compile(r'^[a-f0-9]{32,}$', re.IGNORECASE)
+    if cobalt_pattern.match(txt_data.strip()):
+        findings[&quot;indicators&quot;].append({
+            &quot;type&quot;: &quot;hex_encoded_payload&quot;,
+            &quot;detail&quot;: &quot;Pure hex string in TXT record - possible Cobalt Strike beacon config&quot;,
+            &quot;severity&quot;: &quot;high&quot;,
+        })
+
+    # Multiple concatenated base64 blocks (common in staged delivery)
+    b64_blocks = re.findall(r'[A-Za-z0-9+/]{50,}={0,2}', txt_data)
+    if len(b64_blocks) &gt; 3:
+        findings[&quot;indicators&quot;].append({
+            &quot;type&quot;: &quot;multi_block_payload&quot;,
+            &quot;detail&quot;: f&quot;{len(b64_blocks)} base64 blocks found - possible staged payload&quot;,
+            &quot;severity&quot;: &quot;high&quot;,
+        })
+
+    # Check for known legitimate TXT patterns to reduce false positives
+    legitimate_patterns = [
+        r'^v=spf1\s',           # SPF record
+        r'^v=DKIM1',            # DKIM record
+        r'^v=DMARC1',           # DMARC record
+        r'^google-site-verification=',
+        r'^MS=',                # Microsoft domain verification
+        r'^docusign=',
+        r'^apple-domain-verification=',
+        r'^facebook-domain-verification=',
+        r'^_globalsign-domain-verification=',
+    ]
+    for pattern in legitimate_patterns:
+        if re.match(pattern, txt_data, re.IGNORECASE):
+            findings[&quot;indicators&quot;] = []
+            findings[&quot;legitimate&quot;] = True
+            return findings
+
+    findings[&quot;suspicious&quot;] = len(findings[&quot;indicators&quot;]) &gt; 0
+    return findings
+
+
+def analyze_txt_records_bulk(records):
+    &quot;&quot;&quot;Analyze a batch of DNS TXT records.&quot;&quot;&quot;
+    results = []
+    for record in records:
+        domain = record.get(&quot;domain&quot;, record.get(&quot;query&quot;, &quot;&quot;))
+        txt_data = record.get(&quot;txt&quot;, record.get(&quot;answer&quot;, &quot;&quot;))
+        if txt_data:
+            finding = analyze_txt_record(txt_data, domain)
+            if finding[&quot;suspicious&quot;]:
+                results.append(finding)
+
+    results.sort(
+        key=lambda x: max((i.get(&quot;severity_score&quot;, 0) for i in x[&quot;indicators&quot;]),
+                          default=0),
+        reverse=True,
+    )
+    return results</code></pre>
+<h3 id="s-step-4-dga-domain-classification-with-machine-learning">Step 4: DGA Domain Classification with Machine Learning</h3>
+<p>Train a classifier to distinguish DGA-generated domains from legitimate ones:</p>
+<pre tabindex="0"><code>#!/usr/bin/env python3
+&quot;&quot;&quot;
+DGA domain classification using character-level feature extraction and ML.
+
+Features extracted per domain:
+  - Shannon entropy of the domain string
+  - Domain length
+  - Digit ratio, consonant ratio, vowel ratio
+  - Longest consecutive consonant sequence
+  - N-gram frequency deviation from English
+  - Number of distinct characters
+  - Presence of dictionary words
+&quot;&quot;&quot;
+
+import math
+import re
+import string
+from collections import Counter
+
+import numpy as np
+
+try:
+    from sklearn.ensemble import RandomForestClassifier, GradientBoostingClassifier
+    from sklearn.model_selection import train_test_split, cross_val_score
+    from sklearn.metrics import classification_report, confusion_matrix
+    from sklearn.preprocessing import StandardScaler
+    HAS_SKLEARN = True
+except ImportError:
+    HAS_SKLEARN = False
+
+
+# English language character bigram frequencies (normalized, top bigrams)
+# Source: Peter Norvig's English letter frequency analysis
+ENGLISH_BIGRAMS = {
+    &quot;th&quot;: 0.0356, &quot;he&quot;: 0.0307, &quot;in&quot;: 0.0243, &quot;er&quot;: 0.0205,
+    &quot;an&quot;: 0.0199, &quot;re&quot;: 0.0185, &quot;on&quot;: 0.0176, &quot;at&quot;: 0.0149,
+    &quot;en&quot;: 0.0145, &quot;nd&quot;: 0.0135, &quot;ti&quot;: 0.0134, &quot;es&quot;: 0.0134,
+    &quot;or&quot;: 0.0128, &quot;te&quot;: 0.0120, &quot;of&quot;: 0.0117, &quot;ed&quot;: 0.0117,
+    &quot;is&quot;: 0.0113, &quot;it&quot;: 0.0112, &quot;al&quot;: 0.0109, &quot;ar&quot;: 0.0107,
+    &quot;st&quot;: 0.0105, &quot;to&quot;: 0.0104, &quot;nt&quot;: 0.0104, &quot;ng&quot;: 0.0095,
+    &quot;se&quot;: 0.0093, &quot;ha&quot;: 0.0093, &quot;as&quot;: 0.0087, &quot;ou&quot;: 0.0087,
+    &quot;io&quot;: 0.0083, &quot;le&quot;: 0.0083, &quot;ve&quot;: 0.0083, &quot;co&quot;: 0.0079,
+    &quot;me&quot;: 0.0079, &quot;de&quot;: 0.0076, &quot;hi&quot;: 0.0076, &quot;ri&quot;: 0.0073,
+    &quot;ro&quot;: 0.0073, &quot;ic&quot;: 0.0070, &quot;ne&quot;: 0.0069, &quot;ea&quot;: 0.0069,
+}
+
+VOWELS = set(&quot;aeiou&quot;)
+CONSONANTS = set(&quot;bcdfghjklmnpqrstvwxyz&quot;)
+
+
+def extract_domain_features(domain):
+    &quot;&quot;&quot;Extract numerical features from a domain name for ML classification.&quot;&quot;&quot;
+    domain = domain.lower().strip(&quot;.&quot;)
+
+    # Remove TLD for analysis (focus on SLD + subdomain)
+    parts = domain.split(&quot;.&quot;)
+    if len(parts) &gt; 1:
+        analysis_str = &quot;.&quot;.join(parts[:-1])  # Drop TLD
+    else:
+        analysis_str = domain
+
+    # Remove dots for character analysis
+    flat = analysis_str.replace(&quot;.&quot;, &quot;&quot;)
+    length = len(flat)
+
+    if length == 0:
+        return None
+
+    # 1. Shannon entropy
+    entropy = 0.0
+    counter = Counter(flat)
+    for count in counter.values():
+        p = count / length
+        entropy -= p * math.log2(p)
+
+    # 2. Character ratios
+    digit_count = sum(1 for c in flat if c.isdigit())
+    vowel_count = sum(1 for c in flat if c in VOWELS)
+    consonant_count = sum(1 for c in flat if c in CONSONANTS)
+    special_count = sum(1 for c in flat if c == '-')
+
+    digit_ratio = digit_count / length
+    vowel_ratio = vowel_count / length
+    consonant_ratio = consonant_count / length
+
+    # 3. Longest consecutive consonant run
+    max_consonant_run = 0
+    current_run = 0
+    for c in flat:
+        if c in CONSONANTS:
+            current_run += 1
+            max_consonant_run = max(max_consonant_run, current_run)
+        else:
+            current_run = 0
+
+    # 4. Distinct character count and ratio
+    distinct_chars = len(set(flat))
+    distinct_ratio = distinct_chars / length
+
+    # 5. Bigram frequency deviation from English
+    bigrams = [flat[i:i+2] for i in range(len(flat) - 1)]
+    if bigrams:
+        english_score = sum(
+            ENGLISH_BIGRAMS.get(bg, 0) for bg in bigrams
+        ) / len(bigrams)
+    else:
+        english_score = 0
+
+    # 6. Number of labels (dots + 1)
+    label_count = len(parts)
+
+    # 7. Hex character ratio (common in DGA)
+    hex_chars = set(&quot;0123456789abcdef&quot;)
+    hex_ratio = sum(1 for c in flat if c in hex_chars) / length
+
+    # 8. Digit-letter transitions (DGA domains mix digits and letters)
+    transitions = 0
+    for i in range(1, len(flat)):
+        if (flat[i].isdigit() != flat[i-1].isdigit()):
+            transitions += 1
+    transition_ratio = transitions / max(length - 1, 1)
+
+    # 9. Repeated character ratio
+    if length &gt; 1:
+        repeats = sum(1 for i in range(1, len(flat)) if flat[i] == flat[i-1])
+        repeat_ratio = repeats / (length - 1)
+    else:
+        repeat_ratio = 0
+
+    return {
+        &quot;domain&quot;: domain,
+        &quot;length&quot;: length,
+        &quot;entropy&quot;: round(entropy, 4),
+        &quot;digit_ratio&quot;: round(digit_ratio, 4),
+        &quot;vowel_ratio&quot;: round(vowel_ratio, 4),
+        &quot;consonant_ratio&quot;: round(consonant_ratio, 4),
+        &quot;max_consonant_run&quot;: max_consonant_run,
+        &quot;distinct_chars&quot;: distinct_chars,
+        &quot;distinct_ratio&quot;: round(distinct_ratio, 4),
+        &quot;english_bigram_score&quot;: round(english_score, 6),
+        &quot;label_count&quot;: label_count,
+        &quot;hex_ratio&quot;: round(hex_ratio, 4),
+        &quot;transition_ratio&quot;: round(transition_ratio, 4),
+        &quot;repeat_ratio&quot;: round(repeat_ratio, 4),
+        &quot;special_count&quot;: special_count,
+    }
+
+
+FEATURE_COLUMNS = [
+    &quot;length&quot;, &quot;entropy&quot;, &quot;digit_ratio&quot;, &quot;vowel_ratio&quot;, &quot;consonant_ratio&quot;,
+    &quot;max_consonant_run&quot;, &quot;distinct_chars&quot;, &quot;distinct_ratio&quot;,
+    &quot;english_bigram_score&quot;, &quot;label_count&quot;, &quot;hex_ratio&quot;,
+    &quot;transition_ratio&quot;, &quot;repeat_ratio&quot;, &quot;special_count&quot;,
+]
+
+
+def features_to_vector(features):
+    &quot;&quot;&quot;Convert feature dict to numpy array.&quot;&quot;&quot;
+    return np.array([features[col] for col in FEATURE_COLUMNS])
+
+
+def train_dga_classifier(legitimate_domains, dga_domains, model_type=&quot;random_forest&quot;):
+    &quot;&quot;&quot;
+    Train a DGA classifier on labeled domain lists.
+
+    Args:
+        legitimate_domains: list of known-good domain strings
+        dga_domains: list of known DGA domain strings
+        model_type: 'random_forest' or 'gradient_boosting'
+
+    Returns:
+        trained model, scaler, and evaluation metrics
+    &quot;&quot;&quot;
+    if not HAS_SKLEARN:
+        print(&quot;[ERROR] scikit-learn required: pip install scikit-learn&quot;)
+        return None, None, None
+
+    # Extract features
+    X_legit = []
+    X_dga = []
+
+    for d in legitimate_domains:
+        feats = extract_domain_features(d)
+        if feats:
+            X_legit.append(features_to_vector(feats))
+
+    for d in dga_domains:
+        feats = extract_domain_features(d)
+        if feats:
+            X_dga.append(features_to_vector(feats))
+
+    if not X_legit or not X_dga:
+        print(&quot;[ERROR] Insufficient feature data&quot;)
+        return None, None, None
+
+    X = np.vstack([np.array(X_legit), np.array(X_dga)])
+    y = np.array([0] * len(X_legit) + [1] * len(X_dga))
+
+    # Scale features
+    scaler = StandardScaler()
+    X_scaled = scaler.fit_transform(X)
+
+    # Train/test split
+    X_train, X_test, y_train, y_test = train_test_split(
+        X_scaled, y, test_size=0.2, random_state=42, stratify=y
+    )
+
+    # Train model
+    if model_type == &quot;gradient_boosting&quot;:
+        model = GradientBoostingClassifier(
+            n_estimators=200, max_depth=6, learning_rate=0.1,
+            min_samples_split=10, random_state=42,
+        )
+    else:
+        model = RandomForestClassifier(
+            n_estimators=200, max_depth=15, min_samples_split=5,
+            random_state=42, n_jobs=-1,
+        )
+
+    model.fit(X_train, y_train)
+
+    # Evaluate
+    y_pred = model.predict(X_test)
+    report = classification_report(y_test, y_pred, target_names=[&quot;legitimate&quot;, &quot;dga&quot;],
+                                   output_dict=True)
+    cm = confusion_matrix(y_test, y_pred)
+
+    # Cross-validation
+    cv_scores = cross_val_score(model, X_scaled, y, cv=5, scoring=&quot;f1&quot;)
+
+    metrics = {
+        &quot;accuracy&quot;: report[&quot;accuracy&quot;],
+        &quot;precision_dga&quot;: report[&quot;dga&quot;][&quot;precision&quot;],
+        &quot;recall_dga&quot;: report[&quot;dga&quot;][&quot;recall&quot;],
+        &quot;f1_dga&quot;: report[&quot;dga&quot;][&quot;f1-score&quot;],
+        &quot;precision_legit&quot;: report[&quot;legitimate&quot;][&quot;precision&quot;],
+        &quot;recall_legit&quot;: report[&quot;legitimate&quot;][&quot;recall&quot;],
+        &quot;confusion_matrix&quot;: cm.tolist(),
+        &quot;cv_f1_mean&quot;: cv_scores.mean(),
+        &quot;cv_f1_std&quot;: cv_scores.std(),
+        &quot;feature_importance&quot;: dict(zip(
+            FEATURE_COLUMNS,
+            [round(float(x), 4) for x in model.feature_importances_]
+        )),
+    }
+
+    print(f&quot;[+] Model trained: {model_type}&quot;)
+    print(f&quot;    Accuracy:     {metrics['accuracy']:.4f}&quot;)
+    print(f&quot;    DGA F1:       {metrics['f1_dga']:.4f}&quot;)
+    print(f&quot;    DGA Recall:   {metrics['recall_dga']:.4f}&quot;)
+    print(f&quot;    CV F1 (5-fold): {metrics['cv_f1_mean']:.4f} +/- {metrics['cv_f1_std']:.4f}&quot;)
+    print(f&quot;    Top features: &quot;, end=&quot;&quot;)
+    top_feats = sorted(metrics[&quot;feature_importance&quot;].items(), key=lambda x: x[1], reverse=True)[:5]
+    print(&quot;, &quot;.join(f&quot;{k}={v:.3f}&quot; for k, v in top_feats))
+
+    return model, scaler, metrics
+
+
+def classify_domains(domains, model, scaler):
+    &quot;&quot;&quot;Classify a list of domains as legitimate or DGA using a trained model.&quot;&quot;&quot;
+    results = []
+    for domain in domains:
+        feats = extract_domain_features(domain)
+        if feats is None:
+            continue
+
+        vec = features_to_vector(feats).reshape(1, -1)
+        vec_scaled = scaler.transform(vec)
+
+        prediction = model.predict(vec_scaled)[0]
+        probability = model.predict_proba(vec_scaled)[0]
+
+        results.append({
+            &quot;domain&quot;: domain,
+            &quot;prediction&quot;: &quot;dga&quot; if prediction == 1 else &quot;legitimate&quot;,
+            &quot;confidence&quot;: round(float(max(probability)), 4),
+            &quot;dga_probability&quot;: round(float(probability[1]), 4),
+            &quot;features&quot;: feats,
+        })
+
+    return results</code></pre>
+<h3 id="s-step-5-dns-beaconing-pattern-detection">Step 5: DNS Beaconing Pattern Detection</h3>
+<p>Identify periodic DNS query patterns indicative of C2 check-ins:</p>
+<pre tabindex="0"><code>#!/usr/bin/env python3
+&quot;&quot;&quot;DNS beaconing detection - identifies periodic C2 check-in patterns.&quot;&quot;&quot;
+
+import math
+from collections import defaultdict
+from datetime import datetime, timedelta
+
+import numpy as np
+
+
+def parse_timestamp(ts_str):
+    &quot;&quot;&quot;Parse various timestamp formats to datetime.&quot;&quot;&quot;
+    formats = [
+        &quot;%Y-%m-%dT%H:%M:%S.%fZ&quot;,
+        &quot;%Y-%m-%dT%H:%M:%S.%f&quot;,
+        &quot;%Y-%m-%dT%H:%M:%S&quot;,
+        &quot;%Y-%m-%d %H:%M:%S.%f&quot;,
+        &quot;%Y-%m-%d %H:%M:%S&quot;,
+    ]
+    for fmt in formats:
+        try:
+            return datetime.strptime(ts_str, fmt)
+        except ValueError:
+            continue
+
+    # Try epoch timestamp
+    try:
+        ts_float = float(ts_str)
+        return datetime.utcfromtimestamp(ts_float)
+    except (ValueError, OverflowError, OSError):
+        pass
+
+    return None
+
+
+def detect_beaconing(dns_queries, min_queries=10, max_jitter_pct=25,
+                     min_interval_sec=10, max_interval_sec=7200):
+    &quot;&quot;&quot;
+    Detect DNS beaconing by analyzing inter-query timing intervals.
+
+    Beaconing indicators:
+      - Regular inter-query intervals (low standard deviation)
+      - Consistent query sizes
+      - Single source IP to single domain over extended period
+      - Low jitter (variation in timing)
+
+    Args:
+        dns_queries: list of dicts with 'src_ip', 'query', 'timestamp'
+        min_queries: minimum queries to analyze (default 10)
+        max_jitter_pct: maximum coefficient of variation for beacon (default 25%)
+        min_interval_sec: minimum beacon interval to detect (default 10s)
+        max_interval_sec: maximum beacon interval to detect (default 7200s / 2hr)
+
+    Returns:
+        list of detected beacon patterns with confidence scores
+    &quot;&quot;&quot;
+    # Group queries by (source IP, base domain)
+    groups = defaultdict(list)
+
+    for q in dns_queries:
+        src_ip = q.get(&quot;src_ip&quot;, &quot;&quot;)
+        fqdn = q.get(&quot;query&quot;, &quot;&quot;).lower().rstrip(&quot;.&quot;)
+        ts_str = q.get(&quot;timestamp&quot;, &quot;&quot;)
+
+        ts = parse_timestamp(ts_str)
+        if not ts or not src_ip or not fqdn:
+            continue
+
+        # Extract base domain (last 2 labels)
+        parts = fqdn.split(&quot;.&quot;)
+        if len(parts) &gt;= 2:
+            base_domain = &quot;.&quot;.join(parts[-2:])
+        else:
+            base_domain = fqdn
+
+        groups[(src_ip, base_domain)].append(ts)
+
+    beacons = []
+
+    for (src_ip, base_domain), timestamps in groups.items():
+        if len(timestamps) &lt; min_queries:
+            continue
+
+        # Sort timestamps and compute intervals
+        timestamps.sort()
+        intervals = [
+            (timestamps[i+1] - timestamps[i]).total_seconds()
+            for i in range(len(timestamps) - 1)
+        ]
+
+        if not intervals:
+            continue
+
+        intervals = np.array(intervals)
+
+        # Filter out zero intervals (duplicate timestamps)
+        intervals = intervals[intervals &gt; 0]
+        if len(intervals) &lt; min_queries - 1:
+            continue
+
+        mean_interval = np.mean(intervals)
+        std_interval = np.std(intervals)
+        median_interval = np.median(intervals)
+
+        # Skip if interval is outside detection range
+        if mean_interval &lt; min_interval_sec or mean_interval &gt; max_interval_sec:
+            continue
+
+        # Coefficient of variation (jitter)
+        cv = (std_interval / mean_interval * 100) if mean_interval &gt; 0 else 100
+
+        # Time span of activity
+        time_span = (timestamps[-1] - timestamps[0]).total_seconds()
+        hours_active = time_span / 3600
+
+        # Beacon scoring
+        score = 0.0
+        flags = []
+
+        # Low jitter = strong beacon indicator
+        if cv &lt; 5:
+            score += 40
+            flags.append(f&quot;very_low_jitter:CV={cv:.1f}%&quot;)
+        elif cv &lt; 15:
+            score += 30
+            flags.append(f&quot;low_jitter:CV={cv:.1f}%&quot;)
+        elif cv &lt; max_jitter_pct:
+            score += 15
+            flags.append(f&quot;moderate_jitter:CV={cv:.1f}%&quot;)
+        else:
+            continue  # Too much jitter, not a beacon
+
+        # Long duration increases confidence
+        if hours_active &gt; 24:
+            score += 20
+            flags.append(f&quot;persistent:{hours_active:.1f}h&quot;)
+        elif hours_active &gt; 4:
+            score += 10
+            flags.append(f&quot;sustained:{hours_active:.1f}h&quot;)
+
+        # High query count increases confidence
+        if len(timestamps) &gt; 100:
+            score += 15
+            flags.append(f&quot;high_volume:{len(timestamps)}&quot;)
+        elif len(timestamps) &gt; 50:
+            score += 10
+            flags.append(f&quot;moderate_volume:{len(timestamps)}&quot;)
+
+        # Common C2 intervals (60s, 120s, 300s, 600s, 900s, 1800s, 3600s)
+        common_intervals = [60, 120, 300, 600, 900, 1800, 3600]
+        for ci in common_intervals:
+            if abs(mean_interval - ci) &lt; ci * 0.1:  # Within 10% of common interval
+                score += 10
+                flags.append(f&quot;common_c2_interval:~{ci}s&quot;)
+                break
+
+        beacons.append({
+            &quot;src_ip&quot;: src_ip,
+            &quot;base_domain&quot;: base_domain,
+            &quot;query_count&quot;: len(timestamps),
+            &quot;mean_interval_sec&quot;: round(mean_interval, 2),
+            &quot;median_interval_sec&quot;: round(median_interval, 2),
+            &quot;std_interval_sec&quot;: round(std_interval, 2),
+            &quot;jitter_cv_pct&quot;: round(cv, 2),
+            &quot;first_seen&quot;: timestamps[0].isoformat(),
+            &quot;last_seen&quot;: timestamps[-1].isoformat(),
+            &quot;duration_hours&quot;: round(hours_active, 2),
+            &quot;score&quot;: round(score, 1),
+            &quot;flags&quot;: flags,
+        })
+
+    beacons.sort(key=lambda x: x[&quot;score&quot;], reverse=True)
+    return beacons
+
+
+def print_beacon_report(beacons, top_n=20):
+    &quot;&quot;&quot;Print formatted beacon detection report.&quot;&quot;&quot;
+    print(&quot;=&quot; * 80)
+    print(&quot;  DNS BEACONING DETECTION REPORT&quot;)
+    print(&quot;=&quot; * 80)
+    print(f&quot;  Beacon patterns detected: {len(beacons)}&quot;)
+    print()
+
+    if not beacons:
+        print(&quot;  No beaconing patterns detected.&quot;)
+        return
+
+    print(f&quot;  TOP {min(top_n, len(beacons))} BEACON CANDIDATES&quot;)
+    print(&quot;  &quot; + &quot;-&quot; * 76)
+
+    for b in beacons[:top_n]:
+        print(f&quot;  Score: {b['score']:.1f}  |  {b['src_ip']} -&gt; {b['base_domain']}&quot;)
+        print(f&quot;    Queries: {b['query_count']}  &quot;
+              f&quot;Interval: {b['mean_interval_sec']:.1f}s +/- {b['std_interval_sec']:.1f}s  &quot;
+              f&quot;Jitter: {b['jitter_cv_pct']:.1f}%&quot;)
+        print(f&quot;    Active: {b['duration_hours']:.1f}h  &quot;
+              f&quot;({b['first_seen']} to {b['last_seen']})&quot;)
+        print(f&quot;    Flags: {', '.join(b['flags'])}&quot;)
+        print()</code></pre>
+<h3 id="s-step-6-integrated-dns-c2-detection-pipeline">Step 6: Integrated DNS C2 Detection Pipeline</h3>
+<p>Combine all detection methods into a unified analysis:</p>
+<pre tabindex="0"><code>DNS C2 Detection Pipeline Architecture:
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  ┌────────────────────────────────────────────────────────┐
+  │                  DATA SOURCES                          │
+  │  Zeek dns.log  |  Suricata EVE  |  Recursive Resolver │
+  │  Passive DNS   |  PCAP capture  |  EDR DNS telemetry  │
+  └───────────────────────┬────────────────────────────────┘
+                          │
+  ┌───────────────────────▼────────────────────────────────┐
+  │              PREPROCESSING                             │
+  │  Parse timestamps | Extract subdomains | Normalize     │
+  │  FQDN | Resolve base domain | Lookup in whitelist     │
+  └───────────────────────┬────────────────────────────────┘
+                          │
+          ┌───────────────┼───────────────┐
+          │               │               │
+  ┌───────▼──────┐ ┌──────▼──────┐ ┌──────▼──────┐
+  │  ENTROPY     │ │  BEACONING  │ │  DGA        │
+  │  ANALYSIS    │ │  DETECTION  │ │  CLASSIFIER │
+  │              │ │             │ │             │
+  │ Shannon ent. │ │ Interval    │ │ ML model    │
+  │ Subdomain    │ │ analysis    │ │ Random      │
+  │ length       │ │ Jitter/CV   │ │ Forest or   │
+  │ Encoding     │ │ Duration    │ │ Gradient    │
+  │ patterns     │ │ Periodicity │ │ Boosting    │
+  └───────┬──────┘ └──────┬──────┘ └──────┬──────┘
+          │               │               │
+  ┌───────▼──────┐ ┌──────▼──────┐ ┌──────▼──────┐
+  │ TXT RECORD   │ │  TOOL       │ │  PASSIVE    │
+  │ PAYLOAD      │ │  SIGNATURE  │ │  DNS        │
+  │ ANALYSIS     │ │  MATCHING   │ │  ENRICHMENT │
+  │              │ │             │ │             │
+  │ Base64 decode│ │ Iodine      │ │ First seen  │
+  │ PE/ELF detect│ │ dnscat2     │ │ Registrar   │
+  │ PS stager    │ │ dns2tcp     │ │ Age check   │
+  │ Size anomaly │ │ Cobalt DNS  │ │ Reputation  │
+  └───────┬──────┘ └──────┬──────┘ └──────┬──────┘
+          │               │               │
+  ┌───────▼───────────────▼───────────────▼────────────────┐
+  │                CORRELATION ENGINE                       │
+  │  Combine scores from all detectors                     │
+  │  Weighted scoring: entropy(30%) + beacon(25%) +        │
+  │    DGA(20%) + TXT payload(15%) + signature(10%)        │
+  │  Threshold: score &gt; 60 = alert, &gt; 40 = investigate     │
+  └───────────────────────┬────────────────────────────────┘
+                          │
+  ┌───────────────────────▼────────────────────────────────┐
+  │                ALERTING &amp; RESPONSE                     │
+  │  Generate SIEM alert with all evidence                 │
+  │  Block domain in DNS firewall / RPZ                    │
+  │  Isolate endpoint via EDR                              │
+  │  Create incident ticket with IOCs                      │
+  └────────────────────────────────────────────────────────┘</code></pre>
+<h3 id="s-step-7-siem-detection-rules">Step 7: SIEM Detection Rules</h3>
+<p>Deploy detection queries in your SIEM platform:</p>
+<pre tabindex="0"><code>Splunk SPL - DNS Tunneling Detection:
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+-- High entropy subdomain queries
+index=dns sourcetype=&quot;bro:dns:json&quot; OR sourcetype=&quot;suricata:dns&quot;
+| eval subdomain=mvindex(split(query,&quot;.&quot;),0)
+| eval sub_len=len(subdomain)
+| where sub_len &gt; 30
+| eval char_counts=mvmap(split(subdomain,&quot;&quot;),1)
+| lookup dns_entropy_lookup subdomain OUTPUT entropy
+| where entropy &gt; 3.5
+| stats count as query_count dc(query) as unique_queries
+    avg(sub_len) as avg_sub_len values(query) as sample_queries
+    by src_ip, domain
+| where query_count &gt; 20
+| sort -query_count
+
+-- DNS TXT record abuse
+index=dns (qtype=&quot;TXT&quot; OR qtype_name=&quot;TXT&quot;)
+  NOT (query=&quot;*._domainkey.*&quot; OR query=&quot;*._dmarc.*&quot; OR query=&quot;*._spf.*&quot;)
+| stats count as txt_queries dc(query) as unique_txt_queries
+    values(query) as domains
+    by src_ip
+| where txt_queries &gt; 50
+| sort -txt_queries
+
+-- DNS beaconing (regular interval queries)
+index=dns sourcetype=&quot;bro:dns:json&quot;
+| bin _time span=60s
+| stats count by src_ip, query, _time
+| streamstats window=10 current=t avg(count) as avg_count stdev(count) as std_count by src_ip, query
+| eval cv = if(avg_count&gt;0, (std_count/avg_count)*100, 100)
+| where cv &lt; 20 AND avg_count &gt; 0
+| stats count as beacon_windows avg(cv) as avg_jitter
+    min(_time) as first_seen max(_time) as last_seen
+    by src_ip, query
+| where beacon_windows &gt; 10
+| sort -beacon_windows
+
+-- Unusual record type volume (NULL, KEY, SRV for tunneling)
+index=dns (qtype_name=&quot;NULL&quot; OR qtype_name=&quot;KEY&quot; OR qtype_name=&quot;SRV&quot;
+    OR qtype_name=&quot;CNAME&quot; OR qtype_name=&quot;MX&quot;)
+  NOT qtype_name=&quot;A&quot; NOT qtype_name=&quot;AAAA&quot; NOT qtype_name=&quot;PTR&quot;
+| stats count by src_ip, qtype_name, query
+| where count &gt; 10
+| sort -count</code></pre>
+<pre tabindex="0"><code>Elastic KQL - DNS C2 Detection:
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+-- Long subdomain queries (potential tunneling)
+dns.question.name: * and not dns.question.name: *.in-addr.arpa
+| where length(dns.question.subdomain) &gt; 40
+
+-- High volume DNS to single domain
+event.dataset: &quot;zeek.dns&quot; or event.dataset: &quot;suricata.dns&quot;
+| stats count by source.ip, dns.question.registered_domain
+| where count &gt; 500
+
+-- TXT record queries to non-standard domains
+dns.question.type: &quot;TXT&quot;
+  and not dns.question.name: (*._domainkey.* or *._dmarc.* or *._spf.*)</code></pre>
+<pre tabindex="0"><code>Zeek Script - DNS Tunneling Indicator:
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+# dns_tunnel_detect.zeek
+@load base/protocols/dns
+
+module DNSTunnel;
+
+export {
+    redef enum Notice::Type += {
+        DNS_Tunneling_Suspected,
+        DNS_High_Entropy_Query,
+        DNS_Excessive_TXT_Queries,
+    };
+
+    const entropy_threshold = 3.5 &amp;redef;
+    const subdomain_length_threshold = 40 &amp;redef;
+    const txt_query_threshold = 50 &amp;redef;
+    const tracking_interval = 5min &amp;redef;
+}
+
+global txt_query_tracker: table[addr] of count &amp;create_expire=5min &amp;default=0;
+global domain_query_tracker: table[addr, string] of count &amp;create_expire=10min &amp;default=0;
+
+function shannon_entropy(s: string): double
+{
+    local counts: table[string] of count;
+    local total = |s|;
+
+    if (total == 0) return 0.0;
+
+    for (i in s)
+        {
+        local c = s[i];
+        if (c !in counts) counts[c] = 0;
+        ++counts[c];
+        }
+
+    local ent = 0.0;
+    for (ch, cnt in counts)
+        {
+        local p = cnt * 1.0 / total;
+        ent -= p * log2(p);
+        }
+
+    return ent;
+}
+
+event dns_request(c: connection, msg: dns_msg, query: string, qtype: count,
+                  qclass: count)
+{
+    if (|query| == 0) return;
+
+    # Track TXT queries
+    if (qtype == 16)  # TXT
+    {
+        ++txt_query_tracker[c$id$orig_h];
+        if (txt_query_tracker[c$id$orig_h] == txt_query_threshold)
+        {
+            NOTICE([
+                $note=DNS_Excessive_TXT_Queries,
+                $conn=c,
+                $msg=fmt(&quot;Host %s made %d TXT queries in tracking window&quot;,
+                         c$id$orig_h, txt_query_threshold),
+                $identifier=cat(c$id$orig_h),
+            ]);
+        }
+    }
+
+    # Extract subdomain and check entropy
+    local parts = split_string(query, /\./);
+    if (|parts| &lt; 3) return;
+
+    # Subdomain = everything except last two labels
+    local subdomain = &quot;&quot;;
+    local i = 0;
+    for (idx in parts)
+    {
+        if (i &lt; |parts| - 2)
+            subdomain += parts[idx];
+        ++i;
+    }
+
+    if (|subdomain| &gt; subdomain_length_threshold)
+    {
+        local ent = shannon_entropy(subdomain);
+        if (ent &gt; entropy_threshold)
+        {
+            NOTICE([
+                $note=DNS_High_Entropy_Query,
+                $conn=c,
+                $msg=fmt(&quot;High entropy DNS query: entropy=%.2f len=%d query=%s&quot;,
+                         ent, |subdomain|, query),
+                $identifier=cat(c$id$orig_h, query),
+            ]);
+        }
+    }
+}</code></pre>
+<h3 id="s-step-8-suricata-rules-for-known-dns-c2-tools">Step 8: Suricata Rules for Known DNS C2 Tools</h3>
+<pre tabindex="0"><code># suricata-dns-c2.rules
+# DNS Tunneling and C2 Detection Rules
+# dns.rrtype needs Suricata 8 or later
+
+# Iodine DNS tunnel detection
+alert dns any any -&gt; any any (msg:&quot;ET TROJAN Iodine DNS Tunnel Activity - NULL Query&quot;; \
+    dns.query; content:&quot;.&quot;; pcre:&quot;/^[a-z0-9]{50,}\.[a-z0-9.-]+$/i&quot;; \
+    dns.rrtype:10; \
+    classtype:trojan-activity; sid:2030001; rev:1;)
+
+# dnscat2 DNS tunnel detection
+alert dns any any -&gt; any any (msg:&quot;ET TROJAN dnscat2 DNS Tunnel - Handshake&quot;; \
+    dns.query; content:&quot;dnscat.&quot;; nocase; fast_pattern; \
+    classtype:trojan-activity; sid:2030002; rev:1;)
+
+alert dns any any -&gt; any any (msg:&quot;ET TROJAN dnscat2 DNS Tunnel - Data Channel&quot;; \
+    dns.query; pcre:&quot;/^[a-f0-9]{16,}\./i&quot;; \
+    dns.rrtype:16; \
+    classtype:trojan-activity; sid:2030003; rev:1;)
+
+# Cobalt Strike DNS beacon
+alert dns any any -&gt; any any (msg:&quot;ET TROJAN Cobalt Strike DNS Beacon - A Record&quot;; \
+    dns.query; pcre:&quot;/^[a-f0-9]{12,}\.[a-z0-9.-]+$/i&quot;; \
+    threshold:type both, track by_src, count 20, seconds 60; \
+    classtype:trojan-activity; sid:2030004; rev:1;)
+
+# Generic DNS tunneling - high volume TXT queries to single domain
+alert dns any any -&gt; any any (msg:&quot;ET POLICY Excessive TXT DNS Queries - Possible Tunneling&quot;; \
+    dns.rrtype:16; \
+    threshold:type threshold, track by_src, count 50, seconds 300; \
+    classtype:policy-violation; sid:2030005; rev:1;)
+
+# Long subdomain query (generic tunneling indicator)
+alert dns any any -&gt; any any (msg:&quot;ET POLICY Unusually Long DNS Subdomain - Possible Tunneling&quot;; \
+    dns.query; pcre:&quot;/^[a-z0-9-]{52,}\./i&quot;; \
+    threshold:type limit, track by_src, count 1, seconds 60; \
+    classtype:policy-violation; sid:2030006; rev:1;)
+
+# DNS query for known C2 TXT payload staging
+alert dns any any -&gt; any any (msg:&quot;ET TROJAN DNS TXT Record Staged Payload Request&quot;; \
+    dns.rrtype:16; \
+    dns.query; pcre:&quot;/^(stage|payload|cmd|exec|download|update|config)\d*\./i&quot;; \
+    classtype:trojan-activity; sid:2030007; rev:1;)</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>DNS Tunneling</strong></td>
+<td>Technique of encoding data within DNS queries and responses to create a covert communication channel, bypassing firewalls that allow DNS traffic</td>
+</tr>
+<tr>
+<td><strong>Shannon Entropy</strong></td>
+<td>Information theory metric measuring randomness in a string; legitimate domains typically have entropy below 3.5, while encoded tunnel data exceeds 3.8-4.5</td>
+</tr>
+<tr>
+<td><strong>Domain Generation Algorithm (DGA)</strong></td>
+<td>Malware technique that algorithmically generates thousands of pseudo-random domain names for C2 rendezvous, making domain-based blocking impractical</td>
+</tr>
+<tr>
+<td><strong>DNS Beaconing</strong></td>
+<td>Regular, periodic DNS queries from a compromised host to a C2 domain, identifiable by consistent inter-query intervals and low timing jitter</td>
+</tr>
+<tr>
+<td><strong>TXT Record Abuse</strong></td>
+<td>Using DNS TXT records to deliver encoded C2 commands or staged payloads, exploiting the large payload capacity (up to 65535 bytes across multiple strings)</td>
+</tr>
+<tr>
+<td><strong>Iodine</strong></td>
+<td>Open-source DNS tunneling tool that tunnels IPv4 traffic through DNS using NULL, TXT, or CNAME records, commonly used to bypass captive portals</td>
+</tr>
+<tr>
+<td><strong>dnscat2</strong></td>
+<td>Encrypted C2 tool that creates a command channel over DNS, supporting file transfer, port forwarding, and shell access through DNS queries</td>
+</tr>
+<tr>
+<td><strong>Cobalt Strike DNS Beacon</strong></td>
+<td>Commercial C2 framework&#39;s DNS communication mode that uses A, AAAA, and TXT records to receive tasks and return results via DNS resolution</td>
+</tr>
+<tr>
+<td><strong>Passive DNS (pDNS)</strong></td>
+<td>Database of historical DNS resolution data collected by monitoring DNS traffic; used to identify infrastructure reuse and domain history</td>
+</tr>
+<tr>
+<td><strong>Response Policy Zone (RPZ)</strong></td>
+<td>DNS firewall mechanism that allows real-time blocking of malicious domains by injecting override responses at the recursive resolver level</td>
+</tr>
+<tr>
+<td><strong>Coefficient of Variation</strong></td>
+<td>Standard deviation divided by mean, expressed as percentage; used to measure beacon jitter -- lower CV indicates more regular (suspicious) timing</td>
+</tr>
+<tr>
+<td><strong>NXDOMAIN</strong></td>
+<td>DNS response code indicating the queried domain does not exist; high NXDOMAIN rates from a host suggest DGA activity where most generated domains are unregistered</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>Zeek (Bro)</strong>: Network security monitor that produces structured dns.log with query/response details for offline analysis</li>
+<li><strong>Suricata</strong>: IDS/IPS with DNS protocol parsing and signature-based detection of tunneling patterns</li>
+<li><strong>tshark/Wireshark</strong>: Packet capture and analysis tools for deep DNS protocol inspection</li>
+<li><strong>tldextract</strong>: Python library for accurate domain/subdomain extraction using the Public Suffix List</li>
+<li><strong>dnspython</strong>: Python DNS toolkit for programmatic query resolution and record parsing</li>
+<li><strong>scikit-learn</strong>: ML library used to train DGA classifiers (Random Forest, Gradient Boosting)</li>
+<li><strong>Farsight DNSDB / CIRCL pDNS</strong>: Passive DNS databases for historical domain resolution lookups</li>
+<li><strong>DNS Response Policy Zone (RPZ)</strong>: Recursive resolver feature for real-time DNS blocking of identified C2 domains</li>
+<li><strong>Splunk / Elastic</strong>: SIEM platforms for DNS log aggregation, entropy calculation, and beacon detection queries</li>
+</ul>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<h3 id="s-scenario-investigating-suspected-dns-tunneling-from-an-internal-host">Scenario: Investigating Suspected DNS Tunneling from an Internal Host</h3>
+<p><strong>Context</strong>: The SOC receives an alert from the DNS firewall showing a single internal host (10.1.5.42) making 15,000+ DNS queries to the domain <code>c8a3f1e2.tunnelsvc.example.com</code> in the past hour. All queries are TXT type with long, random-looking subdomains. Normal DNS volume for this host is ~200 queries/hour.</p>
+<p><strong>Approach</strong>:</p>
+<ol>
+<li>Extract all DNS queries from 10.1.5.42 for the past 24 hours from Zeek dns.log</li>
+<li>Run entropy analysis on subdomain strings -- expect Shannon entropy &gt; 4.0 for encoded tunnel data</li>
+<li>Check query timing intervals for beaconing pattern (likely sub-second for active tunnel)</li>
+<li>Examine TXT record responses for size anomalies (tunnel tools use maximum-size TXT responses)</li>
+<li>Compare subdomain patterns against known tool signatures (Iodine, dnscat2, dns2tcp)</li>
+<li>Query passive DNS for <code>tunnelsvc.example.com</code> registration date, nameserver, and historical resolutions</li>
+<li>If confirmed, add domain to DNS RPZ blocklist and isolate endpoint via EDR</li>
+<li>Capture full packet trace for forensic analysis of tunnel payload content</li>
+</ol>
+<p><strong>Pitfalls</strong>:</p>
+<ul>
+<li>Blocking the domain before capturing evidence (need packet captures for forensics)</li>
+<li>Assuming all high-entropy DNS is malicious (CDN subdomains like Akamai can have high entropy)</li>
+<li>Not checking for multiple tunnel domains (attacker may have fallback C2 channels)</li>
+<li>Missing the initial compromise vector by focusing only on the DNS channel</li>
+<li>Not checking other hosts for similar patterns (lateral movement may have already occurred)</li>
+</ul>
+<h3 id="s-scenario-building-a-dga-detection-model-for-soc-deployment">Scenario: Building a DGA Detection Model for SOC Deployment</h3>
+<p><strong>Context</strong>: The threat intelligence team identified that a botnet family active in the industry uses DGA for C2 domain generation. The SOC needs an automated way to classify DNS queries as potentially DGA-generated and alert on matches.</p>
+<p><strong>Approach</strong>:</p>
+<ol>
+<li>Collect training data: Tranco/Alexa top 1M for legitimate domains, DGArchive or OSINT feeds for known DGA domains</li>
+<li>Extract character-level features: entropy, length, digit ratio, consonant sequences, bigram scores</li>
+<li>Train Random Forest and Gradient Boosting classifiers, evaluate with 5-fold cross-validation</li>
+<li>Deploy the model as a scoring enrichment in the SIEM (Splunk ML Toolkit or Elastic ML)</li>
+<li>Set threshold: DGA probability &gt; 0.85 generates alert, &gt; 0.65 generates investigation ticket</li>
+<li>Create a whitelist of known high-entropy legitimate domains (CDNs, cloud services) to reduce false positives</li>
+<li>Retrain monthly with new DGA samples from threat intel feeds</li>
+</ol>
+<p><strong>Pitfalls</strong>:</p>
+<ul>
+<li>Training only on one DGA family and missing others (dictionary-based DGAs like Suppobox have low entropy)</li>
+<li>Not whitelisting CDN and cloud service domains that have randomized subdomains</li>
+<li>Setting the threshold too low, overwhelming the SOC with false positives</li>
+<li>Not accounting for punycode/internationalized domain names in feature extraction</li>
+<li>Deploying without a feedback loop for analysts to flag false positives for model retraining</li>
+</ul>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>DNS C2 DETECTION ANALYSIS REPORT
+====================================
+Analysis Period: 2026-03-15 00:00 to 2026-03-19 23:59
+Data Source:     Zeek dns.log (gateway sensor)
+Total Queries:   14,283,501
+Unique Domains:  892,041
+Hosts Analyzed:  3,847
+
+ENTROPY ANALYSIS
+Queries with entropy &gt; 3.5:       2,847 (0.02%)
+Queries with subdomain &gt; 40 chars: 1,203 (0.008%)
+Suspicious base domains:           12
+
+  [CRITICAL] tunnelsvc.example[.]com
+    Queries: 15,247  Source: 10.1.5.42  Avg Entropy: 4.21
+    Avg Subdomain Length: 63  Record Types: TXT (98%), A (2%)
+    Tool Signature: dnscat2 (hex prefix pattern match)
+
+  [HIGH] update-cdn.malicious[.]net
+    Queries: 3,891  Source: 10.1.12.7  Avg Entropy: 3.87
+    Avg Subdomain Length: 48  Record Types: A (60%), TXT (40%)
+    Tool Signature: Cobalt Strike DNS beacon (interval pattern)
+
+BEACONING DETECTION
+Beacon patterns detected:          4
+
+  Score: 85.0  10.1.5.42 -&gt; tunnelsvc.example[.]com
+    Interval: 0.5s +/- 0.1s  Jitter: 8.2%  Duration: 18.4h
+    Queries: 15,247  Flags: very_low_jitter, persistent, high_volume
+
+  Score: 72.0  10.1.12.7 -&gt; update-cdn.malicious[.]net
+    Interval: 60.2s +/- 3.1s  Jitter: 5.1%  Duration: 72.1h
+    Queries: 3,891  Flags: very_low_jitter, persistent, common_c2_interval:~60s
+
+DGA CLASSIFICATION
+Domains classified:                892,041
+DGA predictions (&gt;0.85 conf):      47
+DGA predictions (0.65-0.85):       183
+
+  [HIGH] a8f3k2m1x9.com  (DGA prob: 0.97, entropy: 3.92)
+  [HIGH] j7t2p5q8w3.net  (DGA prob: 0.95, entropy: 4.01)
+  [HIGH] m3x8k1f6y2.org  (DGA prob: 0.94, entropy: 3.88)
+
+TXT RECORD ANALYSIS
+Suspicious TXT responses:          8
+Base64 payloads detected:          3
+PowerShell stager patterns:        1
+
+  [CRITICAL] cmd.staging[.]example.com
+    TXT Length: 4,096  Entropy: 5.82
+    Finding: Base64-encoded PowerShell stager with IEX pattern
+
+RECOMMENDED ACTIONS
+[CRITICAL] Block tunnelsvc.example[.]com and update-cdn.malicious[.]net in DNS RPZ
+[CRITICAL] Isolate hosts 10.1.5.42 and 10.1.12.7 for forensic investigation
+[HIGH]     Block 47 high-confidence DGA domains in DNS firewall
+[HIGH]     Investigate cmd.staging[.]example.com TXT payload staging
+[MEDIUM]   Review 183 moderate-confidence DGA domains with threat intel
+[MEDIUM]   Deploy Suricata rules for dnscat2 and Cobalt Strike DNS signatures</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/network-security">Network security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>detecting-command-and-control-over-dns</code></li>
+<li>MITRE ATT&amp;CK: T1046, T1040, T1557, T1071, T1095</li>
+<li>NIST CSF: PR.IR-01, DE.CM-01, ID.AM-03, PR.DS-02</li>
+<li>Tools: <a href="/wiki/security-tools#t-zeek-bro">Zeek (Bro)</a>, <a href="/wiki/security-tools#t-suricata">Suricata</a>, <a href="/wiki/security-tools#t-tshark-wireshark">tshark/Wireshark</a>, <a href="/wiki/security-tools#t-tldextract">tldextract</a>, <a href="/wiki/security-tools#t-dnspython">dnspython</a>, <a href="/wiki/security-tools#t-scikit-learn">Scikit-learn</a>, <a href="/wiki/security-tools#t-farsight-dnsdb-circl-pdns">Farsight DNSDB / CIRCL pDNS</a>, <a href="/wiki/security-tools#t-dns-response-policy-zone-rpz">DNS Response Policy Zone (RPZ)</a>, <a href="/wiki/security-tools#t-splunk-elastic">Splunk / Elastic</a></li>
+<li><a href="/skills/detecting-command-and-control-over-dns/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/analyzing-dns-logs-for-exfiltration">Analyzing DNS Logs for Exfiltration</a></li><li><a href="/wiki/guides/hunting-for-cobalt-strike-beacons">Hunting for Cobalt Strike Beacons</a></li><li><a href="/wiki/guides/performing-dns-enumeration-and-zone-transfer">Performing DNS Enumeration and Zone Transfer</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/analyzing-typosquatting-domains-with-dnstwist">Analyzing Typosquatting Domains with DNSTwist</a></li><li><a href="/wiki/guides/hunting-for-dns-based-persistence">Hunting for DNS-based Persistence</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

@@ -1,0 +1,264 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Implementing Container Image Minimal Base with Distroless | risks.dev</title>
+<meta name="description" content="Reduces container attack surface by building application images on Google distroless base images that ship only the application runtime - no shell,...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/implementing-container-image-minimal-base-with-distroless">
+<meta property="og:title" content="Implementing Container Image Minimal Base with Distroless | risks.dev">
+<meta property="og:description" content="Reduces container attack surface by building application images on Google distroless base images that ship only the application runtime - no shell,...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/implementing-container-image-minimal-base-with-distroless">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/container-security">Container security</a></nav>
+<h1>Implementing Container Image Minimal Base with Distroless</h1>
+<p class="lead">Reduces container attack surface by building application images on Google distroless base images that ship only the application runtime - no shell, package manager, or OS utilities - using multi-stage build patterns plus debugging and scanning techniques adapted to distroless. Use when hardening container images, cutting attack surface in a container architecture, or answering an assessment finding about bloated base images. Keywords: distroless, multi-stage build, no shell, nonroot tag, debug image, scratch, attack surface. Do not use for scanning an image for known CVEs - use scanning-docker-images-with-trivy.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-available-distroless-images">Available Distroless Images</a></li><li><a href="#s-multi-stage-build-patterns">Multi-Stage Build Patterns</a></li><li><a href="#s-security-benefits">Security Benefits</a></li><li><a href="#s-debugging-distroless-containers">Debugging Distroless Containers</a></li><li><a href="#s-image-scanning-results">Image Scanning Results</a></li><li><a href="#s-references">References</a></li></ul></details>
+<h2 id="s-overview">Overview</h2>
+<p>Google distroless images contain only your application and its runtime dependencies, without package managers, shells, or other programs found in standard Linux distributions. By eliminating unnecessary OS components, distroless images achieve up to 95% reduction in attack surface compared to traditional base images like ubuntu or debian. Major projects including Kubernetes itself, Knative, and Tekton use distroless images in production. As of 2025, Docker also offers Hardened Images (DHI) as an open-source alternative for minimal container bases.</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When deploying or configuring implementing container image minimal base with distroless capabilities in your environment</li>
+<li>When establishing security controls aligned to compliance requirements</li>
+<li>When building or improving security architecture for this domain</li>
+<li>When conducting security assessments that require this implementation</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Docker 20.10+ or compatible container build tool (Buildah, Kaniko)</li>
+<li>Multi-stage Dockerfile knowledge</li>
+<li>Application compiled as a static binary or with runtime bundled</li>
+<li>Container registry for image storage</li>
+</ul>
+<h2 id="s-available-distroless-images">Available Distroless Images</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Image</th>
+<th>Use Case</th>
+<th>Size</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>gcr.io/distroless/static-debian12</code></td>
+<td>Statically compiled binaries (Go, Rust)</td>
+<td>~2MB</td>
+</tr>
+<tr>
+<td><code>gcr.io/distroless/base-debian12</code></td>
+<td>Dynamically linked binaries needing glibc</td>
+<td>~20MB</td>
+</tr>
+<tr>
+<td><code>gcr.io/distroless/cc-debian12</code></td>
+<td>C/C++ applications needing libstdc++</td>
+<td>~25MB</td>
+</tr>
+<tr>
+<td><code>gcr.io/distroless/java21-debian12</code></td>
+<td>Java 21 applications</td>
+<td>~220MB</td>
+</tr>
+<tr>
+<td><code>gcr.io/distroless/python3-debian12</code></td>
+<td>Python 3 applications</td>
+<td>~50MB</td>
+</tr>
+<tr>
+<td><code>gcr.io/distroless/nodejs22-debian12</code></td>
+<td>Node.js 22 applications</td>
+<td>~130MB</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-multi-stage-build-patterns">Multi-Stage Build Patterns</h2>
+<h3 id="s-go-application">Go Application</h3>
+<pre tabindex="0"><code># Build stage
+FROM golang:1.22-bookworm AS builder
+WORKDIR /app
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+RUN CGO_ENABLED=0 GOOS=linux go build -ldflags=&quot;-s -w&quot; -o /server ./cmd/server
+
+# Runtime stage - static distroless
+FROM gcr.io/distroless/static-debian12:nonroot
+COPY --from=builder /server /server
+USER nonroot:nonroot
+ENTRYPOINT [&quot;/server&quot;]</code></pre>
+<h3 id="s-java-application">Java Application</h3>
+<pre tabindex="0"><code># Build stage
+FROM maven:3.9-eclipse-temurin-21 AS builder
+WORKDIR /app
+COPY pom.xml .
+RUN mvn dependency:go-offline
+COPY src ./src
+RUN mvn package -DskipTests
+
+# Runtime stage - Java distroless
+FROM gcr.io/distroless/java21-debian12:nonroot
+COPY --from=builder /app/target/app.jar /app.jar
+USER nonroot:nonroot
+ENTRYPOINT [&quot;java&quot;, &quot;-jar&quot;, &quot;/app.jar&quot;]</code></pre>
+<h3 id="s-python-application">Python Application</h3>
+<pre tabindex="0"><code># Build stage
+FROM python:3.12-bookworm AS builder
+WORKDIR /app
+COPY requirements.txt .
+RUN pip install --no-cache-dir --target=/deps -r requirements.txt
+COPY . .
+
+# Runtime stage - Python distroless
+FROM gcr.io/distroless/python3-debian12:nonroot
+WORKDIR /app
+COPY --from=builder /deps /deps
+COPY --from=builder /app /app
+ENV PYTHONPATH=/deps
+USER nonroot:nonroot
+ENTRYPOINT [&quot;python3&quot;, &quot;/app/main.py&quot;]</code></pre>
+<h3 id="s-node-js-application">Node.js Application</h3>
+<pre tabindex="0"><code># Build stage
+FROM node:22-bookworm AS builder
+WORKDIR /app
+COPY package*.json ./
+RUN npm ci --production
+COPY . .
+
+# Runtime stage - Node distroless
+FROM gcr.io/distroless/nodejs22-debian12:nonroot
+WORKDIR /app
+COPY --from=builder /app .
+USER nonroot:nonroot
+CMD [&quot;server.js&quot;]</code></pre>
+<h2 id="s-security-benefits">Security Benefits</h2>
+<h3 id="s-attack-surface-comparison">Attack Surface Comparison</h3>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Component</th>
+<th>Ubuntu</th>
+<th>Alpine</th>
+<th>Distroless</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Shell (bash/sh)</td>
+<td>Yes</td>
+<td>Yes</td>
+<td>No</td>
+</tr>
+<tr>
+<td>Package manager</td>
+<td>apt</td>
+<td>apk</td>
+<td>No</td>
+</tr>
+<tr>
+<td>coreutils</td>
+<td>Full</td>
+<td>BusyBox</td>
+<td>No</td>
+</tr>
+<tr>
+<td>curl/wget</td>
+<td>Yes</td>
+<td>Yes</td>
+<td>No</td>
+</tr>
+<tr>
+<td>User management</td>
+<td>Yes</td>
+<td>Yes</td>
+<td>No</td>
+</tr>
+<tr>
+<td>Known CVEs (typical)</td>
+<td>50-200+</td>
+<td>5-20</td>
+<td>0-5</td>
+</tr>
+<tr>
+<td>Image size (base)</td>
+<td>~77MB</td>
+<td>~7MB</td>
+<td>~2-20MB</td>
+</tr>
+</tbody></table></div>
+<h3 id="s-security-implications">Security Implications</h3>
+<ul>
+<li><strong>No shell</strong>: Attackers cannot exec into containers to run commands</li>
+<li><strong>No package manager</strong>: Cannot install additional tools or malware</li>
+<li><strong>No coreutils</strong>: No <code>cat</code>, <code>ls</code>, <code>find</code>, <code>curl</code> for reconnaissance</li>
+<li><strong>Minimal CVEs</strong>: Fewer packages means fewer vulnerabilities to patch</li>
+<li><strong>Non-root by default</strong>: <code>:nonroot</code> tag runs as UID 65534</li>
+</ul>
+<h2 id="s-debugging-distroless-containers">Debugging Distroless Containers</h2>
+<p>Since distroless has no shell, use these techniques for debugging:</p>
+<h3 id="s-debug-image-variant">Debug Image Variant</h3>
+<pre tabindex="0"><code># Use debug variant in non-production environments only
+FROM gcr.io/distroless/base-debian12:debug
+# Includes busybox shell at /busybox/sh</code></pre>
+<pre tabindex="0"><code># Exec into debug variant
+kubectl exec -it pod-name -- /busybox/sh</code></pre>
+<h3 id="s-ephemeral-debug-containers-kubernetes-1-25">Ephemeral Debug Containers (Kubernetes 1.25+)</h3>
+<pre tabindex="0"><code># Attach a debug container with full tooling
+kubectl debug -it pod-name --image=busybox:1.36 --target=app-container</code></pre>
+<h3 id="s-crane-dive-for-image-inspection">Crane/Dive for Image Inspection</h3>
+<pre tabindex="0"><code># Inspect image layers without running
+crane export gcr.io/distroless/static-debian12 - | tar -tf - | head -50
+
+# Analyze image layers
+dive gcr.io/distroless/static-debian12</code></pre>
+<h2 id="s-image-scanning-results">Image Scanning Results</h2>
+<p>Typical vulnerability comparison using Trivy:</p>
+<pre tabindex="0"><code># Scan Ubuntu-based image
+trivy image myapp:ubuntu
+# Result: 47 vulnerabilities (3 CRITICAL, 12 HIGH)
+
+# Scan Distroless-based image
+trivy image myapp:distroless
+# Result: 2 vulnerabilities (0 CRITICAL, 0 HIGH)</code></pre>
+<h2 id="s-references">References</h2>
+<ul>
+<li><a href="https://github.com/GoogleContainerTools/distroless" rel="nofollow noopener">GoogleContainerTools/distroless GitHub</a></li>
+<li><a href="https://docs.docker.com/dhi/core-concepts/distroless/" rel="nofollow noopener">Distroless Images - Docker Documentation</a></li>
+<li><a href="https://medium.com/google-cloud/alpine-distroless-or-scratch-caac35250e0b" rel="nofollow noopener">Alpine, Distroless, or Scratch? - Google Cloud</a></li>
+<li><a href="https://www.infoq.com/news/2025/12/docker-hardened-images/" rel="nofollow noopener">Docker Hardened Images</a></li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/container-security">Container security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>implementing-container-image-minimal-base-with-distroless</code></li>
+<li>MITRE ATT&amp;CK: T1610, T1611, T1609, T1525, T1195</li>
+<li>NIST CSF: PR.PS-01, PR.IR-01, ID.AM-08, DE.CM-01</li>
+<li><a href="/skills/implementing-container-image-minimal-base-with-distroless/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/implementing-rbac-hardening-for-kubernetes">Implementing RBAC Hardening for Kubernetes</a></li><li><a href="/wiki/guides/auditing-cloud-with-cis-benchmarks">Auditing Cloud with CIS Benchmarks</a></li><li><a href="/wiki/guides/performing-container-security-scanning-with-trivy">Performing Container Security Scanning with Trivy</a></li><li><a href="/wiki/guides/detecting-container-escape-attempts">Detecting Container Escape Attempts</a></li><li><a href="/wiki/guides/securing-container-registry-with-harbor">Securing Container Registry with Harbor</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

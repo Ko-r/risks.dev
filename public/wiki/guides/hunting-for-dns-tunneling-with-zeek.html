@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hunting for DNS Tunneling with Zeek | risks.dev</title>
+<meta name="description" content="Detects DNS tunneling and covert-channel data exfiltration by analyzing Zeek dns.log for high-entropy subdomain queries, excessive query volume,...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/hunting-for-dns-tunneling-with-zeek">
+<meta property="og:title" content="Hunting for DNS Tunneling with Zeek | risks.dev">
+<meta property="og:description" content="Detects DNS tunneling and covert-channel data exfiltration by analyzing Zeek dns.log for high-entropy subdomain queries, excessive query volume,...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/hunting-for-dns-tunneling-with-zeek">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/threat-hunting">Threat hunting</a></nav>
+<h1>Hunting for DNS Tunneling with Zeek</h1>
+<p class="lead">Detects DNS tunneling and covert-channel data exfiltration by analyzing Zeek dns.log for high-entropy subdomain queries, excessive query volume, abnormally long query lengths, and unusual DNS record types (TXT/NULL/CNAME). Use when hunting for DNS-based data exfiltration or C2 covert channels in network traffic, or when triaging suspicious DNS query volume/patterns surfaced by Zeek logs.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-detection-queries">Detection Queries</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 19, 2026: updated the RITA commands to version 5.</p>
+</blockquote>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When hunting for data exfiltration over DNS covert channels</li>
+<li>After threat intelligence indicates DNS-based C2 frameworks targeting your industry</li>
+<li>When dns.log shows unusually high query volumes to specific domains</li>
+<li>During investigation of suspected data theft where no HTTP/S exfiltration is found</li>
+<li>When monitoring for tools like iodine, dnscat2, DNSExfiltrator, or DNS-over-HTTPS tunneling</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Zeek deployed on network tap or SPAN port capturing DNS traffic</li>
+<li>Zeek dns.log with full query and response fields</li>
+<li>SIEM platform for dns.log analysis (Splunk, Elastic)</li>
+<li>RITA (Real Intelligence Threat Analytics) for automated DNS analysis</li>
+<li>Passive DNS data for historical domain resolution context</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<ol>
+<li><strong>Analyze Query Length Distribution</strong>: DNS tunneling encodes data in subdomain labels, producing queries significantly longer than normal. Normal DNS queries average 20-30 characters; tunneling queries often exceed 50+ characters. Calculate mean and standard deviation of query lengths per domain.</li>
+<li><strong>Calculate Subdomain Entropy</strong>: Tunneling encodes data using Base32/Base64, producing high-entropy subdomain strings. Calculate Shannon entropy of subdomain labels -- values above 3.5 bits/character strongly suggest encoded data.</li>
+<li><strong>Count Unique Subdomains Per Domain</strong>: Legitimate domains have relatively few unique subdomains. DNS tunneling generates hundreds or thousands of unique subdomains under a single parent domain.</li>
+<li><strong>Monitor DNS Record Type Distribution</strong>: TXT, NULL, CNAME, and MX records can carry more data than A records. Excessive TXT queries to a single domain indicate data transfer via DNS.</li>
+<li><strong>Detect High Query Volume</strong>: Flag domains receiving more than 100 queries per hour from a single source, especially when combined with high subdomain uniqueness.</li>
+<li><strong>Analyze Query Timing</strong>: DNS tunneling tools produce regular query patterns (beaconing) or burst patterns (data transfer). Apply frequency analysis to DNS query timestamps.</li>
+<li><strong>Cross-Reference with conn.log</strong>: Correlate DNS queries with connection metadata to identify the process or endpoint generating suspicious queries.</li>
+<li><strong>Validate with Domain Intelligence</strong>: Check suspicious domains against WHOIS data, certificate transparency, and threat intelligence feeds.</li>
+</ol>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Concept</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>T1071.004</td>
+<td>Application Layer Protocol: DNS</td>
+</tr>
+<tr>
+<td>T1048.003</td>
+<td>Exfiltration Over Alternative Protocol: DNS</td>
+</tr>
+<tr>
+<td>T1572</td>
+<td>Protocol Tunneling</td>
+</tr>
+<tr>
+<td>Shannon Entropy</td>
+<td>Measure of randomness in subdomain strings</td>
+</tr>
+<tr>
+<td>Zeek dns.log</td>
+<td>DNS query/response metadata</td>
+</tr>
+<tr>
+<td>RITA</td>
+<td>Automated DNS tunneling detection from Zeek logs</td>
+</tr>
+<tr>
+<td>iodine</td>
+<td>IPv4-over-DNS tunneling tool</td>
+</tr>
+<tr>
+<td>dnscat2</td>
+<td>DNS-based command-and-control tool</td>
+</tr>
+<tr>
+<td>DNSExfiltrator</td>
+<td>Data exfiltration tool using DNS requests</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-detection-queries">Detection Queries</h2>
+<h3 id="s-zeek-script-dns-tunnel-detection">Zeek Script -- DNS Tunnel Detection</h3>
+<pre tabindex="0"><code>@load base/protocols/dns
+module DNSTunnel;
+
+export {
+    redef enum Notice::Type += { DNSTunnel::Long_DNS_Query };
+    const query_length_threshold = 50 &amp;redef;
+    const query_count_threshold = 100 &amp;redef;
+}
+
+event dns_request(c: connection, msg: dns_msg, query: string, qtype: count, qclass: count) {
+    if ( |query| &gt; query_length_threshold ) {
+        NOTICE([$note=DNSTunnel::Long_DNS_Query,
+                $msg=fmt(&quot;Long DNS query detected: %s (%d chars)&quot;, query, |query|),
+                $conn=c]);
+    }
+}</code></pre>
+<h3 id="s-splunk-dns-tunneling-indicators-from-zeek">Splunk -- DNS Tunneling Indicators from Zeek</h3>
+<pre tabindex="0"><code>index=zeek sourcetype=bro_dns
+| rex field=query &quot;(?&lt;subdomain&gt;[^.]+)\.(?&lt;basedomain&gt;[^.]+\.[^.]+)$&quot;
+| stats count dc(subdomain) as unique_subs avg(len(query)) as avg_len max(len(query)) as max_len by src basedomain
+| where count &gt; 100 AND (unique_subs &gt; 50 OR avg_len &gt; 40)
+| sort -unique_subs</code></pre>
+<h3 id="s-splunk-high-entropy-subdomain-detection">Splunk -- High Entropy Subdomain Detection</h3>
+<pre tabindex="0"><code>index=zeek sourcetype=bro_dns
+| rex field=query &quot;^(?&lt;subdomain&gt;[^.]+)&quot;
+| where len(subdomain) &gt; 20
+| eval char_count=len(subdomain)
+| stats count dc(query) as unique_queries avg(char_count) as avg_sub_len by src query_type_name basedomain
+| where unique_queries &gt; 30 AND avg_sub_len &gt; 25
+| sort -unique_queries</code></pre>
+<h3 id="s-rita-analysis">RITA Analysis</h3>
+<pre tabindex="0"><code># RITA 5 (version 4 used separate show-* commands)
+rita import --database dataset_name --logs /path/to/zeek/logs
+# Browse the results
+rita view dataset_name
+# Or save them as comma-separated text
+rita view --stdout dataset_name &gt; rita_results.csv</code></pre>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<ol>
+<li><strong>dnscat2 C2</strong>: Encodes command-and-control traffic in DNS CNAME/TXT queries with Base64-encoded subdomain labels. Produces high query volumes with long, high-entropy subdomains.</li>
+<li><strong>iodine IPv4 Tunnel</strong>: Creates a virtual network interface tunneling all IP traffic through DNS. Generates massive DNS query volumes with NULL record types.</li>
+<li><strong>Data Exfiltration via DNS</strong>: Sensitive data encoded in subdomain labels (e.g., <code>aGVsbG8gd29ybGQ.exfil.attacker.com</code>), sent as A or TXT queries. Each query carries ~63 bytes of data.</li>
+<li><strong>DNS-over-HTTPS Tunneling</strong>: Bypasses traditional DNS monitoring by sending DNS queries over HTTPS to public resolvers (8.8.8.8, 1.1.1.1), requiring TLS inspection for detection.</li>
+<li><strong>Cobalt Strike DNS Beacon</strong>: Uses DNS A/TXT records for C2 communication with configurable subdomain encoding schemes.</li>
+</ol>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>Hunt ID: TH-DNSTUNNEL-[DATE]-[SEQ]
+Source IP: [Internal IP]
+Source Host: [Hostname]
+Target Domain: [Base domain]
+Query Count: [Total queries in window]
+Unique Subdomains: [Count]
+Avg Query Length: [Characters]
+Max Query Length: [Characters]
+Subdomain Entropy: [Bits per character]
+Primary Record Type: [A/TXT/CNAME/NULL]
+Data Volume Estimate: [Bytes exfiltrated]
+Risk Level: [Critical/High/Medium/Low]</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/threat-hunting">Threat hunting</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>hunting-for-dns-tunneling-with-zeek</code></li>
+<li>MITRE ATT&amp;CK: T1046, T1057, T1082, T1083, T1048</li>
+<li>NIST CSF: DE.CM-01, DE.AE-02, DE.AE-07, ID.RA-05</li>
+<li><a href="/skills/hunting-for-dns-tunneling-with-zeek/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/detecting-dns-exfiltration-with-dns-query-analysis">Detecting DNS Exfiltration with DNS Query Analysis</a></li><li><a href="/wiki/guides/analyzing-network-covert-channels-in-malware">Analyzing Network Covert Channels in Malware</a></li><li><a href="/wiki/guides/detecting-network-anomalies-with-zeek">Detecting Network Anomalies with Zeek</a></li><li><a href="/wiki/guides/performing-network-traffic-analysis-with-zeek">Performing Network Traffic Analysis with Zeek</a></li><li><a href="/wiki/guides/analyzing-dns-logs-for-exfiltration">Analyzing DNS Logs for Exfiltration</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

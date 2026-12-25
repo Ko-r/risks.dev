@@ -1,0 +1,371 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Analyzing Bootkit and Rootkit Samples | risks.dev</title>
+<meta name="description" content="Analyzes bootkit and advanced rootkit malware infecting the Master Boot Record (MBR), Volume Boot Record (VBR), or UEFI firmware for below-OS...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/analyzing-bootkit-and-rootkit-samples">
+<meta property="og:title" content="Analyzing Bootkit and Rootkit Samples | risks.dev">
+<meta property="og:description" content="Analyzes bootkit and advanced rootkit malware infecting the Master Boot Record (MBR), Volume Boot Record (VBR), or UEFI firmware for below-OS...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/analyzing-bootkit-and-rootkit-samples">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/malware-analysis">Malware analysis</a></nav>
+<h1>Analyzing Bootkit and Rootkit Samples</h1>
+<p class="lead">Analyzes bootkit and advanced rootkit malware infecting the Master Boot Record (MBR), Volume Boot Record (VBR), or UEFI firmware for below-OS persistence, covering boot sector analysis, UEFI module inspection, and anti-rootkit detection. Use when compromise survives OS reinstallation or antivirus/EDR fails to detect malware despite clear infection signs.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 20, 2026: replaced Volatility plugins that don&#39;t exist in Volatility 3.</p>
+</blockquote>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>A system shows signs of compromise that persist through OS reinstallation</li>
+<li>Antivirus and EDR are unable to detect malware despite clear evidence of compromise</li>
+<li>UEFI Secure Boot has been disabled or shows integrity violations</li>
+<li>Memory forensics reveals rootkit behavior (hidden processes, hooked system calls)</li>
+<li>Investigating nation-state level threats known to deploy bootkits (APT28, APT41, Equation Group)</li>
+</ul>
+<p><strong>Do not use</strong> for standard user-mode malware; bootkits and rootkits operate at a fundamentally different level requiring specialized analysis techniques.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Disk imaging tools (dd, FTK Imager) for acquiring MBR/VBR sectors</li>
+<li>UEFITool for UEFI firmware volume analysis and module extraction</li>
+<li>chipsec for hardware-level firmware security assessment</li>
+<li>Ghidra with x86 real-mode and 16-bit support for MBR code analysis</li>
+<li>Volatility 3 for kernel-level rootkit artifact detection</li>
+<li>Bootable Linux live USB for offline system analysis</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-acquire-boot-sectors-and-firmware">Step 1: Acquire Boot Sectors and Firmware</h3>
+<p>Extract MBR, VBR, and UEFI firmware for offline analysis:</p>
+<pre tabindex="0"><code># Acquire MBR (first 512 bytes of disk)
+dd if=/dev/sda of=mbr.bin bs=512 count=1
+
+# Acquire first track (usually contains bootkit code beyond MBR)
+dd if=/dev/sda of=first_track.bin bs=512 count=63
+
+# Acquire VBR (Volume Boot Record - first sector of partition)
+dd if=/dev/sda1 of=vbr.bin bs=512 count=1
+
+# Acquire UEFI System Partition
+mkdir /mnt/efi
+mount /dev/sda1 /mnt/efi
+cp -r /mnt/efi/EFI /analysis/efi_backup/
+
+# Dump UEFI firmware (requires chipsec or flashrom)
+# Using chipsec:
+python chipsec_util.py spi dump firmware.rom
+
+# Using flashrom:
+flashrom -p internal -r firmware.rom
+
+# Verify firmware dump integrity
+sha256sum firmware.rom</code></pre>
+<h3 id="s-step-2-analyze-mbr-vbr-for-bootkit-code">Step 2: Analyze MBR/VBR for Bootkit Code</h3>
+<p>Examine boot sector code for malicious modifications:</p>
+<pre tabindex="0"><code># Disassemble MBR code (16-bit real mode)
+ndisasm -b16 mbr.bin &gt; mbr_disasm.txt
+
+# Compare MBR with known-good Windows MBR
+# Standard Windows MBR begins with: EB 5A 90 (JMP 0x5C, NOP)
+# Standard Windows 10 MBR: 33 C0 8E D0 BC 00 7C (XOR AX,AX; MOV SS,AX; MOV SP,7C00h)
+
+python3 &lt;&lt; 'PYEOF'
+with open(&quot;mbr.bin&quot;, &quot;rb&quot;) as f:
+    mbr = f.read()
+
+# Check MBR signature (bytes 510-511 should be 0x55AA)
+if mbr[510:512] == b'\x55\xAA':
+    print(&quot;[*] Valid MBR signature (0x55AA)&quot;)
+else:
+    print(&quot;[!] Invalid MBR signature&quot;)
+
+# Check for known bootkit signatures
+bootkit_sigs = {
+    b'\xE8\x00\x00\x5E\x81\xEE': &quot;TDL4/Alureon bootkit&quot;,
+    b'\xFA\x33\xC0\x8E\xD0\xBC\x00\x7C\x8B\xF4\x50\x07': &quot;Standard Windows MBR (clean)&quot;,
+    b'\xEB\x5A\x90\x4E\x54\x46\x53': &quot;Standard NTFS VBR (clean)&quot;,
+}
+
+for sig, name in bootkit_sigs.items():
+    if sig in mbr:
+        print(f&quot;[{'!' if 'clean' not in name else '*'}] Signature match: {name}&quot;)
+
+# Check partition table entries
+print(&quot;\nPartition Table:&quot;)
+for i in range(4):
+    offset = 446 + (i * 16)
+    entry = mbr[offset:offset+16]
+    if entry != b'\x00' * 16:
+        boot_flag = &quot;Active&quot; if entry[0] == 0x80 else &quot;Inactive&quot;
+        part_type = entry[4]
+        start_lba = int.from_bytes(entry[8:12], 'little')
+        size_lba = int.from_bytes(entry[12:16], 'little')
+        print(f&quot;  Partition {i+1}: Type=0x{part_type:02X} {boot_flag} Start=LBA {start_lba} Size={size_lba} sectors&quot;)
+PYEOF</code></pre>
+<h3 id="s-step-3-analyze-uefi-firmware-for-implants">Step 3: Analyze UEFI Firmware for Implants</h3>
+<p>Inspect UEFI firmware volumes for unauthorized modules:</p>
+<pre tabindex="0"><code># Extract UEFI firmware components with UEFITool
+# GUI: Open firmware.rom -&gt; Inspect firmware volumes
+# CLI:
+UEFIExtract firmware.rom all
+
+# List all DXE drivers (most common target for UEFI implants)
+find firmware.rom.dump -name &quot;*.efi&quot; -exec file {} \;
+
+# Compare against known-good firmware module list
+# Each UEFI module has a GUID - compare against vendor baseline
+
+# Verify Secure Boot configuration
+python chipsec_main.py -m common.secureboot.variables
+
+# Check SPI flash write protection
+python chipsec_main.py -m common.bios_wp
+
+# Check for known UEFI malware patterns
+yara -r uefi_malware.yar firmware.rom</code></pre>
+<pre tabindex="0"><code>Known UEFI Bootkit Detection Points:
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+LoJax (APT28):
+  - Modified SPI flash
+  - Added DXE driver that drops agent to Windows
+  - Persists through OS reinstall and disk replacement
+
+BlackLotus:
+  - Exploits CVE-2022-21894 to bypass Secure Boot
+  - Modifies EFI System Partition bootloader
+  - Installs kernel driver during boot
+
+CosmicStrand:
+  - Modifies CORE_DXE firmware module
+  - Hooks kernel initialization during boot
+  - Drops shellcode into Windows kernel memory
+
+MoonBounce:
+  - SPI flash implant in CORE_DXE module
+  - Modified GetVariable() function
+  - Deploys user-mode implant through boot chain
+
+ESPecter:
+  - Modifies Windows Boot Manager on ESP
+  - Patches winload.efi to disable DSE
+  - Loads unsigned kernel driver</code></pre>
+<h3 id="s-step-4-detect-kernel-level-rootkit-behavior">Step 4: Detect Kernel-Level Rootkit Behavior</h3>
+<p>Analyze the running system for rootkit artifacts:</p>
+<pre tabindex="0"><code># Memory forensics for rootkit detection
+# SSDT hook detection
+vol3 -f memory.dmp windows.ssdt | grep -v &quot;ntoskrnl\|win32k&quot;
+
+# Hidden processes (DKOM)
+vol3 -f memory.dmp windows.psscan &gt; psscan.txt
+vol3 -f memory.dmp windows.pslist &gt; pslist.txt
+# Diff to find hidden processes
+
+# Kernel callback registration (rootkits register callbacks for filtering)
+vol3 -f memory.dmp windows.callbacks
+
+# Driver analysis
+vol3 -f memory.dmp windows.driverscan
+vol3 -f memory.dmp windows.modules
+
+# Check for unsigned drivers
+vol3 -f memory.dmp windows.driverscan | while read line; do
+    driver_path=$(echo &quot;$line&quot; | awk '{print $NF}')
+    if [ -f &quot;$driver_path&quot; ]; then
+        sigcheck -nobanner &quot;$driver_path&quot; 2&gt;/dev/null | grep &quot;Unsigned&quot;
+    fi
+done
+
+# IDT hook detection
+# Volatility 3 has no Windows IDT plugin. If Volatility 2 supports the image, use its idt plugin:
+# vol.py -f memory.dmp --profile=PROFILE idt</code></pre>
+<h3 id="s-step-5-boot-process-integrity-verification">Step 5: Boot Process Integrity Verification</h3>
+<p>Verify the integrity of the entire boot chain:</p>
+<pre tabindex="0"><code># Verify Windows Boot Manager signature
+sigcheck -a C:\Windows\Boot\EFI\bootmgfw.efi
+
+# Verify winload.efi
+sigcheck -a C:\Windows\System32\winload.efi
+
+# Verify ntoskrnl.exe
+sigcheck -a C:\Windows\System32\ntoskrnl.exe
+
+# Check Measured Boot logs (if TPM is available)
+# Windows: BCDEdit /enum firmware
+bcdedit /enum firmware
+
+# Verify Secure Boot state
+Confirm-SecureBootUEFI  # PowerShell cmdlet
+
+# Check boot configuration for tampering
+bcdedit /v
+
+# Look for boot configuration changes
+# testsigning: should be No
+# nointegritychecks: should be No
+# debug: should be No
+bcdedit | findstr /i &quot;testsigning nointegritychecks debug&quot;</code></pre>
+<h3 id="s-step-6-document-bootkit-rootkit-analysis">Step 6: Document Bootkit/Rootkit Analysis</h3>
+<p>Compile comprehensive analysis findings:</p>
+<pre tabindex="0"><code>Analysis should document:
+- Boot sector (MBR/VBR) integrity status with hex comparison
+- UEFI firmware module inventory and integrity verification
+- Secure Boot status and any bypass mechanisms detected
+- Kernel-level hooks (SSDT, IDT, IRP, inline) identified
+- Hidden processes, drivers, and files discovered
+- Persistence mechanism (SPI flash, ESP, MBR, kernel driver)
+- Boot chain integrity verification results
+- Attribution to known bootkit families if possible
+- Remediation steps (reflash firmware, rebuild MBR, replace hardware)</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>Bootkit</strong></td>
+<td>Malware that infects the boot process (MBR, VBR, UEFI) to execute before the operating system loads, gaining persistent low-level control</td>
+</tr>
+<tr>
+<td><strong>MBR (Master Boot Record)</strong></td>
+<td>First 512 bytes of a disk containing bootstrap code and partition table; MBR bootkits replace this code with malicious loaders</td>
+</tr>
+<tr>
+<td><strong>UEFI (Unified Extensible Firmware Interface)</strong></td>
+<td>Modern firmware interface replacing BIOS; UEFI bootkits implant malicious modules in firmware volumes or modify the ESP</td>
+</tr>
+<tr>
+<td><strong>Secure Boot</strong></td>
+<td>UEFI security feature verifying digital signatures of boot components; bootkits like BlackLotus exploit vulnerabilities to bypass it</td>
+</tr>
+<tr>
+<td><strong>SPI Flash</strong></td>
+<td>Flash memory chip storing UEFI firmware; advanced bootkits like LoJax and MoonBounce modify SPI flash for firmware-level persistence</td>
+</tr>
+<tr>
+<td><strong>DKOM (Direct Kernel Object Manipulation)</strong></td>
+<td>Rootkit technique modifying kernel structures to hide processes, files, and network connections without hooking functions</td>
+</tr>
+<tr>
+<td><strong>Driver Signature Enforcement (DSE)</strong></td>
+<td>Windows security feature requiring kernel drivers to be digitally signed; bootkits disable DSE during boot to load unsigned rootkit drivers</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>UEFITool</strong>: Open-source UEFI firmware image editor and parser for inspecting firmware volumes, drivers, and modules</li>
+<li><strong>chipsec</strong>: Intel hardware security assessment framework for verifying SPI flash protection, Secure Boot, and UEFI configuration</li>
+<li><strong>Volatility</strong>: Memory forensics framework with SSDT, IDT, callback, and driver analysis plugins for kernel rootkit detection</li>
+<li><strong>GMER</strong>: Windows rootkit detection tool scanning for SSDT hooks, IDT hooks, hidden processes, and modified kernel modules</li>
+<li><strong>Bootkits Analyzer</strong>: Specialized tool for analyzing MBR/VBR code including disassembly and comparison against known-good baselines</li>
+</ul>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<h3 id="s-scenario-investigating-persistent-compromise-surviving-os-reinstallation">Scenario: Investigating Persistent Compromise Surviving OS Reinstallation</h3>
+<p><strong>Context</strong>: An organization reimaged a compromised workstation, but the same C2 beaconing resumed within hours. Standard disk forensics finds no malware. UEFI bootkit is suspected.</p>
+<p><strong>Approach</strong>:</p>
+<ol>
+<li>Boot from a Linux live USB to avoid executing any compromised OS components</li>
+<li>Dump the SPI flash firmware using chipsec or flashrom for offline analysis</li>
+<li>Dump the MBR and VBR sectors with dd for boot sector analysis</li>
+<li>Copy the EFI System Partition for bootloader integrity verification</li>
+<li>Open the SPI dump in UEFITool and compare module GUIDs against vendor-provided firmware</li>
+<li>Look for additional or modified DXE drivers that should not be present</li>
+<li>Analyze any suspicious modules with Ghidra (x86_64 UEFI module format)</li>
+<li>Verify Secure Boot configuration and check for exploit-based bypasses</li>
+</ol>
+<p><strong>Pitfalls</strong>:</p>
+<ul>
+<li>Analyzing the system while the compromised OS is running (rootkit may hide from live analysis)</li>
+<li>Not checking SPI flash (only analyzing disk-based boot components misses firmware-level implants)</li>
+<li>Assuming Secure Boot prevents all bootkits (known bypasses exist, e.g., CVE-2022-21894)</li>
+<li>Not preserving the original firmware dump before reflashing (critical evidence for attribution)</li>
+</ul>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>BOOTKIT / ROOTKIT ANALYSIS REPORT
+====================================
+System:           Dell OptiPlex 7090 (UEFI, TPM 2.0)
+Firmware Version: 1.15.0 (Dell)
+Secure Boot:      ENABLED (but bypassed)
+Capture Method:   Linux Live USB + chipsec SPI dump
+
+MBR/VBR ANALYSIS
+MBR Signature:    Valid (0x55AA)
+MBR Code:         MATCHES standard Windows 10 MBR (clean)
+VBR Code:         MATCHES standard NTFS VBR (clean)
+
+UEFI FIRMWARE ANALYSIS
+Total Modules:    287
+Vendor Expected:  285
+Extra Modules:    2 UNAUTHORIZED
+  [!] DXE Driver GUID: {ABCD1234-...} &quot;SmmAccessDxe_mod&quot; (MODIFIED)
+      Original Size: 12,288 bytes
+      Current Size:  45,056 bytes (32KB ADDED)
+      Entropy: 7.82 (HIGH - encrypted payload)
+
+  [!] DXE Driver GUID: {EFGH5678-...} &quot;UefiPayloadDxe&quot; (NEW - not in vendor firmware)
+      Size: 28,672 bytes
+      Function: Drops persistence agent during boot
+
+BOOT CHAIN INTEGRITY
+bootmgfw.efi:     MODIFIED (hash mismatch, Secure Boot bypass via CVE-2022-21894)
+winload.efi:      MODIFIED (DSE disabled at load time)
+ntoskrnl.exe:     CLEAN (but unsigned driver loaded after boot)
+
+KERNEL ROOTKIT COMPONENTS
+Driver:           C:\Windows\System32\drivers\null_mod.sys (unsigned, hidden)
+SSDT Hooks:       3 (NtQuerySystemInformation, NtQueryDirectoryFile, NtDeviceIoControlFile)
+Hidden Processes: 2 (PID 6784: beacon.exe, PID 6812: keylog.exe)
+Hidden Files:     C:\Windows\System32\drivers\null_mod.sys
+
+ATTRIBUTION
+Family:           BlackLotus variant
+Confidence:       HIGH (CVE-2022-21894 exploit, ESP modification pattern matches)
+
+REMEDIATION
+1. Reflash SPI firmware with clean vendor image via hardware programmer
+2. Rebuild EFI System Partition from clean Windows installation media
+3. Reinstall OS from verified media
+4. Enable all firmware write protections
+5. Update firmware to latest version (patches CVE-2022-21894)</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/malware-analysis">Malware analysis</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>analyzing-bootkit-and-rootkit-samples</code></li>
+<li>MITRE ATT&amp;CK: T1542.003, T1542.001, T1542.002, T1014, T1547.006</li>
+<li>NIST CSF: DE.AE-02, RS.AN-03, ID.RA-01, DE.CM-01</li>
+<li>Tools: <a href="/wiki/security-tools#t-uefitool">UEFITool</a>, <a href="/wiki/security-tools#t-chipsec">chipsec</a>, <a href="/wiki/security-tools#t-volatility">Volatility</a>, <a href="/wiki/security-tools#t-gmer">GMER</a>, <a href="/wiki/security-tools#t-bootkits-analyzer">Bootkits Analyzer</a></li>
+<li><a href="/skills/analyzing-bootkit-and-rootkit-samples/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/analyzing-uefi-bootkit-persistence">Analyzing UEFI Bootkit Persistence</a></li><li><a href="/wiki/guides/detecting-secure-boot-bypass">Detecting Secure Boot Bypass</a></li><li><a href="/wiki/guides/hunting-bootkits-in-efi-system-partition">Hunting Bootkits in the EFI System Partition</a></li><li><a href="/wiki/guides/detecting-rootkit-activity">Detecting Rootkit Activity</a></li><li><a href="/wiki/guides/analyzing-linux-kernel-rootkits">Analyzing Linux Kernel Rootkits</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

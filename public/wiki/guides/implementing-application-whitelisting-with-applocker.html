@@ -1,0 +1,270 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Implementing Application Whitelisting with AppLocker | risks.dev</title>
+<meta name="description" content="Implements application whitelisting using Windows AppLocker to restrict unauthorized software execution on endpoints, reducing attack surface from...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/implementing-application-whitelisting-with-applocker">
+<meta property="og:title" content="Implementing Application Whitelisting with AppLocker | risks.dev">
+<meta property="og:description" content="Implements application whitelisting using Windows AppLocker to restrict unauthorized software execution on endpoints, reducing attack surface from...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/implementing-application-whitelisting-with-applocker">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/endpoint-security">Endpoint security</a></nav>
+<h1>Implementing Application Whitelisting with AppLocker</h1>
+<p class="lead">Implements application whitelisting using Windows AppLocker to restrict unauthorized software execution on endpoints, reducing attack surface from malware, unauthorized tools, and shadow IT. Use when enforcing application control policies, meeting compliance requirements for software restriction, or preventing execution of unsigned or untrusted binaries. Activates for requests involving AppLocker, application whitelisting, software restriction, or executable control.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-pitfalls">Common Pitfalls</a></li></ul></details>
+<h2 id="s-when-to-use">When to Use</h2>
+<p>Use this skill when:</p>
+<ul>
+<li>Implementing application control to prevent unauthorized software execution on Windows endpoints</li>
+<li>Meeting compliance requirements (PCI DSS 6.4.3, NIST 800-53 CM-7, ACSC Essential Eight)</li>
+<li>Blocking common attack vectors: living-off-the-land binaries (LOLBins), script-based attacks, unauthorized admin tools</li>
+<li>Restricting software installation in kiosk, POS, or high-security environments</li>
+</ul>
+<p><strong>Do not use</strong> this skill for macOS/Linux application control (use OS-native tools like Gatekeeper or AppArmor) or for enterprise-grade WDAC (Windows Defender Application Control) deployments.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Windows 10/11 Enterprise or Education, or Windows Server 2016+</li>
+<li>Application Identity service (AppIDSvc) enabled on target endpoints</li>
+<li>Active Directory with Group Policy Management Console (GPMC)</li>
+<li>Complete application inventory of approved software</li>
+<li>Test OU with representative endpoints for policy validation</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-inventory-approved-applications">Step 1: Inventory Approved Applications</h3>
+<p>Before creating AppLocker rules, catalog all legitimate software:</p>
+<pre tabindex="0"><code># Generate application inventory on reference endpoint
+Get-AppLockerFileInformation -Directory &quot;C:\Program Files&quot; -Recurse `
+  -FileType Exe | Export-Csv &quot;C:\AppLocker\app_inventory_progfiles.csv&quot; -NoTypeInformation
+
+Get-AppLockerFileInformation -Directory &quot;C:\Program Files (x86)&quot; -Recurse `
+  -FileType Exe | Export-Csv &quot;C:\AppLocker\app_inventory_progfiles86.csv&quot; -NoTypeInformation
+
+# Include Windows system executables
+Get-AppLockerFileInformation -Directory &quot;C:\Windows&quot; -Recurse `
+  -FileType Exe | Export-Csv &quot;C:\AppLocker\app_inventory_windows.csv&quot; -NoTypeInformation</code></pre>
+<h3 id="s-step-2-create-applocker-policy-with-default-rules">Step 2: Create AppLocker Policy with Default Rules</h3>
+<pre tabindex="0"><code># In Group Policy Editor (gpedit.msc) or GPMC:
+# Navigate to: Computer Configuration → Policies → Windows Settings
+#   → Security Settings → Application Control Policies → AppLocker
+
+# Enable default rules for each rule collection:
+# - Executable Rules: Allow Everyone to run files in Program Files and Windows
+# - Windows Installer Rules: Allow Everyone to run digitally signed MSIs
+# - Script Rules: Allow Everyone to run scripts in Program Files and Windows
+# - Packaged App Rules: Allow Everyone to run signed packaged apps
+
+# PowerShell: Generate default rules
+$defaultRules = Get-AppLockerPolicy -Local -Xml
+Set-AppLockerPolicy -XmlPolicy $defaultRules -Merge</code></pre>
+<h3 id="s-step-3-create-publisher-based-rules-preferred">Step 3: Create Publisher-Based Rules (Preferred)</h3>
+<p>Publisher rules are the most maintainable since they survive application updates:</p>
+<pre tabindex="0"><code>&lt;!-- Example AppLocker policy XML for publisher rules --&gt;
+&lt;RuleCollection Type=&quot;Exe&quot; EnforcementMode=&quot;AuditOnly&quot;&gt;
+  &lt;!-- Default: Allow Windows binaries --&gt;
+  &lt;FilePublisherRule Id=&quot;a9e18c21-ff54-4677-b3ac-4b9a03261f6c&quot;
+    Name=&quot;Allow Microsoft signed&quot; Description=&quot;Allow all Microsoft-signed executables&quot;
+    UserOrGroupSid=&quot;S-1-1-0&quot; Action=&quot;Allow&quot;&gt;
+    &lt;Conditions&gt;
+      &lt;FilePublisherCondition PublisherName=&quot;O=MICROSOFT CORPORATION*&quot;
+        ProductName=&quot;*&quot; BinaryName=&quot;*&quot;&gt;
+        &lt;BinaryVersionRange LowSection=&quot;*&quot; HighSection=&quot;*&quot;/&gt;
+      &lt;/FilePublisherCondition&gt;
+    &lt;/Conditions&gt;
+  &lt;/FilePublisherRule&gt;
+
+  &lt;!-- Allow specific third-party vendor --&gt;
+  &lt;FilePublisherRule Id=&quot;b2e28c32-aa65-5788-c4bd-5c0b14372e7d&quot;
+    Name=&quot;Allow Adobe Acrobat&quot; Description=&quot;Allow Adobe-signed Acrobat executables&quot;
+    UserOrGroupSid=&quot;S-1-1-0&quot; Action=&quot;Allow&quot;&gt;
+    &lt;Conditions&gt;
+      &lt;FilePublisherCondition PublisherName=&quot;O=ADOBE INC.*&quot;
+        ProductName=&quot;ADOBE ACROBAT*&quot; BinaryName=&quot;*&quot;&gt;
+        &lt;BinaryVersionRange LowSection=&quot;*&quot; HighSection=&quot;*&quot;/&gt;
+      &lt;/FilePublisherCondition&gt;
+    &lt;/Conditions&gt;
+  &lt;/FilePublisherRule&gt;
+&lt;/RuleCollection&gt;</code></pre>
+<h3 id="s-step-4-block-known-abused-binaries-lolbins">Step 4: Block Known-Abused Binaries (LOLBins)</h3>
+<pre tabindex="0"><code># Deny rules for commonly abused living-off-the-land binaries
+# These are legitimate Windows tools frequently used by attackers
+
+$denyPaths = @(
+    &quot;%SYSTEM32%\mshta.exe&quot;,
+    &quot;%SYSTEM32%\wscript.exe&quot;,
+    &quot;%SYSTEM32%\cscript.exe&quot;,
+    &quot;%SYSTEM32%\regsvr32.exe&quot;,
+    &quot;%SYSTEM32%\certutil.exe&quot;,
+    &quot;%SYSTEM32%\msbuild.exe&quot;,
+    &quot;%SYSTEM32%\installutil.exe&quot;,
+    &quot;%WINDIR%\Microsoft.NET\Framework\*\msbuild.exe&quot;,
+    &quot;%WINDIR%\Microsoft.NET\Framework64\*\msbuild.exe&quot;
+)
+
+# Create deny rules in AppLocker policy for standard users
+# Important: Deny rules take precedence over Allow rules
+# Apply only to standard users (not admins who may need these tools)</code></pre>
+<h3 id="s-step-5-configure-script-rules">Step 5: Configure Script Rules</h3>
+<pre tabindex="0"><code>Script Rules (critical for preventing script-based attacks):
+
+Allow:
+  - Scripts in C:\Program Files\* (publisher or path-based)
+  - Scripts in C:\Windows\* (default Windows scripts)
+  - Approved admin scripts from \\fileserver\scripts\*
+
+Deny (for standard users):
+  - PowerShell scripts from user-writable directories
+  - VBScript from %TEMP%, %APPDATA%, %USERPROFILE%\Downloads
+  - JavaScript (.js) from any user-writable location
+
+DLL Rules (optional, high performance impact):
+  - Enable only in high-security environments
+  - Allow signed DLLs from Program Files and Windows directories
+  - Performance impact: 5-10% CPU increase during DLL loading</code></pre>
+<h3 id="s-step-6-deploy-in-audit-mode-first">Step 6: Deploy in Audit Mode First</h3>
+<pre tabindex="0"><code># CRITICAL: Always deploy AppLocker in Audit mode before Enforce mode
+# Audit mode logs what would be blocked without actually blocking
+
+# Set enforcement mode to Audit Only in GPO:
+# AppLocker → Executable Rules → Properties → Configured: Audit only
+# AppLocker → Script Rules → Properties → Configured: Audit only
+# AppLocker → Windows Installer Rules → Properties → Configured: Audit only
+
+# Ensure Application Identity service is running
+Set-Service -Name AppIDSvc -StartupType Automatic
+Start-Service AppIDSvc
+
+# Link GPO to test OU
+New-GPLink -Name &quot;AppLocker-Audit-Policy&quot; `
+  -Target &quot;OU=AppLocker-Pilot,DC=corp,DC=example,DC=com&quot;
+
+# Monitor audit logs for 2-4 weeks
+# Event Log: Applications and Services Logs → Microsoft → Windows → AppLocker
+# Event IDs:
+#   8003 = EXE/DLL would be blocked
+#   8006 = Script/MSI would be blocked
+#   8023 = Packaged app would be blocked</code></pre>
+<h3 id="s-step-7-analyze-audit-logs-and-refine-rules">Step 7: Analyze Audit Logs and Refine Rules</h3>
+<pre tabindex="0"><code># Export AppLocker audit events
+Get-WinEvent -LogName &quot;Microsoft-Windows-AppLocker/EXE and DLL&quot; `
+  -FilterXPath &quot;*[System[EventID=8003]]&quot; |
+  Select-Object TimeCreated,
+    @{N='User';E={$_.Properties[0].Value}},
+    @{N='FilePath';E={$_.Properties[1].Value}},
+    @{N='FileHash';E={$_.Properties[4].Value}} |
+  Export-Csv &quot;C:\AppLocker\audit_blocked_exes.csv&quot; -NoTypeInformation
+
+# Review blocked applications
+# For each blocked legitimate application:
+#   1. Create a publisher rule (if signed) or path rule (if unsigned)
+#   2. Add to AppLocker policy
+#   3. Re-audit for 1 additional week</code></pre>
+<h3 id="s-step-8-switch-to-enforce-mode">Step 8: Switch to Enforce Mode</h3>
+<pre tabindex="0"><code># After audit period with no legitimate applications blocked:
+# Change enforcement mode from Audit to Enforce
+
+# Update GPO:
+# AppLocker → Executable Rules → Properties → Configured: Enforce rules
+# AppLocker → Script Rules → Properties → Configured: Enforce rules
+
+# Phased enforcement:
+# Week 1: Enforce EXE rules only
+# Week 2: Enforce Script rules
+# Week 3: Enforce MSI rules
+# Week 4: (Optional) Enforce DLL rules
+
+# Maintain monitoring: Event IDs 8004 (blocked EXE), 8007 (blocked script)</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>Application Whitelisting</strong></td>
+<td>Security model that allows only pre-approved applications to execute, denying everything else by default</td>
+</tr>
+<tr>
+<td><strong>Publisher Rule</strong></td>
+<td>AppLocker rule based on digital signature; most resilient to application updates</td>
+</tr>
+<tr>
+<td><strong>Path Rule</strong></td>
+<td>AppLocker rule based on file system path; less secure as attackers can place files in allowed paths</td>
+</tr>
+<tr>
+<td><strong>Hash Rule</strong></td>
+<td>AppLocker rule based on file hash; most restrictive but breaks on every application update</td>
+</tr>
+<tr>
+<td><strong>LOLBin</strong></td>
+<td>Living Off the Land Binary; legitimate OS tool abused by attackers to avoid detection</td>
+</tr>
+<tr>
+<td><strong>Audit Mode</strong></td>
+<td>AppLocker logs policy violations without blocking; essential for rule refinement</td>
+</tr>
+<tr>
+<td><strong>Enforcement Mode</strong></td>
+<td>AppLocker actively blocks applications that violate policy rules</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>AppLocker (built-in)</strong>: Windows application control feature in Enterprise/Education editions</li>
+<li><strong>WDAC (Windows Defender Application Control)</strong>: More advanced successor to AppLocker for modern Windows</li>
+<li><strong>Microsoft LAPS</strong>: Manages local admin passwords to prevent bypassing AppLocker via admin rights</li>
+<li><strong>WDAC Wizard</strong>: GUI tool for creating Windows Defender Application Control policies</li>
+<li><strong>AaronLocker</strong>: Open-source AppLocker rule generator by Microsoft employee (GitHub)</li>
+</ul>
+<h2 id="s-common-pitfalls">Common Pitfalls</h2>
+<ul>
+<li><strong>Skipping Audit mode</strong>: Deploying AppLocker in Enforce mode without audit period will block critical applications and cause outages.</li>
+<li><strong>Relying solely on path rules</strong>: Users with write access to allowed paths (C:\Windows\Temp) can bypass path-based rules. Prefer publisher rules.</li>
+<li><strong>Not blocking user-writable directories</strong>: The most common gap is allowing execution from %TEMP%, Downloads, or %APPDATA%.</li>
+<li><strong>Forgetting Application Identity service</strong>: AppLocker requires the AppIDSvc service running. If it stops, all rules stop enforcing.</li>
+<li><strong>Admin bypass</strong>: Local administrators can bypass AppLocker by default. For full enforcement, combine with WDAC which enforces for all users including admins.</li>
+<li><strong>DLL rule performance</strong>: Enabling DLL rules creates significant performance overhead. Only enable in high-security environments where the tradeoff is justified.</li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/endpoint-security">Endpoint security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>implementing-application-whitelisting-with-applocker</code></li>
+<li>MITRE ATT&amp;CK: T1055, T1547, T1059, T1036, T1027</li>
+<li>NIST CSF: PR.PS-01, PR.PS-02, DE.CM-01, PR.IR-01</li>
+<li>Tools: <a href="/wiki/security-tools#t-applocker-built-in">AppLocker (built-in)</a>, <a href="/wiki/security-tools#t-wdac-windows-defender-application-control">WDAC (Windows Defender Application Control)</a>, <a href="/wiki/security-tools#t-microsoft-laps">Microsoft LAPS</a>, <a href="/wiki/security-tools#t-wdac-wizard">WDAC Wizard</a>, <a href="/wiki/security-tools#t-aaronlocker">AaronLocker</a></li>
+<li><a href="/skills/implementing-application-whitelisting-with-applocker/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/implementing-anti-ransomware-group-policy">Implementing Anti-Ransomware Group Policy</a></li><li><a href="/wiki/guides/configuring-windows-defender-advanced-settings">Configuring Windows Defender Advanced Settings</a></li><li><a href="/wiki/guides/configuring-windows-event-logging-for-detection">Configuring Windows Event Logging for Detection</a></li><li><a href="/wiki/guides/hardening-windows-endpoint-with-cis-benchmark">Hardening Windows Endpoint with CIS Benchmark</a></li><li><a href="/wiki/guides/implementing-disk-encryption-with-bitlocker">Implementing Disk Encryption with BitLocker</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

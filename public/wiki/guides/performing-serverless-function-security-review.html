@@ -1,0 +1,310 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Performing Serverless Function Security Review | risks.dev</title>
+<meta name="description" content="Performing security reviews of serverless functions across AWS Lambda, Azure Functions, and GCP Cloud Functions to identify overly permissive execution...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/performing-serverless-function-security-review">
+<meta property="og:title" content="Performing Serverless Function Security Review | risks.dev">
+<meta property="og:description" content="Performing security reviews of serverless functions across AWS Lambda, Azure Functions, and GCP Cloud Functions to identify overly permissive execution...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/performing-serverless-function-security-review">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/cloud-security">Cloud security</a></nav>
+<h1>Performing Serverless Function Security Review</h1>
+<p class="lead">Performing security reviews of serverless functions across AWS Lambda, Azure Functions, and GCP Cloud Functions to identify overly permissive execution roles, insecure environment variables, injection vulnerabilities, and missing runtime protections.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When auditing serverless applications before production deployment</li>
+<li>When investigating potential data exposure through function environment variables or logs</li>
+<li>When assessing the blast radius of a compromised serverless function execution role</li>
+<li>When compliance reviews require documentation of serverless security controls</li>
+<li>When building secure-by-default templates for serverless deployments</li>
+</ul>
+<p><strong>Do not use</strong> for container or VM security assessments (use container scanning tools), for API security testing (use DAST tools on the API Gateway layer), or for real-time serverless threat detection (use AWS Lambda Extensions with security agents).</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>AWS CLI, Azure CLI, and gcloud CLI configured with appropriate permissions</li>
+<li>Access to read function configurations, policies, and execution roles</li>
+<li>Prowler or Checkov for automated serverless security scanning</li>
+<li>SAM CLI or Serverless Framework for local function analysis</li>
+<li>CloudTrail, Azure Monitor, or Cloud Audit Logs enabled for function invocation monitoring</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-enumerate-all-serverless-functions-and-configurations">Step 1: Enumerate All Serverless Functions and Configurations</h3>
+<p>List all functions across cloud providers with their runtime, memory, timeout, and network settings.</p>
+<pre tabindex="0"><code># AWS Lambda: List all functions with key security attributes
+aws lambda list-functions \
+  --query 'Functions[*].[FunctionName,Runtime,MemorySize,Timeout,Role,VpcConfig.VpcId,Layers[*].Arn]' \
+  --output table
+
+# Check for functions using deprecated runtimes
+aws lambda list-functions \
+  --query 'Functions[?Runtime==`python3.7` || Runtime==`nodejs14.x` || Runtime==`dotnetcore3.1`].[FunctionName,Runtime]' \
+  --output table
+
+# Azure Functions: List all function apps
+az functionapp list \
+  --query &quot;[].{Name:name, Runtime:siteConfig.linuxFxVersion, ResourceGroup:resourceGroup, HttpsOnly:httpsOnly}&quot; \
+  -o table
+
+# GCP Cloud Functions: List all functions
+gcloud functions list \
+  --format=&quot;table(name, runtime, status, httpsTrigger.url, serviceAccountEmail, vpcConnector)&quot;</code></pre>
+<h3 id="s-step-2-audit-execution-role-permissions">Step 2: Audit Execution Role Permissions</h3>
+<p>Review IAM roles attached to functions for overly permissive policies.</p>
+<pre tabindex="0"><code># AWS: Check each Lambda function's execution role
+for func in $(aws lambda list-functions --query 'Functions[*].FunctionName' --output text); do
+  role_arn=$(aws lambda get-function-configuration --function-name &quot;$func&quot; --query 'Role' --output text)
+  role_name=$(echo &quot;$role_arn&quot; | awk -F'/' '{print $NF}')
+  echo &quot;=== $func -&gt; $role_name ===&quot;
+
+  # List attached policies
+  aws iam list-attached-role-policies --role-name &quot;$role_name&quot; \
+    --query 'AttachedPolicies[*].[PolicyName,PolicyArn]' --output table
+
+  # Check for wildcard actions
+  for policy_arn in $(aws iam list-attached-role-policies --role-name &quot;$role_name&quot; --query 'AttachedPolicies[*].PolicyArn' --output text); do
+    version=$(aws iam get-policy --policy-arn &quot;$policy_arn&quot; --query 'Policy.DefaultVersionId' --output text)
+    aws iam get-policy-version --policy-arn &quot;$policy_arn&quot; --version-id &quot;$version&quot; \
+      --query 'PolicyVersion.Document' --output json | python3 -c &quot;
+import json, sys
+doc = json.load(sys.stdin)
+for stmt in doc.get('Statement', []):
+    actions = stmt.get('Action', [])
+    if isinstance(actions, str): actions = [actions]
+    resources = stmt.get('Resource', [])
+    if isinstance(resources, str): resources = [resources]
+    if '*' in actions or any(a.endswith(':*') for a in actions):
+        print(f'  WARNING: {stmt[\&quot;Effect\&quot;]} {actions} on {resources}')
+&quot; 2&gt;/dev/null
+  done
+done</code></pre>
+<h3 id="s-step-3-check-environment-variables-for-secrets">Step 3: Check Environment Variables for Secrets</h3>
+<p>Scan function environment variables for hardcoded credentials, API keys, and database connection strings.</p>
+<pre tabindex="0"><code># AWS Lambda: Extract environment variables
+for func in $(aws lambda list-functions --query 'Functions[*].FunctionName' --output text); do
+  envvars=$(aws lambda get-function-configuration --function-name &quot;$func&quot; \
+    --query 'Environment.Variables' --output json 2&gt;/dev/null)
+  if [ &quot;$envvars&quot; != &quot;null&quot; ] &amp;&amp; [ -n &quot;$envvars&quot; ]; then
+    echo &quot;=== $func ===&quot;
+    echo &quot;$envvars&quot; | python3 -c &quot;
+import json, sys, re
+vars = json.load(sys.stdin)
+sensitive_patterns = [
+    r'(?i)(password|secret|key|token|credential|api.?key)',
+    r'(?i)(aws.?access|aws.?secret)',
+    r'(?i)(database.?url|connection.?string|db.?pass)',
+    r'AKIA[0-9A-Z]{16}'
+]
+for key, value in vars.items():
+    for pattern in sensitive_patterns:
+        if re.search(pattern, key) or re.search(pattern, str(value)):
+            masked = value[:4] + '****' + value[-4:] if len(value) &gt; 8 else '****'
+            print(f'  SENSITIVE: {key} = {masked}')
+            break
+&quot;
+  fi
+done
+
+# Azure Functions: Check app settings
+for app in $(az functionapp list --query &quot;[].name&quot; -o tsv); do
+  rg=$(az functionapp show --name &quot;$app&quot; --query &quot;resourceGroup&quot; -o tsv)
+  echo &quot;=== $app ===&quot;
+  az functionapp config appsettings list \
+    --name &quot;$app&quot; --resource-group &quot;$rg&quot; \
+    --query &quot;[?contains(name,'KEY') || contains(name,'SECRET') || contains(name,'PASSWORD')].{Name:name}&quot; \
+    -o table 2&gt;/dev/null
+done</code></pre>
+<h3 id="s-step-4-review-function-triggers-and-access-controls">Step 4: Review Function Triggers and Access Controls</h3>
+<p>Verify that function triggers have appropriate authentication and authorization.</p>
+<pre tabindex="0"><code># AWS: Check for unauthenticated Lambda function URLs
+aws lambda list-function-url-configs \
+  --function-name FUNCTION_NAME \
+  --query 'FunctionUrlConfigs[*].[FunctionUrl,AuthType,Cors]' --output table
+
+# Check for resource-based policies allowing public invocation
+for func in $(aws lambda list-functions --query 'Functions[*].FunctionName' --output text); do
+  policy=$(aws lambda get-policy --function-name &quot;$func&quot; --query 'Policy' --output text 2&gt;/dev/null)
+  if [ -n &quot;$policy&quot; ]; then
+    echo &quot;$policy&quot; | python3 -c &quot;
+import json, sys
+doc = json.loads(sys.stdin.read())
+for stmt in doc.get('Statement', []):
+    principal = stmt.get('Principal', {})
+    if principal == '*' or principal == {'AWS': '*'}:
+        print(f'WARNING: $func has public invoke policy: {stmt.get(\&quot;Sid\&quot;, \&quot;unnamed\&quot;)}')&quot; 2&gt;/dev/null
+  fi
+done
+
+# GCP: Check for unauthenticated Cloud Functions
+gcloud functions list --format=json | python3 -c &quot;
+import json, sys
+functions = json.load(sys.stdin)
+for func in functions:
+    name = func.get('name', '').split('/')[-1]
+    trigger = func.get('httpsTrigger', {})
+    if trigger and func.get('ingressSettings') == 'ALLOW_ALL':
+        print(f'WARNING: {name} allows all ingress traffic')
+&quot;</code></pre>
+<h3 id="s-step-5-analyze-function-code-for-security-vulnerabilities">Step 5: Analyze Function Code for Security Vulnerabilities</h3>
+<p>Review function code for common serverless security issues.</p>
+<pre tabindex="0"><code># Download Lambda function code for review
+aws lambda get-function --function-name FUNCTION_NAME \
+  --query 'Code.Location' --output text | xargs curl -o function.zip
+unzip function.zip -d function-code/
+
+# Scan with Bandit (Python) or ESLint security plugin (Node.js)
+# Python functions
+pip install bandit
+bandit -r function-code/ -f json -o bandit-results.json
+
+# Node.js functions
+npm install -g eslint @microsoft/eslint-plugin-sdl
+eslint --ext .js function-code/
+
+# Check for common serverless vulnerabilities:
+# 1. SQL injection in database queries
+# 2. Command injection via os.system or subprocess
+# 3. Insecure deserialization
+# 4. Event data injection (untrusted event parameters)
+# 5. Excessive function permissions
+grep -rn &quot;os.system\|subprocess\|eval(\|exec(&quot; function-code/ || echo &quot;No obvious injection patterns&quot;
+grep -rn &quot;pickle.loads\|yaml.load\b&quot; function-code/ || echo &quot;No deserialization risks&quot;</code></pre>
+<h3 id="s-step-6-run-automated-serverless-security-scanning">Step 6: Run Automated Serverless Security Scanning</h3>
+<p>Execute Checkov and Prowler for automated compliance checks on serverless resources.</p>
+<pre tabindex="0"><code># Checkov scan for serverless frameworks
+checkov -d ./serverless-project/ \
+  --framework serverless \
+  --output json &gt; checkov-serverless.json
+
+# Prowler Lambda-specific checks
+prowler aws \
+  --checks lambda_function_no_secrets_in_variables \
+           lambda_function_url_auth_type \
+           lambda_function_using_supported_runtimes \
+           lambda_function_not_publicly_accessible \
+  -M json-ocsf \
+  -o ./prowler-lambda/</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Execution Role</td>
+<td>IAM role assumed by a serverless function during execution that defines what AWS/cloud resources the function can access</td>
+</tr>
+<tr>
+<td>Event Injection</td>
+<td>Serverless-specific attack where untrusted data in the event trigger payload is used unsafely in function logic</td>
+</tr>
+<tr>
+<td>Function URL</td>
+<td>Direct HTTP(S) endpoint for invoking Lambda functions without API Gateway, which may be configured without authentication</td>
+</tr>
+<tr>
+<td>Cold Start</td>
+<td>Initial function execution that includes container provisioning, during which security agents and extensions must initialize</td>
+</tr>
+<tr>
+<td>Resource-Based Policy</td>
+<td>Policy attached to the function itself that defines who can invoke it, separate from the execution role</td>
+</tr>
+<tr>
+<td>Secrets Manager Integration</td>
+<td>Pattern of retrieving sensitive configuration from a secrets management service rather than storing in environment variables</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>AWS Lambda</strong>: Primary serverless compute platform with execution roles, layers, and resource policies</li>
+<li><strong>Checkov</strong>: Static analysis tool for infrastructure-as-code with serverless-specific security policies</li>
+<li><strong>Prowler</strong>: Cloud security tool with Lambda-specific checks for permissions, public access, and runtime versions</li>
+<li><strong>Bandit</strong>: Python static analysis tool for detecting security issues in function source code</li>
+<li><strong>OWASP Serverless Top 10</strong>: Security risk framework specific to serverless architectures</li>
+</ul>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<h3 id="s-scenario-lambda-function-with-admin-role-leaking-secrets-via-environment-variables">Scenario: Lambda Function with Admin Role Leaking Secrets via Environment Variables</h3>
+<p><strong>Context</strong>: A security review discovers a Lambda function with <code>AdministratorAccess</code> execution role and database credentials stored in plaintext environment variables visible in CloudWatch logs.</p>
+<p><strong>Approach</strong>:</p>
+<ol>
+<li>Enumerate the function&#39;s execution role and discover <code>AdministratorAccess</code> managed policy</li>
+<li>Check environment variables and find <code>DB_PASSWORD</code>, <code>API_KEY</code>, and <code>STRIPE_SECRET_KEY</code> in plaintext</li>
+<li>Review CloudWatch logs and find credentials printed in debug log statements</li>
+<li>Create a scoped IAM policy granting only the specific DynamoDB and S3 actions needed</li>
+<li>Migrate secrets to AWS Secrets Manager and update function to retrieve at runtime</li>
+<li>Remove debug logging that outputs sensitive data</li>
+<li>Rotate all exposed credentials and enable Lambda function encryption with KMS</li>
+</ol>
+<p><strong>Pitfalls</strong>: Changing a function&#39;s execution role can break it if the new role is too restrictive. Test in a staging environment first. Environment variable changes trigger a new function version, so ensure aliases and triggers are updated. Secrets Manager calls add latency; cache secrets within the execution context to avoid per-invocation lookups.</p>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>Serverless Function Security Review
+=======================================
+Account: 123456789012
+Functions Reviewed: 34
+Review Date: 2026-02-23
+
+CRITICAL FINDINGS:
+[SRVL-001] Overly Permissive Execution Role
+  Function: payment-processor
+  Role: AdministratorAccess (full AWS access)
+  Required Permissions: DynamoDB:PutItem, S3:GetObject (2 actions)
+  Remediation: Create scoped policy with only required permissions
+
+[SRVL-002] Secrets in Environment Variables
+  Function: payment-processor
+  Variables: DB_PASSWORD, STRIPE_SECRET_KEY, API_KEY
+  Risk: Visible in console, API, and CloudWatch logs
+  Remediation: Migrate to Secrets Manager, remove from env vars
+
+SUMMARY:
+  Functions with admin roles:           3 / 34
+  Functions with secrets in env vars:   8 / 34
+  Functions with deprecated runtimes:   5 / 34
+  Functions with public access:         2 / 34
+  Functions without VPC:               28 / 34
+  Functions with wildcard permissions: 12 / 34</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/cloud-security">Cloud security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>performing-serverless-function-security-review</code></li>
+<li>MITRE ATT&amp;CK: T1078.004, T1530, T1537, T1580, T1055</li>
+<li>NIST CSF: PR.IR-01, ID.AM-08, GV.SC-06, DE.CM-01</li>
+<li>Tools: <a href="/wiki/security-tools#t-aws-lambda">AWS Lambda</a>, <a href="/wiki/security-tools#t-checkov">Checkov</a>, <a href="/wiki/security-tools#t-prowler">Prowler</a>, <a href="/wiki/security-tools#t-bandit">Bandit</a>, <a href="/wiki/security-tools#t-owasp-serverless-top-10">OWASP Serverless Top 10</a></li>
+<li><a href="/skills/performing-serverless-function-security-review/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/securing-serverless-functions">Securing Serverless Functions</a></li><li><a href="/wiki/guides/performing-cryptographic-audit-of-application">Performing Cryptographic Audit of Application</a></li><li><a href="/wiki/guides/securing-aws-lambda-execution-roles">Securing AWS Lambda Execution Roles</a></li><li><a href="/wiki/guides/detecting-aws-guardduty-findings-automation">Detecting AWS GuardDuty Findings Automation</a></li><li><a href="/wiki/guides/analyzing-cloud-storage-access-patterns">Analyzing Cloud Storage Access Patterns</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

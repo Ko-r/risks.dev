@@ -1,0 +1,376 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Implementing Patch Management for OT Systems | risks.dev</title>
+<meta name="description" content="Implements a structured patch management program for OT/ICS environments where IT-style patching can cause process disruption or safety hazards,...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/implementing-patch-management-for-ot-systems">
+<meta property="og:title" content="Implementing Patch Management for OT Systems | risks.dev">
+<meta property="og:description" content="Implements a structured patch management program for OT/ICS environments where IT-style patching can cause process disruption or safety hazards,...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/implementing-patch-management-for-ot-systems">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/ot-ics-security">OT and ICS security</a></nav>
+<h1>Implementing Patch Management for OT Systems</h1>
+<p class="lead">Implements a structured patch management program for OT/ICS environments where IT-style patching can cause process disruption or safety hazards, covering vendor compatibility testing, risk-based prioritization, staged test deployment, maintenance window coordination, rollback procedures, and compensating controls. Use when planning or auditing patching for SCADA, PLCs, or other industrial control systems.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When establishing a formal OT patch management program for the first time</li>
+<li>When responding to critical ICS-CERT advisories affecting deployed OT systems</li>
+<li>When preparing for NERC CIP-007-6 or IEC 62443 patch management compliance audits</li>
+<li>When planning patch deployment during limited maintenance windows in continuous operations</li>
+<li>When evaluating compensating controls for systems that cannot be patched</li>
+</ul>
+<p><strong>Do not use</strong> for IT-only patch management without OT considerations, for emergency patching during active cyber incidents (see performing-ot-incident-response), or for firmware upgrades that change PLC functionality (requires separate change management).</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>OT asset inventory with firmware/OS versions for all patchable systems</li>
+<li>Vendor patch notification subscriptions (Siemens ProductCERT, Rockwell, Schneider, etc.)</li>
+<li>Test/staging environment mirroring production OT systems for patch validation</li>
+<li>Maintenance window schedule aligned with process shutdowns and turnarounds</li>
+<li>Change management board approval process including operations and safety representatives</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-establish-ot-patch-management-program">Step 1: Establish OT Patch Management Program</h3>
+<p>Define the patch management lifecycle adapted for OT environments where availability and safety take priority over immediate vulnerability remediation.</p>
+<pre tabindex="0"><code>#!/usr/bin/env python3
+&quot;&quot;&quot;OT Patch Management Program Manager.
+
+Tracks patches for OT systems, manages risk-based prioritization,
+coordinates testing and deployment, and documents compensating
+controls for unpatchable systems.
+&quot;&quot;&quot;
+
+import json
+import sys
+from collections import defaultdict
+from dataclasses import dataclass, field, asdict
+from datetime import datetime, timedelta
+from enum import Enum
+
+
+class PatchStatus(str, Enum):
+    IDENTIFIED = &quot;identified&quot;
+    EVALUATING = &quot;evaluating&quot;
+    TESTING = &quot;testing&quot;
+    APPROVED = &quot;approved&quot;
+    SCHEDULED = &quot;scheduled&quot;
+    DEPLOYED = &quot;deployed&quot;
+    DEFERRED = &quot;deferred&quot;
+    NOT_APPLICABLE = &quot;not_applicable&quot;
+
+
+@dataclass
+class OTPatch:
+    patch_id: str
+    vendor: str
+    product: str
+    affected_versions: str
+    cve_ids: list
+    cvss_score: float
+    ics_cert_advisory: str
+    description: str
+    status: str = PatchStatus.IDENTIFIED
+    identified_date: str = &quot;&quot;
+    evaluation_deadline: str = &quot;&quot;  # 35 days per CIP-007
+    test_date: str = &quot;&quot;
+    deployment_date: str = &quot;&quot;
+    affected_assets: list = field(default_factory=list)
+    test_results: str = &quot;&quot;
+    compensating_controls: str = &quot;&quot;
+    risk_rating: str = &quot;&quot;
+    maintenance_window: str = &quot;&quot;
+    rollback_procedure: str = &quot;&quot;
+
+
+class OTPatchManager:
+    &quot;&quot;&quot;Manages the OT patch lifecycle.&quot;&quot;&quot;
+
+    def __init__(self):
+        self.patches = []
+        self.assets = {}
+        self.vendor_feeds = {}
+
+    def add_patch(self, patch: OTPatch):
+        &quot;&quot;&quot;Register a new patch for tracking.&quot;&quot;&quot;
+        # Set evaluation deadline (35 calendar days per NERC CIP-007)
+        if not patch.evaluation_deadline:
+            identified = datetime.fromisoformat(patch.identified_date)
+            patch.evaluation_deadline = (identified + timedelta(days=35)).isoformat()
+
+        self.patches.append(patch)
+
+    def prioritize_patches(self):
+        &quot;&quot;&quot;Risk-based prioritization for OT patches.&quot;&quot;&quot;
+        for patch in self.patches:
+            if patch.status in (PatchStatus.DEPLOYED, PatchStatus.NOT_APPLICABLE):
+                continue
+
+            # OT-specific risk scoring
+            score = patch.cvss_score
+
+            # Increase priority for actively exploited vulnerabilities
+            if &quot;CISA KEV&quot; in patch.ics_cert_advisory:
+                score += 2.0
+
+            # Increase priority for network-exposed OT systems
+            for asset_id in patch.affected_assets:
+                asset = self.assets.get(asset_id, {})
+                if asset.get(&quot;network_exposed&quot;):
+                    score += 1.0
+                if asset.get(&quot;purdue_level&quot;) in (&quot;Level 0-1&quot;, &quot;Level 2&quot;):
+                    score += 1.5
+
+            score = min(score, 10.0)
+
+            if score &gt;= 9.0:
+                patch.risk_rating = &quot;critical&quot;
+            elif score &gt;= 7.0:
+                patch.risk_rating = &quot;high&quot;
+            elif score &gt;= 4.0:
+                patch.risk_rating = &quot;medium&quot;
+            else:
+                patch.risk_rating = &quot;low&quot;
+
+    def get_patches_needing_evaluation(self):
+        &quot;&quot;&quot;Get patches approaching evaluation deadline.&quot;&quot;&quot;
+        now = datetime.now()
+        approaching = []
+        for patch in self.patches:
+            if patch.status == PatchStatus.IDENTIFIED:
+                deadline = datetime.fromisoformat(patch.evaluation_deadline)
+                days_remaining = (deadline - now).days
+                if days_remaining &lt;= 7:
+                    approaching.append((patch, days_remaining))
+        return sorted(approaching, key=lambda x: x[1])
+
+    def defer_patch(self, patch_id, reason, compensating_controls):
+        &quot;&quot;&quot;Defer a patch with documented compensating controls.&quot;&quot;&quot;
+        for patch in self.patches:
+            if patch.patch_id == patch_id:
+                patch.status = PatchStatus.DEFERRED
+                patch.compensating_controls = compensating_controls
+                patch.test_results = f&quot;Deferred: {reason}&quot;
+                break
+
+    def generate_report(self):
+        &quot;&quot;&quot;Generate patch management status report.&quot;&quot;&quot;
+        self.prioritize_patches()
+
+        report = []
+        report.append(&quot;=&quot; * 70)
+        report.append(&quot;OT PATCH MANAGEMENT STATUS REPORT&quot;)
+        report.append(f&quot;Date: {datetime.now().isoformat()}&quot;)
+        report.append(&quot;=&quot; * 70)
+
+        # Status summary
+        status_counts = defaultdict(int)
+        for p in self.patches:
+            status_counts[p.status] += 1
+
+        report.append(&quot;\nPATCH STATUS SUMMARY:&quot;)
+        for status, count in status_counts.items():
+            report.append(f&quot;  {status}: {count}&quot;)
+
+        # Approaching deadlines
+        approaching = self.get_patches_needing_evaluation()
+        if approaching:
+            report.append(&quot;\nAPPROACHING EVALUATION DEADLINES:&quot;)
+            for patch, days in approaching:
+                report.append(f&quot;  [{patch.patch_id}] {patch.description} - {days} days remaining&quot;)
+
+        # Critical/High priority patches
+        urgent = [p for p in self.patches
+                  if p.risk_rating in (&quot;critical&quot;, &quot;high&quot;)
+                  and p.status not in (PatchStatus.DEPLOYED, PatchStatus.NOT_APPLICABLE)]
+        if urgent:
+            report.append(f&quot;\nURGENT PATCHES ({len(urgent)}):&quot;)
+            for p in urgent:
+                report.append(f&quot;  [{p.patch_id}] [{p.risk_rating.upper()}] {p.description}&quot;)
+                report.append(f&quot;    CVEs: {', '.join(p.cve_ids)}&quot;)
+                report.append(f&quot;    Status: {p.status}&quot;)
+                report.append(f&quot;    Affected Assets: {len(p.affected_assets)}&quot;)
+
+        # Deferred patches with compensating controls
+        deferred = [p for p in self.patches if p.status == PatchStatus.DEFERRED]
+        if deferred:
+            report.append(f&quot;\nDEFERRED PATCHES ({len(deferred)}):&quot;)
+            for p in deferred:
+                report.append(f&quot;  [{p.patch_id}] {p.description}&quot;)
+                report.append(f&quot;    Reason: {p.test_results}&quot;)
+                report.append(f&quot;    Compensating Controls: {p.compensating_controls}&quot;)
+
+        return &quot;\n&quot;.join(report)
+
+
+if __name__ == &quot;__main__&quot;:
+    manager = OTPatchManager()
+
+    # Example patches
+    manager.add_patch(OTPatch(
+        patch_id=&quot;OT-PATCH-001&quot;,
+        vendor=&quot;Siemens&quot;,
+        product=&quot;SIMATIC S7-1500&quot;,
+        affected_versions=&quot;&lt; V3.0.1&quot;,
+        cve_ids=[&quot;CVE-2023-44374&quot;],
+        cvss_score=8.8,
+        ics_cert_advisory=&quot;ICSA-23-348-01&quot;,
+        description=&quot;S7-1500 memory corruption via crafted packets&quot;,
+        identified_date=&quot;2026-01-15&quot;,
+        affected_assets=[&quot;PLC-01&quot;, &quot;PLC-02&quot;, &quot;PLC-03&quot;],
+    ))
+
+    manager.add_patch(OTPatch(
+        patch_id=&quot;OT-PATCH-002&quot;,
+        vendor=&quot;Rockwell Automation&quot;,
+        product=&quot;FactoryTalk View SE&quot;,
+        affected_versions=&quot;&lt; V13.0&quot;,
+        cve_ids=[&quot;CVE-2024-21914&quot;],
+        cvss_score=7.5,
+        ics_cert_advisory=&quot;ICSA-24-046-02&quot;,
+        description=&quot;FactoryTalk View remote code execution&quot;,
+        identified_date=&quot;2026-02-01&quot;,
+        affected_assets=[&quot;HMI-01&quot;, &quot;HMI-02&quot;],
+    ))
+
+    print(manager.generate_report())</code></pre>
+<h3 id="s-step-2-test-patches-in-staging-environment">Step 2: Test Patches in Staging Environment</h3>
+<p>Never deploy patches directly to production OT systems. Use a test environment that mirrors production to validate patch compatibility.</p>
+<pre tabindex="0"><code># OT Patch Testing Procedure
+patch_testing:
+  environment:
+    description: &quot;Staging lab mirroring production OT architecture&quot;
+    components:
+      - &quot;Virtual PLC simulators matching production firmware&quot;
+      - &quot;Test HMI stations with identical software versions&quot;
+      - &quot;Test historian with representative data&quot;
+      - &quot;Network configuration matching production VLANs/firewalls&quot;
+
+  test_cases:
+    functional:
+      - &quot;PLC programs execute correctly after OS patch&quot;
+      - &quot;HMI displays update with correct process values&quot;
+      - &quot;Historian data collection continues uninterrupted&quot;
+      - &quot;Alarm and event handling functions properly&quot;
+      - &quot;Communication between PLCs maintains cycle time&quot;
+      - &quot;Safety system trip tests pass (if SIS affected)&quot;
+
+    performance:
+      - &quot;PLC scan time remains within acceptable limits (&lt;50ms increase)&quot;
+      - &quot;HMI screen refresh rate unchanged&quot;
+      - &quot;Historian collection interval maintained&quot;
+      - &quot;Network latency between zones unchanged&quot;
+
+    compatibility:
+      - &quot;Third-party applications function correctly&quot;
+      - &quot;OPC UA/DA connections establish successfully&quot;
+      - &quot;Custom scripts and batch processes execute&quot;
+      - &quot;Backup and restore procedures work&quot;
+
+    rollback:
+      - &quot;System can be reverted to pre-patch state&quot;
+      - &quot;Rollback procedure documented and tested&quot;
+      - &quot;Estimated rollback time: [N] minutes&quot;
+
+  documentation:
+    required:
+      - &quot;Test plan with pass/fail criteria&quot;
+      - &quot;Test execution results with screenshots&quot;
+      - &quot;Performance measurements before and after&quot;
+      - &quot;Sign-off by operations, engineering, and security&quot;</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Compensating Control</td>
+<td>Alternative security measure applied when a patch cannot be deployed, such as firewall rules, IPS signatures, or network isolation</td>
+</tr>
+<tr>
+<td>Vendor Compatibility</td>
+<td>Confirmation from the OT vendor that a patch (especially OS patches) is compatible with their control system software</td>
+</tr>
+<tr>
+<td>Maintenance Window</td>
+<td>Scheduled period for system modifications, aligned with process shutdowns or reduced-risk operational periods</td>
+</tr>
+<tr>
+<td>Virtual Patching</td>
+<td>Deploying IDS/IPS rules to detect and block exploitation attempts for known vulnerabilities without modifying the target system</td>
+</tr>
+<tr>
+<td>Evaluation Deadline</td>
+<td>NERC CIP-007-6 requires patch evaluation within 35 calendar days of availability</td>
+</tr>
+<tr>
+<td>Turnaround</td>
+<td>Major scheduled shutdown of a process unit for maintenance, providing opportunity for extensive OT patching</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>WSUS/SCCM</strong>: Microsoft patch management for Windows-based OT systems (HMIs, historians, engineering workstations)</li>
+<li><strong>Siemens ProductCERT</strong>: Siemens security advisory service for industrial products</li>
+<li><strong>Claroty xDome</strong>: OT vulnerability management with patch availability tracking and risk scoring</li>
+<li><strong>Tripwire Enterprise</strong>: Configuration monitoring detecting unauthorized changes and tracking patch status</li>
+</ul>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>OT Patch Management Report
+============================
+Reporting Period: YYYY-MM to YYYY-MM
+
+PATCH STATUS:
+  Identified: [N]
+  Evaluating: [N]
+  Testing: [N]
+  Deployed: [N]
+  Deferred: [N]
+
+COMPLIANCE:
+  Evaluated within 35 days: [N]/[N] (CIP-007-6 R2)
+  Deployed or mitigated: [N]/[N]
+  Deferred with compensating controls: [N]</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/ot-ics-security">OT and ICS security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>implementing-patch-management-for-ot-systems</code></li>
+<li>MITRE ATT&amp;CK: T1078, T1190, T1059, T0816, T0836</li>
+<li>NIST CSF: PR.IR-01, DE.CM-01, ID.AM-05, GV.OC-02</li>
+<li>Tools: <a href="/wiki/security-tools#t-wsus-sccm">WSUS/SCCM</a>, <a href="/wiki/security-tools#t-siemens-productcert">Siemens ProductCERT</a>, <a href="/wiki/security-tools#t-claroty-xdome">Claroty xDome</a>, <a href="/wiki/security-tools#t-tripwire-enterprise">Tripwire Enterprise</a></li>
+<li><a href="/skills/implementing-patch-management-for-ot-systems/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/detecting-anomalies-in-industrial-control-systems">Detecting Anomalies in Industrial Control Systems</a></li><li><a href="/wiki/guides/detecting-attacks-on-scada-systems">Detecting Attacks on SCADA Systems</a></li><li><a href="/wiki/guides/detecting-modbus-protocol-anomalies">Detecting Modbus Protocol Anomalies</a></li><li><a href="/wiki/guides/detecting-stuxnet-style-attacks">Detecting Stuxnet-Style Attacks</a></li><li><a href="/wiki/guides/implementing-iec-62443-security-zones">Implementing IEC 62443 Security Zones</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

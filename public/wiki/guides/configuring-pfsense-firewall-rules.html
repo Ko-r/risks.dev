@@ -1,0 +1,362 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Configuring pfSense Firewall Rules | risks.dev</title>
+<meta name="description" content="Configures pfSense firewall rules, NAT policies, IPsec/OpenVPN tunnels, and traffic shaping to enforce network segmentation and control traffic between...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/configuring-pfsense-firewall-rules">
+<meta property="og:title" content="Configuring pfSense Firewall Rules | risks.dev">
+<meta property="og:description" content="Configures pfSense firewall rules, NAT policies, IPsec/OpenVPN tunnels, and traffic shaping to enforce network segmentation and control traffic between...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/configuring-pfsense-firewall-rules">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/network-security">Network security</a></nav>
+<h1>Configuring pfSense Firewall Rules</h1>
+<p class="lead">Configures pfSense firewall rules, NAT policies, IPsec/OpenVPN tunnels, and traffic shaping to enforce network segmentation and control traffic between zones such as DMZ, internal, guest, and IoT. Use when deploying a pfSense perimeter or internal firewall, setting up port-forwarding NAT, configuring site-to-site or remote-access VPNs, or applying QoS/bandwidth policies.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>Deploying a perimeter or internal firewall to segment and protect network zones (DMZ, internal, guest, IoT)</li>
+<li>Creating granular access control rules to restrict traffic between VLANs and network segments</li>
+<li>Configuring NAT rules for port forwarding to internal services exposed to the internet</li>
+<li>Setting up site-to-site or remote access VPN tunnels using IPsec or OpenVPN</li>
+<li>Implementing traffic shaping and bandwidth management for quality-of-service requirements</li>
+</ul>
+<p><strong>Do not use</strong> as a substitute for host-based firewalls on individual systems, for SSL/TLS deep packet inspection without dedicated hardware acceleration, or as the sole security control without complementary IDS/IPS.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>pfSense 2.7+ installed on dedicated hardware or virtual machine with at least two network interfaces</li>
+<li>Access to the pfSense WebConfigurator (default: <a href="https://192.168.1.1" rel="nofollow noopener">https://192.168.1.1</a>)</li>
+<li>Network topology diagram showing all interfaces, VLANs, and desired traffic flow</li>
+<li>DNS and DHCP configuration planned for each network zone</li>
+<li>Understanding of TCP/IP, NAT, and stateful firewall concepts</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-configure-network-interfaces-and-vlans">Step 1: Configure Network Interfaces and VLANs</h3>
+<p>Access the pfSense WebConfigurator and define interfaces:</p>
+<pre tabindex="0"><code>Navigate: Interfaces &gt; Assignments
+
+WAN Interface (igb0):
+  - Type: DHCP or Static IP from ISP
+  - Block private networks: Enabled
+  - Block bogon networks: Enabled
+
+LAN Interface (igb1):
+  - IPv4: 10.10.1.1/24
+  - Description: CORPORATE_LAN
+
+Create VLANs:
+  Navigate: Interfaces &gt; VLANs &gt; Add
+  - VLAN 10 on igb1: DMZ (10.10.10.1/24)
+  - VLAN 20 on igb1: SERVERS (10.10.20.1/24)
+  - VLAN 30 on igb1: GUEST (10.10.30.1/24)
+  - VLAN 40 on igb1: IOT (10.10.40.1/24)
+
+Assign VLANs:
+  Navigate: Interfaces &gt; Assignments &gt; Add each VLAN
+  Enable each interface and assign the gateway IP</code></pre>
+<h3 id="s-step-2-configure-dhcp-and-dns-for-each-zone">Step 2: Configure DHCP and DNS for Each Zone</h3>
+<pre tabindex="0"><code>Navigate: Services &gt; DHCP Server
+
+CORPORATE_LAN (10.10.1.0/24):
+  Range: 10.10.1.100 - 10.10.1.200
+  DNS: 10.10.20.10 (internal DNS server)
+  Gateway: 10.10.1.1
+
+DMZ (10.10.10.0/24):
+  Range: 10.10.10.100 - 10.10.10.200
+  DNS: 10.10.20.10
+  Gateway: 10.10.10.1
+
+GUEST (10.10.30.0/24):
+  Range: 10.10.30.100 - 10.10.30.200
+  DNS: 1.1.1.1, 8.8.8.8 (public DNS only)
+  Gateway: 10.10.30.1
+
+Navigate: Services &gt; DNS Resolver
+  Enable DNS Resolver on all interfaces except GUEST
+  Enable DNSSEC
+  Configure forwarding to upstream DNS servers</code></pre>
+<h3 id="s-step-3-create-firewall-rule-aliases">Step 3: Create Firewall Rule Aliases</h3>
+<pre tabindex="0"><code>Navigate: Firewall &gt; Aliases
+
+RFC1918_Networks:
+  Type: Network
+  Values: 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16
+
+WebPorts:
+  Type: Port
+  Values: 80, 443
+
+ManagementPorts:
+  Type: Port
+  Values: 22, 3389, 5900
+
+CriticalServers:
+  Type: Host
+  Values: 10.10.20.10, 10.10.20.11, 10.10.20.12
+
+BlockedCountries:
+  Type: URL Table
+  URL: https://www.ipdeny.com/ipblocks/data/aggregated/cn-aggregated.zone
+  Update: 24 hours</code></pre>
+<h3 id="s-step-4-implement-firewall-rules-by-zone">Step 4: Implement Firewall Rules by Zone</h3>
+<pre tabindex="0"><code>Navigate: Firewall &gt; Rules
+
+=== WAN Rules ===
+# Block all inbound by default (implicit deny)
+# Allow established/related traffic (automatic in pfSense stateful mode)
+
+# Allow inbound to DMZ web server (via NAT)
+Action: Pass | Interface: WAN | Protocol: TCP
+Source: any | Destination: WAN Address | Port: 80, 443
+Description: Allow HTTP/HTTPS to DMZ web server
+
+=== LAN Rules ===
+# Allow LAN to access internal servers
+Action: Pass | Interface: LAN | Protocol: TCP
+Source: LAN net | Destination: SERVERS net | Port: WebPorts, 3306, 5432
+Description: Allow LAN to internal web and database servers
+
+# Allow LAN to internet
+Action: Pass | Interface: LAN | Protocol: any
+Source: LAN net | Destination: ! RFC1918_Networks
+Description: Allow LAN to internet (block inter-VLAN via RFC1918 exclusion)
+
+# Block LAN to IoT (explicit deny before implicit allow)
+Action: Block | Interface: LAN | Protocol: any
+Source: LAN net | Destination: IOT net
+Description: Block direct LAN to IoT communication
+
+=== DMZ Rules ===
+# Allow DMZ web servers to query internal DNS
+Action: Pass | Interface: DMZ | Protocol: TCP/UDP
+Source: DMZ net | Destination: 10.10.20.10 | Port: 53
+Description: Allow DMZ DNS queries to internal resolver
+
+# Allow DMZ to internet for updates only
+Action: Pass | Interface: DMZ | Protocol: TCP
+Source: DMZ net | Destination: any | Port: 80, 443
+Description: Allow DMZ outbound HTTP/HTTPS for updates
+
+# Block all other DMZ traffic
+Action: Block | Interface: DMZ | Protocol: any
+Source: DMZ net | Destination: any
+Description: Default deny for DMZ
+
+=== GUEST Rules ===
+# Allow guest to internet only (DNS and web)
+Action: Pass | Interface: GUEST | Protocol: TCP/UDP
+Source: GUEST net | Destination: ! RFC1918_Networks | Port: 53, 80, 443
+Description: Allow guest internet access only
+
+# Block all guest to internal
+Action: Block | Interface: GUEST | Protocol: any
+Source: GUEST net | Destination: RFC1918_Networks
+Description: Block guest access to all internal networks
+
+=== IOT Rules ===
+# Allow IoT to specific cloud endpoints
+Action: Pass | Interface: IOT | Protocol: TCP
+Source: IOT net | Destination: ! RFC1918_Networks | Port: 443, 8883
+Description: Allow IoT HTTPS and MQTT to cloud
+
+# Block IoT inter-device communication
+Action: Block | Interface: IOT | Protocol: any
+Source: IOT net | Destination: IOT net
+Description: Prevent IoT lateral movement
+
+# Block IoT to all internal networks
+Action: Block | Interface: IOT | Protocol: any
+Source: IOT net | Destination: RFC1918_Networks
+Description: Block IoT access to internal</code></pre>
+<h3 id="s-step-5-configure-nat-rules">Step 5: Configure NAT Rules</h3>
+<pre tabindex="0"><code>Navigate: Firewall &gt; NAT &gt; Port Forward
+
+# Web server in DMZ
+Interface: WAN | Protocol: TCP
+Destination: WAN address | Port: 443
+Redirect target IP: 10.10.10.50 | Port: 443
+NAT Reflection: Enable
+Description: HTTPS to DMZ web server
+
+# SSH jump host (non-standard port)
+Interface: WAN | Protocol: TCP
+Destination: WAN address | Port: 2222
+Redirect target IP: 10.10.20.11 | Port: 22
+Description: SSH to internal jump host via port 2222
+
+Navigate: Firewall &gt; NAT &gt; Outbound
+Mode: Hybrid Outbound NAT
+# Add rule for DMZ servers to use a dedicated public IP
+Interface: WAN | Source: 10.10.10.0/24
+Translation Address: &lt;dedicated_public_ip&gt;
+Description: DMZ outbound NAT via dedicated IP</code></pre>
+<h3 id="s-step-6-enable-logging-and-monitoring">Step 6: Enable Logging and Monitoring</h3>
+<pre tabindex="0"><code>Navigate: Status &gt; System Logs &gt; Settings
+  Remote Logging: Enable
+  Remote log servers: 10.10.20.15:514 (Syslog/SIEM)
+  Log firewall default blocks: Enabled
+
+Navigate: Firewall &gt; Rules
+  Enable logging on critical rules:
+  - All BLOCK rules
+  - WAN inbound PASS rules
+  - Inter-VLAN PASS rules
+
+Navigate: Diagnostics &gt; pfTop
+  Monitor real-time connection states and bandwidth usage
+
+Install pfBlockerNG package:
+  Navigate: System &gt; Package Manager &gt; Available Packages
+  Install pfBlockerNG-devel
+  Configure IP blocklists (Spamhaus DROP, Emerging Threats)
+  Configure DNSBL for malware domain blocking</code></pre>
+<h3 id="s-step-7-backup-and-test-configuration">Step 7: Backup and Test Configuration</h3>
+<pre tabindex="0"><code># Export configuration backup
+Navigate: Diagnostics &gt; Backup &amp; Restore
+Download XML configuration file
+
+# Test rules from each zone
+# From LAN:
+curl -I https://10.10.20.10  # Should succeed (LAN to SERVERS)
+curl -I https://10.10.40.5   # Should fail (LAN to IOT blocked)
+
+# From GUEST:
+curl -I https://www.google.com  # Should succeed (internet)
+curl -I https://10.10.20.10     # Should fail (guest to internal blocked)
+
+# From DMZ:
+nslookup google.com 10.10.20.10  # Should succeed (DNS allowed)
+ssh 10.10.1.50                    # Should fail (DMZ to LAN blocked)
+
+# Verify logging
+Navigate: Status &gt; System Logs &gt; Firewall
+Check that blocked and passed traffic is logging correctly
+
+# Schedule automated config backups
+Navigate: Diagnostics &gt; AutoConfigBackup
+Enable automatic backups to Netgate cloud or local storage</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>Stateful Firewall</strong></td>
+<td>Firewall that tracks the state of network connections and automatically allows return traffic for established sessions without explicit rules</td>
+</tr>
+<tr>
+<td><strong>Alias</strong></td>
+<td>Named group of IP addresses, networks, or ports in pfSense that simplifies rule management and improves readability</td>
+</tr>
+<tr>
+<td><strong>NAT (Network Address Translation)</strong></td>
+<td>Translation of IP addresses between internal and external networks, including port forwarding for inbound access to internal services</td>
+</tr>
+<tr>
+<td><strong>Floating Rules</strong></td>
+<td>pfSense rules that apply across multiple interfaces simultaneously, processed before per-interface rules</td>
+</tr>
+<tr>
+<td><strong>pfBlockerNG</strong></td>
+<td>pfSense package that integrates IP reputation blocklists and DNS-based blocklists for automated threat blocking</td>
+</tr>
+<tr>
+<td><strong>Rule Processing Order</strong></td>
+<td>pfSense evaluates rules top-to-bottom within each interface tab; first match wins, and unmatched traffic is blocked by default</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>pfSense 2.7+</strong>: Open-source firewall and router platform based on FreeBSD with web-based management and extensive package ecosystem</li>
+<li><strong>pfBlockerNG</strong>: IP and DNS blocklist package for automated threat intelligence integration</li>
+<li><strong>Snort/Suricata packages</strong>: IDS/IPS integration available as pfSense packages for inline traffic inspection</li>
+<li><strong>OpenVPN/IPsec</strong>: Built-in VPN implementations for site-to-site and remote access connectivity</li>
+<li><strong>Netgate AutoConfigBackup</strong>: Cloud-based configuration backup service for pfSense disaster recovery</li>
+</ul>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<h3 id="s-scenario-segmenting-a-small-business-network-with-pfsense">Scenario: Segmenting a Small Business Network with pfSense</h3>
+<p><strong>Context</strong>: A medical practice needs to segment its network to meet HIPAA requirements. They have a single internet connection, an electronic health records (EHR) server, staff workstations, a guest WiFi network, and medical IoT devices (vitals monitors, imaging equipment). Budget constraints require an open-source solution.</p>
+<p><strong>Approach</strong>:</p>
+<ol>
+<li>Deploy pfSense on a Netgate 4100 appliance with four physical interfaces (WAN, LAN, DMZ, MGMT)</li>
+<li>Create VLANs for staff (VLAN 10), EHR servers (VLAN 20), guest WiFi (VLAN 30), and medical devices (VLAN 40)</li>
+<li>Configure strict rules: staff VLAN can access EHR servers on HTTPS only; medical devices can communicate only with the EHR server on specific ports; guest WiFi gets internet-only access with no internal routing</li>
+<li>Enable pfBlockerNG with healthcare-specific threat feeds and malware domain blocking</li>
+<li>Configure outbound NAT to prevent internal IP addresses from leaking to the internet</li>
+<li>Enable comprehensive logging and forward all firewall logs to a SIEM via syslog</li>
+<li>Set up automated configuration backups and document the rule base for audit compliance</li>
+</ol>
+<p><strong>Pitfalls</strong>:</p>
+<ul>
+<li>Creating rules that are too permissive (&quot;allow any any&quot;) instead of specific port-based rules</li>
+<li>Forgetting the rule processing order -- placing a broad PASS rule above a specific BLOCK rule</li>
+<li>Not enabling logging on critical rules, making incident investigation impossible</li>
+<li>Allowing IoT devices unrestricted internet access, creating potential data exfiltration paths</li>
+</ul>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>## pfSense Firewall Configuration Report
+
+**Device**: pfSense 2.7.2 on Netgate 4100
+**Interfaces**: WAN (igb0), LAN (igb1), DMZ (igb2), MGMT (igb3)
+**VLANs**: 4 configured (Staff, Servers, Guest, IoT)
+**Total Rules**: 28 active rules across all interfaces
+
+### Rule Summary by Interface
+
+| Interface | Pass Rules | Block Rules | Logging Enabled |
+|-----------|-----------|-------------|-----------------|
+| WAN | 2 | 1 (default) | Yes |
+| LAN | 4 | 2 | Yes (blocks) |
+| DMZ | 3 | 1 (default) | Yes |
+| GUEST | 1 | 2 | Yes |
+| IOT | 1 | 3 | Yes |
+
+### Security Controls
+- pfBlockerNG: 12 IP blocklists + DNSBL enabled
+- Snort IDS: Running on WAN and LAN interfaces
+- VPN: OpenVPN remote access configured with MFA
+- Logging: All traffic forwarded to SIEM (10.10.20.15)</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/network-security">Network security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>configuring-pfsense-firewall-rules</code></li>
+<li>MITRE ATT&amp;CK: T1071.001, T1095, T1572, T1571, T1041</li>
+<li>NIST CSF: PR.IR-01, DE.CM-01, ID.AM-03, PR.DS-02</li>
+<li>Tools: <a href="/wiki/security-tools#t-pfsense-2-7">pfSense 2.7+</a>, <a href="/wiki/security-tools#t-pfblockerng">pfBlockerNG</a>, <a href="/wiki/security-tools#t-snort-suricata-packages">Snort/Suricata packages</a>, <a href="/wiki/security-tools#t-openvpn-ipsec">OpenVPN/IPsec</a>, <a href="/wiki/security-tools#t-netgate-autoconfigbackup">Netgate AutoConfigBackup</a></li>
+<li><a href="/skills/configuring-pfsense-firewall-rules/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/implementing-next-generation-firewall-with-palo-alto">Implementing Next-Generation Firewall with Palo Alto</a></li><li><a href="/wiki/guides/implementing-ics-firewall-with-tofino">Implementing ICS Firewall with Tofino</a></li><li><a href="/wiki/guides/configuring-network-segmentation-with-vlans">Configuring Network Segmentation with VLANs</a></li><li><a href="/wiki/guides/implementing-network-segmentation-with-firewall-zones">Implementing Network Segmentation with Firewall Zones</a></li><li><a href="/wiki/guides/implementing-iec-62443-security-zones">Implementing IEC 62443 Security Zones</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

@@ -1,0 +1,274 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Conducting Internal Reconnaissance with BloodHound CE | risks.dev</title>
+<meta name="description" content="Conduct internal Active Directory reconnaissance using BloodHound Community Edition's graph database with the SharpHound (AD) and AzureHound (Entra ID)...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/conducting-internal-reconnaissance-with-bloodhound-ce">
+<meta property="og:title" content="Conducting Internal Reconnaissance with BloodHound CE | risks.dev">
+<meta property="og:description" content="Conduct internal Active Directory reconnaissance using BloodHound Community Edition's graph database with the SharpHound (AD) and AzureHound (Entra ID)...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/conducting-internal-reconnaissance-with-bloodhound-ce">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/red-teaming">Red teaming</a></nav>
+<h1>Conducting Internal Reconnaissance with BloodHound CE</h1>
+<p class="lead">Conduct internal Active Directory reconnaissance using BloodHound Community Edition's graph database with the SharpHound (AD) and AzureHound (Entra ID) collectors, mapping ACLs, sessions, and group memberships into attack paths from a low-privileged foothold to Domain Admin. Use after an initial AD foothold to identify privilege escalation chains, or to validate that AD hardening closed known attack paths.</p>
+<p class="notice"><strong>Authorized testing only.</strong> This guide covers attack or security testing techniques. Use it only on systems you own or have written permission to test.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-objectives">Objectives</a></li><li><a href="#s-mitre-att-ck-mapping">MITRE ATT&amp;CK Mapping</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-tools-and-resources">Tools and Resources</a></li><li><a href="#s-key-attack-path-types">Key Attack Path Types</a></li><li><a href="#s-validation-criteria">Validation Criteria</a></li></ul></details>
+<blockquote>
+<p><strong>Legal Notice:</strong> This skill is for authorized security testing and educational purposes only. Unauthorized use against systems you do not own or have written permission to test is illegal and may violate computer fraud laws.</p>
+</blockquote>
+<h2 id="s-overview">Overview</h2>
+<p>BloodHound Community Edition (CE) is a modern, web-based Active Directory reconnaissance platform developed by SpecterOps that uses graph theory to reveal hidden relationships and attack paths within AD environments. Unlike the legacy BloodHound application, BloodHound CE uses a PostgreSQL backend with a dedicated graph database, providing improved performance, a modern web UI, and enhanced API capabilities. Red teams use BloodHound CE to collect AD objects, ACLs, sessions, group memberships, and trust relationships, then visualize attack paths from compromised low-privileged accounts to high-value targets like Domain Admins. The SharpHound collector (v2 for CE) gathers data from Active Directory, while AzureHound collects from Azure AD / Entra ID environments.</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When conducting security assessments that involve conducting internal reconnaissance with bloodhound ce</li>
+<li>When following incident response procedures for related security events</li>
+<li>When performing scheduled security testing or auditing activities</li>
+<li>When validating security controls through hands-on testing</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Familiarity with red teaming concepts and tools</li>
+<li>Access to a test or lab environment for safe execution</li>
+<li>Python 3.8+ with required dependencies installed</li>
+<li>Appropriate authorization for any testing activities</li>
+</ul>
+<h2 id="s-objectives">Objectives</h2>
+<ul>
+<li>Deploy BloodHound CE server using Docker Compose</li>
+<li>Collect AD data using SharpHound v2 or BloodHound.py</li>
+<li>Import collected data into BloodHound CE for graph analysis</li>
+<li>Identify shortest attack paths from owned principals to Domain Admins</li>
+<li>Discover ACL-based attack paths, Kerberoastable accounts, and delegation abuse</li>
+<li>Execute custom Cypher queries for advanced attack path analysis</li>
+<li>Generate attack path reports for engagement documentation</li>
+</ul>
+<h2 id="s-mitre-att-ck-mapping">MITRE ATT&amp;CK Mapping</h2>
+<ul>
+<li><strong>T1087.002</strong> - Account Discovery: Domain Account</li>
+<li><strong>T1069.002</strong> - Permission Groups Discovery: Domain Groups</li>
+<li><strong>T1482</strong> - Domain Trust Discovery</li>
+<li><strong>T1615</strong> - Group Policy Discovery</li>
+<li><strong>T1018</strong> - Remote System Discovery</li>
+<li><strong>T1033</strong> - System Owner/User Discovery</li>
+<li><strong>T1016</strong> - System Network Configuration Discovery</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-phase-1-bloodhound-ce-deployment">Phase 1: BloodHound CE Deployment</h3>
+<ol>
+<li>Deploy BloodHound CE using Docker Compose:<pre tabindex="0"><code>curl -L https://ghst.ly/getbhce -o docker-compose.yml
+docker compose pull
+docker compose up -d</code></pre>
+</li>
+<li>Access the web interface at <a href="https://localhost:8080" rel="nofollow noopener">https://localhost:8080</a></li>
+<li>Log in with the default admin credentials (displayed in Docker logs):<pre tabindex="0"><code>docker compose logs | grep &quot;Initial Password&quot;</code></pre>
+</li>
+<li>Change the default admin password immediately</li>
+</ol>
+<h3 id="s-phase-2-data-collection-with-sharphound-v2">Phase 2: Data Collection with SharpHound v2</h3>
+<ol>
+<li>Transfer SharpHound v2 to the compromised Windows host:<pre tabindex="0"><code># Execute full collection
+.\SharpHound.exe -c All --outputdirectory C:\Temp
+
+# DCOnly collection (LDAP only, stealthier)
+.\SharpHound.exe -c DCOnly
+
+# Session collection for logged-on user mapping
+.\SharpHound.exe -c Session --loop --loopduration 02:00:00
+
+# Collect from specific domain
+.\SharpHound.exe -c All -d child.domain.local</code></pre>
+</li>
+<li>Alternative: Use BloodHound.py from Linux:<pre tabindex="0"><code>bloodhound-python -u user -p 'Password123' -d domain.local -ns 10.10.10.1 -c All</code></pre>
+</li>
+<li>Exfiltrate the generated ZIP file to the analysis workstation</li>
+</ol>
+<h3 id="s-phase-3-data-import-and-initial-analysis">Phase 3: Data Import and Initial Analysis</h3>
+<ol>
+<li>Upload collected data via the BloodHound CE web interface (File Ingest)</li>
+<li>Mark compromised accounts as &quot;Owned&quot; in the interface</li>
+<li>Run built-in analysis queries:<ul>
+<li>Shortest Path to Domain Admin</li>
+<li>Kerberoastable Users with Path to DA</li>
+<li>AS-REP Roastable Users</li>
+<li>Users with DCSync Rights</li>
+<li>Computers with Unconstrained Delegation</li>
+</ul>
+</li>
+</ol>
+<h3 id="s-phase-4-custom-cypher-queries">Phase 4: Custom Cypher Queries</h3>
+<ol>
+<li>Execute custom Cypher queries in the BloodHound CE search bar:<pre tabindex="0"><code>// Find shortest path from owned principals to Domain Admins
+MATCH p=shortestPath((n {owned:true})-[*1..]-&gt;(m:Group {name:&quot;DOMAIN ADMINS@DOMAIN.LOCAL&quot;}))
+RETURN p
+
+// Find Kerberoastable users with path to DA
+MATCH (u:User {hasspn:true})
+MATCH p=shortestPath((u)-[*1..]-&gt;(g:Group {name:&quot;DOMAIN ADMINS@DOMAIN.LOCAL&quot;}))
+RETURN p
+
+// Find computers with sessions of DA members
+MATCH (c:Computer)-[:HasSession]-&gt;(u:User)-[:MemberOf*1..]-&gt;(g:Group {name:&quot;DOMAIN ADMINS@DOMAIN.LOCAL&quot;})
+RETURN c.name, u.name
+
+// Find ACL-based attack paths (GenericAll, WriteDACL, GenericWrite)
+MATCH p=(u:User)-[:GenericAll|GenericWrite|WriteDacl|WriteOwner|ForceChangePassword*1..]-&gt;(t)
+WHERE u.owned = true
+RETURN p
+
+// Find users who can DCSync
+MATCH (u)-[:MemberOf*0..]-&gt;()-[:DCSync|GetChanges|GetChangesAll*1..]-&gt;(d:Domain)
+RETURN u.name, d.name
+
+// Find computers with LAPS but readable by non-admins
+MATCH (c:Computer {haslaps:true})
+MATCH p=(u:User)-[:ReadLAPSPassword]-&gt;(c)
+RETURN p</code></pre>
+</li>
+</ol>
+<h3 id="s-phase-5-attack-path-prioritization">Phase 5: Attack Path Prioritization</h3>
+<ol>
+<li>Score identified attack paths by:<ul>
+<li>Number of hops (shorter = higher priority)</li>
+<li>Stealth requirements (avoid noisy techniques)</li>
+<li>Tool availability for each hop</li>
+<li>Likelihood of detection at each step</li>
+</ul>
+</li>
+<li>Create an execution plan for the highest-priority paths</li>
+<li>Identify required tools for each step in the chain</li>
+<li>Plan OPSEC considerations for each technique</li>
+</ol>
+<h2 id="s-tools-and-resources">Tools and Resources</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Tool</th>
+<th>Purpose</th>
+<th>Platform</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>BloodHound CE</td>
+<td>Web-based graph analysis platform</td>
+<td>Docker</td>
+</tr>
+<tr>
+<td>SharpHound v2</td>
+<td>AD data collection (.NET, for CE)</td>
+<td>Windows</td>
+</tr>
+<tr>
+<td>BloodHound.py</td>
+<td>AD data collection (Python)</td>
+<td>Linux</td>
+</tr>
+<tr>
+<td>AzureHound</td>
+<td>Azure AD / Entra ID data collection</td>
+<td>Cross-platform</td>
+</tr>
+<tr>
+<td>PlumHound</td>
+<td>Automated BloodHound reporting</td>
+<td>Python</td>
+</tr>
+<tr>
+<td>BloodHound Query Library</td>
+<td>Community Cypher query repository</td>
+<td>Web</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-key-attack-path-types">Key Attack Path Types</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Path Type</th>
+<th>Description</th>
+<th>Example</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>ACL Abuse</td>
+<td>Exploit misconfigured ACLs</td>
+<td>GenericAll on DA group</td>
+</tr>
+<tr>
+<td>Kerberoasting</td>
+<td>Crack service account passwords</td>
+<td>SPN account → DA</td>
+</tr>
+<tr>
+<td>AS-REP Roasting</td>
+<td>Attack accounts without pre-auth</td>
+<td>No-preauth user → password crack</td>
+</tr>
+<tr>
+<td>Delegation Abuse</td>
+<td>Exploit unconstrained/constrained delegation</td>
+<td>Computer → impersonate DA</td>
+</tr>
+<tr>
+<td>GPO Abuse</td>
+<td>Modify GPOs applied to privileged OUs</td>
+<td>GPO write → code execution on DA</td>
+</tr>
+<tr>
+<td>Session Hijack</td>
+<td>Leverage DA sessions on compromised hosts</td>
+<td>Admin session → token theft</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-validation-criteria">Validation Criteria</h2>
+<ul>
+<li><input disabled="" type="checkbox"> BloodHound CE deployed and accessible</li>
+<li><input disabled="" type="checkbox"> SharpHound v2 data collected from all domains in scope</li>
+<li><input disabled="" type="checkbox"> Data successfully imported into BloodHound CE</li>
+<li><input disabled="" type="checkbox"> Owned principals marked in the interface</li>
+<li><input disabled="" type="checkbox"> Shortest paths to Domain Admin identified</li>
+<li><input disabled="" type="checkbox"> ACL-based attack paths documented</li>
+<li><input disabled="" type="checkbox"> Kerberoastable and AS-REP roastable accounts listed</li>
+<li><input disabled="" type="checkbox"> Custom Cypher queries executed for advanced analysis</li>
+<li><input disabled="" type="checkbox"> Attack paths prioritized by feasibility and stealth</li>
+<li><input disabled="" type="checkbox"> Report generated with all identified paths and evidence</li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/red-teaming">Red teaming</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>conducting-internal-reconnaissance-with-bloodhound-ce</code></li>
+<li>MITRE ATT&amp;CK: T1087.002, T1069.002, T1482, T1018</li>
+<li>NIST CSF: ID.RA-01, GV.OV-02, DE.AE-07</li>
+<li>Tools: <a href="/wiki/security-tools#t-bloodhound-ce">BloodHound CE</a>, <a href="/wiki/security-tools#t-sharphound-v2">SharpHound v2</a>, <a href="/wiki/security-tools#t-bloodhound-py">BloodHound.py</a>, <a href="/wiki/security-tools#t-azurehound">AzureHound</a>, <a href="/wiki/security-tools#t-plumhound">PlumHound</a>, <a href="/wiki/security-tools#t-bloodhound-query-library">BloodHound Query Library</a></li>
+<li><a href="/skills/conducting-internal-reconnaissance-with-bloodhound-ce/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/mapping-attack-paths-with-bloodhound-ce">Mapping Attack Paths with BloodHound CE</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/auditing-kubernetes-rbac-privilege-escalation">Auditing Kubernetes RBAC Privilege Escalation</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/enumerating-cloud-with-cloudfox">Enumerating Cloud with CloudFox</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/performing-active-directory-bloodhound-analysis">Performing Active Directory BloodHound Analysis</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/exploiting-active-directory-with-bloodhound">Exploiting Active Directory with BloodHound</a> <span class="badge">Authorized testing</span></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

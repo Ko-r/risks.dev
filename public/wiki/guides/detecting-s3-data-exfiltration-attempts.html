@@ -1,0 +1,348 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Detecting S3 Data Exfiltration Attempts | risks.dev</title>
+<meta name="description" content="Detecting data exfiltration attempts from AWS S3 buckets by analyzing CloudTrail S3 data events, VPC Flow Logs, GuardDuty findings, Amazon Macie...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/detecting-s3-data-exfiltration-attempts">
+<meta property="og:title" content="Detecting S3 Data Exfiltration Attempts | risks.dev">
+<meta property="og:description" content="Detecting data exfiltration attempts from AWS S3 buckets by analyzing CloudTrail S3 data events, VPC Flow Logs, GuardDuty findings, Amazon Macie...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/detecting-s3-data-exfiltration-attempts">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/cloud-security">Cloud security</a></nav>
+<h1>Detecting S3 Data Exfiltration Attempts</h1>
+<p class="lead">Detecting data exfiltration attempts from AWS S3 buckets by analyzing CloudTrail S3 data events, VPC Flow Logs, GuardDuty findings, Amazon Macie alerts, and S3 access patterns to identify unauthorized bulk downloads and cross-account data transfers.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When GuardDuty detects anomalous S3 access patterns such as bulk downloads from unusual IPs</li>
+<li>When investigating suspected data breach involving S3-stored sensitive data</li>
+<li>When building detection rules for S3 data loss prevention monitoring</li>
+<li>When responding to Macie alerts about sensitive data being accessed or moved</li>
+<li>When compliance requires monitoring and logging of all access to classified data stores</li>
+</ul>
+<p><strong>Do not use</strong> for preventing data exfiltration (use S3 bucket policies, VPC endpoints, and SCPs), for data classification (use Amazon Macie discovery jobs), or for network-level exfiltration detection (use VPC Flow Logs with network analysis tools).</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>CloudTrail configured with S3 data event logging (<code>GetObject</code>, <code>PutObject</code>, <code>CopyObject</code>)</li>
+<li>GuardDuty enabled with S3 Protection feature activated</li>
+<li>Amazon Macie enabled for sensitive data discovery in target buckets</li>
+<li>CloudWatch Logs or Athena for querying CloudTrail logs at scale</li>
+<li>VPC endpoint policies configured for S3 access monitoring</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-enable-s3-data-event-logging-in-cloudtrail">Step 1: Enable S3 Data Event Logging in CloudTrail</h3>
+<p>Configure CloudTrail to capture all S3 object-level operations for forensic analysis.</p>
+<pre tabindex="0"><code># Enable S3 data events on an existing trail
+aws cloudtrail put-event-selectors \
+  --trail-name management-trail \
+  --event-selectors '[{
+    &quot;ReadWriteType&quot;: &quot;All&quot;,
+    &quot;IncludeManagementEvents&quot;: true,
+    &quot;DataResources&quot;: [{
+      &quot;Type&quot;: &quot;AWS::S3::Object&quot;,
+      &quot;Values&quot;: [&quot;arn:aws:s3:::sensitive-data-bucket/&quot;, &quot;arn:aws:s3:::customer-records/&quot;]
+    }]
+  }]'
+
+# Verify data event configuration
+aws cloudtrail get-event-selectors --trail-name management-trail \
+  --query 'EventSelectors[*].DataResources' --output json
+
+# Enable GuardDuty S3 Protection
+aws guardduty update-detector \
+  --detector-id $(aws guardduty list-detectors --query 'DetectorIds[0]' --output text) \
+  --data-sources '{&quot;S3Logs&quot;:{&quot;Enable&quot;:true}}'</code></pre>
+<h3 id="s-step-2-query-cloudtrail-for-anomalous-s3-access-patterns">Step 2: Query CloudTrail for Anomalous S3 Access Patterns</h3>
+<p>Analyze CloudTrail logs for bulk download activity, unusual access times, and unfamiliar source IPs.</p>
+<pre tabindex="0"><code># Athena query: Top S3 downloaders by volume in last 24 hours
+cat &lt;&lt; 'EOF'
+SELECT
+  useridentity.arn as principal,
+  sourceipaddress,
+  COUNT(*) as request_count,
+  SUM(CAST(json_extract_scalar(requestparameters, '$.bytesTransferredOut') AS bigint)) as bytes_downloaded
+FROM cloudtrail_logs
+WHERE eventname = 'GetObject'
+  AND eventsource = 's3.amazonaws.com'
+  AND eventtime &gt; date_add('hour', -24, now())
+GROUP BY useridentity.arn, sourceipaddress
+ORDER BY request_count DESC
+LIMIT 50
+EOF
+
+# CloudWatch Logs Insights: S3 GetObject requests from unusual IPs
+aws logs start-query \
+  --log-group-name cloudtrail-logs \
+  --start-time $(date -d &quot;24 hours ago&quot; +%s) \
+  --end-time $(date +%s) \
+  --query-string '
+    fields @timestamp, userIdentity.arn, sourceIPAddress, requestParameters.bucketName, requestParameters.key
+    | filter eventName = &quot;GetObject&quot;
+    | stats count() as requestCount by sourceIPAddress, userIdentity.arn
+    | sort requestCount desc
+    | limit 25
+  '
+
+# Detect cross-account copies (potential exfiltration)
+aws logs start-query \
+  --log-group-name cloudtrail-logs \
+  --start-time $(date -d &quot;7 days ago&quot; +%s) \
+  --end-time $(date +%s) \
+  --query-string '
+    fields @timestamp, userIdentity.arn, sourceIPAddress, requestParameters.bucketName
+    | filter eventName in [&quot;CopyObject&quot;, &quot;ReplicateObject&quot;, &quot;UploadPart&quot;]
+    | filter userIdentity.accountId != &quot;OUR_ACCOUNT_ID&quot;
+    | sort @timestamp desc
+    | limit 100
+  '</code></pre>
+<h3 id="s-step-3-review-guardduty-s3-findings">Step 3: Review GuardDuty S3 Findings</h3>
+<p>Check for GuardDuty S3-specific finding types that indicate exfiltration activity.</p>
+<pre tabindex="0"><code># List active S3 exfiltration-related findings
+aws guardduty list-findings \
+  --detector-id $(aws guardduty list-detectors --query 'DetectorIds[0]' --output text) \
+  --finding-criteria '{
+    &quot;Criterion&quot;: {
+      &quot;type&quot;: {
+        &quot;Eq&quot;: [
+          &quot;Exfiltration:S3/MaliciousIPCaller&quot;,
+          &quot;Exfiltration:S3/ObjectRead.Unusual&quot;,
+          &quot;Discovery:S3/MaliciousIPCaller.Custom&quot;,
+          &quot;Discovery:S3/BucketEnumeration.Unusual&quot;,
+          &quot;UnauthorizedAccess:S3/MaliciousIPCaller.Custom&quot;,
+          &quot;UnauthorizedAccess:S3/TorIPCaller&quot;,
+          &quot;Impact:S3/AnomalousBehavior.Delete&quot;
+        ]
+      }
+    }
+  }' --output json
+
+# Get detailed finding information
+aws guardduty get-findings \
+  --detector-id $(aws guardduty list-detectors --query 'DetectorIds[0]' --output text) \
+  --finding-ids FINDING_IDS \
+  --query 'Findings[*].{Type:Type,Severity:Severity,Resource:Resource.S3BucketDetails[0].Name,Action:Service.Action}' \
+  --output table</code></pre>
+<h3 id="s-step-4-analyze-macie-findings-for-sensitive-data-access">Step 4: Analyze Macie Findings for Sensitive Data Access</h3>
+<p>Review Macie findings to correlate data sensitivity with access anomalies.</p>
+<pre tabindex="0"><code># List Macie findings for sensitive data exposure
+aws macie2 list-findings \
+  --finding-criteria '{
+    &quot;criterion&quot;: {
+      &quot;category&quot;: {&quot;eq&quot;: [&quot;CLASSIFICATION&quot;]},
+      &quot;severity.description&quot;: {&quot;eq&quot;: [&quot;High&quot;, &quot;Critical&quot;]}
+    }
+  }' \
+  --sort-criteria '{&quot;attributeName&quot;: &quot;updatedAt&quot;, &quot;orderBy&quot;: &quot;DESC&quot;}' \
+  --max-results 25
+
+# Get detailed finding with data classification
+aws macie2 get-findings \
+  --finding-ids FINDING_IDS \
+  --query 'findings[*].{Type:type,Severity:severity.description,Bucket:resourcesAffected.s3Bucket.name,SensitiveDataTypes:classificationDetails.result.sensitiveData[*].category}' \
+  --output table
+
+# Run a sensitive data discovery job on target bucket
+aws macie2 create-classification-job \
+  --job-type ONE_TIME \
+  --name &quot;exfiltration-investigation&quot; \
+  --s3-job-definition '{
+    &quot;bucketDefinitions&quot;: [{
+      &quot;accountId&quot;: &quot;ACCOUNT_ID&quot;,
+      &quot;buckets&quot;: [&quot;sensitive-data-bucket&quot;]
+    }]
+  }'</code></pre>
+<h3 id="s-step-5-build-automated-detection-rules">Step 5: Build Automated Detection Rules</h3>
+<p>Create CloudWatch alarms and EventBridge rules for real-time exfiltration detection.</p>
+<pre tabindex="0"><code># CloudWatch metric filter for high-volume S3 downloads
+aws logs put-metric-filter \
+  --log-group-name cloudtrail-logs \
+  --filter-name s3-bulk-download \
+  --filter-pattern '{$.eventName = &quot;GetObject&quot; &amp;&amp; $.eventSource = &quot;s3.amazonaws.com&quot;}' \
+  --metric-transformations '[{
+    &quot;metricName&quot;: &quot;S3GetObjectCount&quot;,
+    &quot;metricNamespace&quot;: &quot;SecurityMetrics&quot;,
+    &quot;metricValue&quot;: &quot;1&quot;,
+    &quot;defaultValue&quot;: 0
+  }]'
+
+# Alarm for anomalous download volume (&gt;1000 objects/hour)
+aws cloudwatch put-metric-alarm \
+  --alarm-name s3-exfiltration-alert \
+  --metric-name S3GetObjectCount \
+  --namespace SecurityMetrics \
+  --statistic Sum \
+  --period 3600 \
+  --threshold 1000 \
+  --comparison-operator GreaterThanThreshold \
+  --evaluation-periods 1 \
+  --alarm-actions arn:aws:sns:us-east-1:ACCOUNT:security-alerts
+
+# EventBridge rule for GuardDuty S3 findings
+aws events put-rule \
+  --name guardduty-s3-exfiltration \
+  --event-pattern '{
+    &quot;source&quot;: [&quot;aws.guardduty&quot;],
+    &quot;detail-type&quot;: [&quot;GuardDuty Finding&quot;],
+    &quot;detail&quot;: {
+      &quot;type&quot;: [{&quot;prefix&quot;: &quot;Exfiltration:S3/&quot;}]
+    }
+  }'</code></pre>
+<h3 id="s-step-6-implement-preventive-controls">Step 6: Implement Preventive Controls</h3>
+<p>Deploy bucket policies and VPC endpoint policies to restrict data movement paths.</p>
+<pre tabindex="0"><code># VPC endpoint policy restricting S3 access to specific buckets
+aws ec2 modify-vpc-endpoint \
+  --vpc-endpoint-id vpce-ENDPOINT_ID \
+  --policy-document '{
+    &quot;Statement&quot;: [{
+      &quot;Sid&quot;: &quot;RestrictToOwnBuckets&quot;,
+      &quot;Effect&quot;: &quot;Allow&quot;,
+      &quot;Principal&quot;: &quot;*&quot;,
+      &quot;Action&quot;: [&quot;s3:GetObject&quot;, &quot;s3:PutObject&quot;],
+      &quot;Resource&quot;: [&quot;arn:aws:s3:::approved-bucket-1/*&quot;, &quot;arn:aws:s3:::approved-bucket-2/*&quot;]
+    }]
+  }'
+
+# Bucket policy denying access from outside the VPC
+aws s3api put-bucket-policy --bucket sensitive-data-bucket --policy '{
+  &quot;Version&quot;: &quot;2012-10-17&quot;,
+  &quot;Statement&quot;: [{
+    &quot;Sid&quot;: &quot;DenyNonVpcAccess&quot;,
+    &quot;Effect&quot;: &quot;Deny&quot;,
+    &quot;Principal&quot;: &quot;*&quot;,
+    &quot;Action&quot;: &quot;s3:GetObject&quot;,
+    &quot;Resource&quot;: &quot;arn:aws:s3:::sensitive-data-bucket/*&quot;,
+    &quot;Condition&quot;: {
+      &quot;StringNotEquals&quot;: {
+        &quot;aws:sourceVpce&quot;: &quot;vpce-ENDPOINT_ID&quot;
+      }
+    }
+  }]
+}'</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>S3 Data Events</td>
+<td>CloudTrail object-level logging that captures GetObject, PutObject, DeleteObject, and CopyObject API calls with request details</td>
+</tr>
+<tr>
+<td>GuardDuty S3 Protection</td>
+<td>Threat detection feature analyzing CloudTrail S3 data events to identify anomalous access patterns and exfiltration attempts</td>
+</tr>
+<tr>
+<td>Amazon Macie</td>
+<td>Data security service that discovers and classifies sensitive data in S3 and generates findings for data exposure risks</td>
+</tr>
+<tr>
+<td>VPC Endpoint Policy</td>
+<td>Access control policy on an S3 VPC endpoint that restricts which buckets and actions can be accessed through the endpoint</td>
+</tr>
+<tr>
+<td>Data Exfiltration</td>
+<td>Unauthorized transfer of data from an organization&#39;s S3 storage to an external location controlled by an attacker</td>
+</tr>
+<tr>
+<td>Anomalous Behavior Detection</td>
+<td>Machine learning-based identification of S3 access patterns that deviate from established baselines for a principal</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>AWS CloudTrail</strong>: Audit logging of S3 object-level operations for forensic analysis and anomaly detection</li>
+<li><strong>Amazon GuardDuty</strong>: ML-based threat detection with S3-specific finding types for exfiltration and unauthorized access</li>
+<li><strong>Amazon Macie</strong>: Sensitive data discovery and classification for correlating access anomalies with data sensitivity</li>
+<li><strong>Amazon Athena</strong>: SQL query engine for analyzing CloudTrail logs at scale to identify bulk download patterns</li>
+<li><strong>CloudWatch Logs Insights</strong>: Real-time log analysis for building detection queries against CloudTrail data</li>
+</ul>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<h3 id="s-scenario-compromised-iam-credentials-used-for-bulk-s3-data-download">Scenario: Compromised IAM Credentials Used for Bulk S3 Data Download</h3>
+<p><strong>Context</strong>: GuardDuty reports an <code>Exfiltration:S3/ObjectRead.Unusual</code> finding indicating that a developer&#39;s access key is downloading thousands of objects from a sensitive data bucket at 3 AM from an IP address in a foreign country.</p>
+<p><strong>Approach</strong>:</p>
+<ol>
+<li>Immediately deactivate the compromised access key</li>
+<li>Query CloudTrail for all S3 actions by the compromised principal in the last 72 hours</li>
+<li>Identify which buckets and objects were accessed using Athena queries</li>
+<li>Cross-reference accessed objects with Macie classifications to assess data sensitivity</li>
+<li>Check for CopyObject calls to external accounts (cross-account exfiltration)</li>
+<li>Review how the credentials were compromised (TruffleHog scan, phishing investigation)</li>
+<li>Implement VPC endpoint policies to restrict future S3 access to approved network paths</li>
+</ol>
+<p><strong>Pitfalls</strong>: CloudTrail S3 data events can generate massive log volume. Use Athena with partitioned tables rather than CloudWatch Logs Insights for queries spanning more than 24 hours. GuardDuty baseline learning requires 7-14 days, so new accounts may generate false positives for normal access patterns.</p>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>S3 Data Exfiltration Investigation Report
+============================================
+Account: 123456789012
+Detection Source: GuardDuty Exfiltration:S3/ObjectRead.Unusual
+Investigation Date: 2026-02-23
+
+INCIDENT TIMELINE:
+  2026-02-23 02:47 UTC - First anomalous GetObject from 185.x.x.x
+  2026-02-23 02:47-04:12 UTC - 12,847 GetObject requests
+  2026-02-23 04:15 UTC - GuardDuty finding generated
+  2026-02-23 04:20 UTC - PagerDuty alert received by SOC
+  2026-02-23 04:25 UTC - Access key deactivated
+
+COMPROMISED PRINCIPAL:
+  ARN: arn:aws:iam::123456789012:user/developer-jane
+  Access Key: AKIA...WXYZ
+  Source IP: 185.x.x.x (Tor exit node)
+
+DATA IMPACT ASSESSMENT:
+  Buckets accessed: 3
+  Objects downloaded: 12,847
+  Total data volume: 4.7 GB
+  Sensitive data types: PII (SSN, email), Financial (credit card)
+  Macie severity: CRITICAL
+
+CONTAINMENT ACTIONS:
+  [x] Access key deactivated
+  [x] User password reset and MFA re-enrolled
+  [x] VPC endpoint policy applied to sensitive buckets
+  [x] Bucket policy restricting to VPC-only access
+  [x] TruffleHog scan initiated on developer repositories</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/cloud-security">Cloud security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>detecting-s3-data-exfiltration-attempts</code></li>
+<li>MITRE ATT&amp;CK: T1530, T1567.002, T1537, T1119</li>
+<li>NIST CSF: PR.IR-01, ID.AM-08, GV.SC-06, DE.CM-01</li>
+<li>Tools: <a href="/wiki/security-tools#t-aws-cloudtrail">AWS CloudTrail</a>, <a href="/wiki/security-tools#t-amazon-guardduty">Amazon GuardDuty</a>, <a href="/wiki/security-tools#t-amazon-macie">Amazon Macie</a>, <a href="/wiki/security-tools#t-amazon-athena">Amazon Athena</a>, <a href="/wiki/security-tools#t-cloudwatch-logs-insights">CloudWatch Logs Insights</a></li>
+<li><a href="/skills/detecting-s3-data-exfiltration-attempts/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/implementing-aws-macie-for-data-classification">Implementing AWS Macie for Data Classification</a></li><li><a href="/wiki/guides/implementing-cloud-dlp-for-data-protection">Implementing Cloud DLP for Data Protection</a></li><li><a href="/wiki/guides/detecting-aws-guardduty-findings-automation">Detecting AWS GuardDuty Findings Automation</a></li><li><a href="/wiki/guides/detecting-compromised-cloud-credentials">Detecting Compromised Cloud Credentials</a></li><li><a href="/wiki/guides/performing-cloud-native-threat-hunting-with-aws-detective">Performing Cloud-Native Threat Hunting with AWS Detective</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

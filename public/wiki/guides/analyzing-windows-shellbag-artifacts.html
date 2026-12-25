@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Analyzing Windows Shellbag Artifacts | risks.dev</title>
+<meta name="description" content="Analyze Windows Shellbag (BagMRU) registry artifacts with SBECmd and Shellbags Explorer to reconstruct folder browsing activity and prove user...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/analyzing-windows-shellbag-artifacts">
+<meta property="og:title" content="Analyzing Windows Shellbag Artifacts | risks.dev">
+<meta property="og:description" content="Analyze Windows Shellbag (BagMRU) registry artifacts with SBECmd and Shellbags Explorer to reconstruct folder browsing activity and prove user...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/analyzing-windows-shellbag-artifacts">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/digital-forensics">Digital forensics</a></nav>
+<h1>Analyzing Windows Shellbag Artifacts</h1>
+<p class="lead">Analyze Windows Shellbag (BagMRU) registry artifacts with SBECmd and Shellbags Explorer to reconstruct folder browsing activity and prove user interaction with directories, including removable media and network shares, even after the folders are deleted. Use when reconstructing a user's folder access history or proving access to a since-removed directory in DFIR work.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-registry-locations">Registry Locations</a></li><li><a href="#s-analysis-with-ez-tools">Analysis with EZ Tools</a></li><li><a href="#s-forensic-investigation-scenarios">Forensic Investigation Scenarios</a></li><li><a href="#s-limitations">Limitations</a></li><li><a href="#s-references">References</a></li><li><a href="#s-example-output">Example Output</a></li></ul></details>
+<h2 id="s-overview">Overview</h2>
+<p>Shellbags are Windows registry artifacts that track how users interact with folders through Windows Explorer, storing view settings such as icon size, window position, sort order, and view mode. From a forensic perspective, Shellbags provide definitive evidence of folder access -- even folders that no longer exist on the system. When a user browses to a folder via Windows Explorer, the Open/Save dialog, or the Control Panel, a Shellbag entry is created or updated in the user&#39;s registry hive. These entries persist after folder deletion, drive disconnection, and even across user profile resets, making them invaluable for proving that a user navigated to specific directories on local drives, USB devices, network shares, or zip archives.</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When investigating security incidents that require analyzing windows shellbag artifacts</li>
+<li>When building detection rules or threat hunting queries for this domain</li>
+<li>When SOC analysts need structured procedures for this analysis type</li>
+<li>When validating security monitoring coverage for related attack techniques</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Familiarity with digital forensics concepts and tools</li>
+<li>Access to a test or lab environment for safe execution</li>
+<li>Python 3.8+ with required dependencies installed</li>
+<li>Appropriate authorization for any testing activities</li>
+</ul>
+<h2 id="s-registry-locations">Registry Locations</h2>
+<h3 id="s-windows-7-8-10-11">Windows 7/8/10/11</h3>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Hive</th>
+<th>Key Path</th>
+<th>Stores</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>NTUSER.DAT</td>
+<td>Software\Microsoft\Windows\Shell\BagMRU</td>
+<td>Folder hierarchy tree</td>
+</tr>
+<tr>
+<td>NTUSER.DAT</td>
+<td>Software\Microsoft\Windows\Shell\Bags</td>
+<td>View settings per folder</td>
+</tr>
+<tr>
+<td>UsrClass.dat</td>
+<td>Local Settings\Software\Microsoft\Windows\Shell\BagMRU</td>
+<td>Desktop/Explorer shell</td>
+</tr>
+<tr>
+<td>UsrClass.dat</td>
+<td>Local Settings\Software\Microsoft\Windows\Shell\Bags</td>
+<td>Additional view settings</td>
+</tr>
+</tbody></table></div>
+<h3 id="s-bagmru-structure">BagMRU Structure</h3>
+<p>The BagMRU key contains a hierarchical tree of numbered subkeys representing the directory structure. Each subkey value contains a Shell Item (SHITEMID) binary blob encoding the folder identity:</p>
+<ul>
+<li><strong>Root (BagMRU)</strong>: Desktop namespace root</li>
+<li><strong>BagMRU\0</strong>: Typically &quot;My Computer&quot;</li>
+<li><strong>BagMRU\0\0</strong>: First drive (e.g., C:)</li>
+<li><strong>BagMRU\0\0\0</strong>: First subfolder on C:</li>
+</ul>
+<p>Each Shell Item contains:</p>
+<ul>
+<li>Item type (folder, drive, network, zip, control panel)</li>
+<li>Short name (8.3 format)</li>
+<li>Long name (Unicode)</li>
+<li>Creation/modification timestamps</li>
+<li>MFT entry/sequence for NTFS folders</li>
+</ul>
+<h2 id="s-analysis-with-ez-tools">Analysis with EZ Tools</h2>
+<h3 id="s-sbecmd-command-line">SBECmd (Command Line)</h3>
+<pre tabindex="0"><code># Parse shellbags from a directory of registry hives
+SBECmd.exe -d &quot;C:\Evidence\Registry&quot; --csv C:\Output --csvf shellbags.csv
+
+# Parse from a live system (requires admin)
+SBECmd.exe --live --csv C:\Output --csvf live_shellbags.csv
+
+# Key output columns:
+# AbsolutePath - Full reconstructed path
+# CreatedOn - When the folder was first browsed
+# ModifiedOn - When view settings were last changed
+# AccessedOn - Last access timestamp
+# ShellType - Type of shell item (Directory, Drive, Network, etc.)
+# Value - Raw shell item data</code></pre>
+<h3 id="s-shellbags-explorer-gui">ShellBags Explorer (GUI)</h3>
+<pre tabindex="0"><code># Launch GUI tool for interactive analysis
+ShellBagsExplorer.exe
+
+# Load registry hives: File &gt; Load Hive
+# Navigate the tree structure to see folder hierarchy
+# Right-click entries for detailed shell item properties</code></pre>
+<h2 id="s-forensic-investigation-scenarios">Forensic Investigation Scenarios</h2>
+<h3 id="s-proving-usb-device-browsing">Proving USB Device Browsing</h3>
+<pre tabindex="0"><code>Shellbag Path: My Computer\E:\Confidential\Project_Files
+ShellType: Directory (on removable volume)
+CreatedOn: 2025-03-15 09:30:00 UTC
+
+This proves the user navigated to E:\Confidential\Project_Files
+via Windows Explorer, even if the USB drive is no longer connected.
+The volume letter E: and directory timestamps can be correlated
+with USBSTOR and MountPoints2 registry entries.</code></pre>
+<h3 id="s-detecting-network-share-access">Detecting Network Share Access</h3>
+<pre tabindex="0"><code>Shellbag Path: \\FileServer01\Finance\Q4_Reports
+ShellType: Network Location
+AccessedOn: 2025-02-20 14:15:00 UTC
+
+This proves the user browsed to a network share, even if
+the share has been decommissioned or access revoked.</code></pre>
+<h3 id="s-identifying-deleted-folder-knowledge">Identifying Deleted Folder Knowledge</h3>
+<pre tabindex="0"><code>Shellbag Path: C:\Users\suspect\Documents\Exfiltration_Staging
+ShellType: Directory
+CreatedOn: 2025-01-10 08:00:00 UTC
+
+Even though C:\Users\suspect\Documents\Exfiltration_Staging
+no longer exists, the Shellbag entry proves the user
+created and navigated to this folder.</code></pre>
+<h2 id="s-limitations">Limitations</h2>
+<ul>
+<li>Shellbags only record folder-level interactions, not individual file access</li>
+<li>Only created through Windows Explorer shell and Open/Save dialogs</li>
+<li>Command-line access (cmd, PowerShell) does not generate Shellbag entries</li>
+<li>Programmatic file access via APIs does not generate Shellbag entries</li>
+<li>Timestamps may reflect view setting changes, not necessarily folder access</li>
+<li>Windows may batch-update Shellbag entries during Explorer shutdown</li>
+</ul>
+<h2 id="s-references">References</h2>
+<ul>
+<li>Shellbags Forensic Analysis 2025: <a href="https://www.cybertriage.com/blog/shellbags-forensic-analysis-2025/" rel="nofollow noopener">https://www.cybertriage.com/blog/shellbags-forensic-analysis-2025/</a></li>
+<li>SANS Shellbag Forensics: <a href="https://www.sans.org/blog/computer-forensic-artifacts-windows-7-shellbags" rel="nofollow noopener">https://www.sans.org/blog/computer-forensic-artifacts-windows-7-shellbags</a></li>
+<li>Magnet Forensics Shellbag Analysis: <a href="https://www.magnetforensics.com/blog/forensic-analysis-of-windows-shellbags/" rel="nofollow noopener">https://www.magnetforensics.com/blog/forensic-analysis-of-windows-shellbags/</a></li>
+<li>ShellBags Explorer: <a href="https://ericzimmerman.github.io/" rel="nofollow noopener">https://ericzimmerman.github.io/</a></li>
+</ul>
+<h2 id="s-example-output">Example Output</h2>
+<pre tabindex="0"><code>$ SBECmd.exe -d &quot;C:\Evidence\Users\jsmith&quot; --csv /analysis/shellbag_output
+
+SBECmd v2.1.0 - ShellBags Explorer (Command Line)
+====================================================
+Processing hives for user: jsmith
+  NTUSER.DAT:  C:\Evidence\Users\jsmith\NTUSER.DAT
+  UsrClass.dat: C:\Evidence\Users\jsmith\AppData\Local\Microsoft\Windows\UsrClass.dat
+
+[+] NTUSER.DAT shellbag entries:   456
+[+] UsrClass.dat shellbag entries: 1,234
+[+] Total shellbag entries:        1,690
+
+--- Folder Access Timeline (Incident Window) ---
+Last Accessed (UTC)     | Folder Path                                             | Type        | Access Count
+------------------------|---------------------------------------------------------|-------------|-------------
+2024-01-15 14:34:05     | C:\Users\jsmith\Downloads                               | File System | 45
+2024-01-15 14:36:25     | C:\ProgramData\Updates                                  | File System | 3
+2024-01-15 15:05:00     | \\FILESERV01\Finance                                    | Network     | 2
+2024-01-15 15:12:30     | \\FILESERV01\Finance\Q4_Reports                          | Network     | 1
+2024-01-15 15:30:00     | E:\                                                     | Removable   | 4
+2024-01-15 15:30:45     | E:\Backup                                               | Removable   | 3
+2024-01-15 15:31:20     | E:\Backup\Corporate_Data                                | Removable   | 2
+2024-01-15 16:12:45     | \\FILESERV01\HR\Employees                                | Network     | 1
+2024-01-15 16:15:00     | \\FILESERV01\HR\Employees\Records_2024                   | Network     | 1
+2024-01-16 02:35:00     | C:\Windows\Temp                                         | File System | 5
+2024-01-17 02:44:00     | C:\ProgramData\svc                                     | File System | 2
+2024-01-18 01:10:00     | C:\Users\jsmith\AppData\Local\Temp                      | File System | 8
+
+--- Network Share Access ---
+  \\FILESERV01\Finance             First: 2023-09-10  Last: 2024-01-15
+  \\FILESERV01\Finance\Q4_Reports  First: 2024-01-15  Last: 2024-01-15  (NEW)
+  \\FILESERV01\HR\Employees        First: 2024-01-15  Last: 2024-01-15  (NEW)
+  \\DC01\SYSVOL                    First: 2023-03-15  Last: 2024-01-16  (anomalous access time)
+
+--- Removable Device Access ---
+  E:\ (USB Drive)
+    Volume Name:    BACKUP_DRIVE
+    First Accessed: 2024-01-15 15:30:00 UTC
+    Last Accessed:  2024-01-15 15:45:22 UTC
+    Folders Browsed: 3 (E:\, E:\Backup, E:\Backup\Corporate_Data)
+
+--- Deleted/No Longer Existing Paths ---
+  C:\ProgramData\Updates\                (folder deleted, shellbag persists)
+  C:\ProgramData\svc\                    (folder deleted, shellbag persists)
+  C:\Windows\Temp\tools\                 (folder deleted, shellbag persists)
+
+Summary:
+  Total unique folders accessed:  1,690
+  Network shares accessed:        4 (2 newly accessed during incident)
+  Removable media:                1 USB device (data staging suspected)
+  Deleted folder evidence:        3 paths (anti-forensics indicator)
+  CSV exported to:                /analysis/shellbag_output/</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/digital-forensics">Digital forensics</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>analyzing-windows-shellbag-artifacts</code></li>
+<li>MITRE ATT&amp;CK: T1083, T1074.001, T1135, T1025, T1070.004</li>
+<li>NIST CSF: RS.AN-03, DE.AE-02, RS.MA-01</li>
+<li><a href="/skills/analyzing-windows-shellbag-artifacts/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/parsing-artifacts-with-eric-zimmerman-tools">Parsing Artifacts with Eric Zimmerman Tools</a></li><li><a href="/wiki/guides/analyzing-lnk-file-and-jump-list-artifacts">Analyzing LNK File and Jump List Artifacts</a></li><li><a href="/wiki/guides/analyzing-windows-registry-for-artifacts">Analyzing Windows Registry for Artifacts</a></li><li><a href="/wiki/guides/analyzing-usb-device-connection-history">Analyzing USB Device Connection History</a></li><li><a href="/wiki/guides/implementing-usb-device-control-policy">Implementing USB Device Control Policy</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

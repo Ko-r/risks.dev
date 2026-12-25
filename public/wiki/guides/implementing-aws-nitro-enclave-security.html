@@ -1,0 +1,478 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Implementing AWS Nitro Enclave Security | risks.dev</title>
+<meta name="description" content="Build AWS Nitro Enclave confidential computing environments using nitro-cli to create enclave images, configure attestation-aware KMS policies with PCR...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/implementing-aws-nitro-enclave-security">
+<meta property="og:title" content="Implementing AWS Nitro Enclave Security | risks.dev">
+<meta property="og:description" content="Build AWS Nitro Enclave confidential computing environments using nitro-cli to create enclave images, configure attestation-aware KMS policies with PCR...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/implementing-aws-nitro-enclave-security">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/cloud-security">Cloud security</a></nav>
+<h1>Implementing AWS Nitro Enclave Security</h1>
+<p class="lead">Build AWS Nitro Enclave confidential computing environments using nitro-cli to create enclave images, configure attestation-aware KMS policies with PCR condition keys, validate attestation documents against the Nitro PKI root, and set up vsock/kmstool-enclave-cli pipelines for processing PII, keys, and health records. Use for Nitro Enclave setup, attestation validation, or scoping KMS to an enclave image hash.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 19, 2026: corrected the attestation code: the Python packages, which certificate is the root, and a warning that it doesn&#39;t check the signature.</p>
+</blockquote>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>Processing sensitive data (PII, PHI, financial records, cryptographic secrets) that must be isolated from EC2 instance operators and administrators</li>
+<li>Building confidential computing pipelines where even root-level access on the parent instance cannot read enclave memory or state</li>
+<li>Implementing cryptographic attestation workflows that tie KMS decryption rights to a specific, verified enclave image hash</li>
+<li>Deploying multi-party computation environments where two or more enclaves authenticate each other via attestation before exchanging data</li>
+<li>Hardening existing workloads that currently decrypt secrets on the parent instance by migrating decryption into an enclave boundary</li>
+</ul>
+<p><strong>Do not use</strong> when the workload does not handle sensitive data that requires hardware-level isolation, when the instance type does not support Nitro Enclaves (requires Nitro-based instances with at least 4 vCPUs), or when latency constraints make the vsock communication overhead unacceptable.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>An AWS account with permissions to launch Nitro-capable EC2 instances (m5.xlarge or larger, C5, R5, M6i families)</li>
+<li>AWS CLI v2 and the <code>nitro-cli</code> toolset installed on the parent EC2 instance (Amazon Linux 2 or AL2023)</li>
+<li>Docker installed on the parent instance for building enclave image files (EIF)</li>
+<li>An AWS KMS symmetric key with key policy permissions for the enclave&#39;s IAM role</li>
+<li>The <code>aws-nitro-enclaves-sdk-c</code> or Python <code>aws-encryption-sdk</code> for enclave-side KMS operations</li>
+<li>The Nitro Enclaves allocator service configured with sufficient memory and vCPU allocation in <code>/etc/nitro_enclaves/allocator.yaml</code></li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-configure-the-nitro-enclaves-environment">Step 1: Configure the Nitro Enclaves Environment</h3>
+<p>Set up the parent EC2 instance to support enclave launches:</p>
+<ul>
+<li><strong>Install the Nitro Enclaves CLI</strong>: On Amazon Linux 2, install the tools and allocator:<pre tabindex="0"><code>sudo amazon-linux-extras install aws-nitro-enclaves-cli
+sudo yum install aws-nitro-enclaves-cli-devel -y
+sudo systemctl enable --now nitro-enclaves-allocator.service
+sudo systemctl enable --now docker
+sudo usermod -aG ne ec2-user
+sudo usermod -aG docker ec2-user</code></pre>
+</li>
+<li><strong>Configure memory and CPU allocation</strong>: Edit <code>/etc/nitro_enclaves/allocator.yaml</code> to reserve resources for the enclave. The enclave requires dedicated memory that is carved from the parent instance:<pre tabindex="0"><code>---
+memory_mib: 4096
+cpu_count: 2</code></pre>
+Restart the allocator: <code>sudo systemctl restart nitro-enclaves-allocator.service</code></li>
+<li><strong>Verify setup</strong>: Run <code>nitro-cli describe-enclaves</code> to confirm the CLI can communicate with the Nitro hypervisor. An empty JSON array <code>[]</code> indicates no enclaves are running and the setup is correct.</li>
+</ul>
+<h3 id="s-step-2-build-the-enclave-image-file-eif">Step 2: Build the Enclave Image File (EIF)</h3>
+<p>Package the sensitive workload into a signed enclave image:</p>
+<ul>
+<li><p><strong>Create the application Dockerfile</strong>: The enclave runs a minimal Linux environment. The application communicates exclusively through vsock:</p>
+<pre tabindex="0"><code>FROM amazonlinux:2
+
+RUN yum install -y python3 python3-pip &amp;&amp; \
+    pip3 install boto3 cbor2 cryptography requests
+
+COPY enclave_app.py /app/enclave_app.py
+
+WORKDIR /app
+CMD [&quot;python3&quot;, &quot;enclave_app.py&quot;]</code></pre>
+</li>
+<li><p><strong>Build the EIF with nitro-cli</strong>: Convert the Docker image into an enclave image file, capturing the PCR measurements:</p>
+<pre tabindex="0"><code>docker build -t enclave-app:latest .
+nitro-cli build-enclave \
+  --docker-uri enclave-app:latest \
+  --output-file enclave-app.eif</code></pre>
+<p>The output contains three critical PCR values:</p>
+<ul>
+<li><strong>PCR0</strong>: SHA-384 hash of the enclave image file (the full image digest)</li>
+<li><strong>PCR1</strong>: SHA-384 hash of the Linux kernel and bootstrap process</li>
+<li><strong>PCR2</strong>: SHA-384 hash of the application code
+Record these values; they are used in KMS key policies for attestation-based access control.</li>
+</ul>
+</li>
+<li><p><strong>Build a signed EIF</strong> (recommended for production): Generate a signing certificate and use it to produce PCR8:</p>
+<pre tabindex="0"><code>openssl ecparam -name secp384r1 -genkey -noout -out enclave_key.pem
+openssl req -new -key enclave_key.pem -sha384 \
+  -nodes -subj &quot;/CN=Enclave Signer&quot; -out enclave_csr.pem
+openssl x509 -req -days 365 -in enclave_csr.pem \
+  -signkey enclave_key.pem -sha384 -out enclave_cert.pem
+
+nitro-cli build-enclave \
+  --docker-uri enclave-app:latest \
+  --output-file enclave-app.eif \
+  --private-key enclave_key.pem \
+  --signing-certificate enclave_cert.pem</code></pre>
+<p>PCR8 (the signing certificate hash) enables KMS policies that trust any image signed by a specific certificate, allowing image updates without changing the policy.</p>
+</li>
+</ul>
+<h3 id="s-step-3-configure-kms-attestation-based-key-policies">Step 3: Configure KMS Attestation-Based Key Policies</h3>
+<p>Create a KMS key policy that restricts decryption to a verified enclave:</p>
+<ul>
+<li><strong>Policy using PCR0 (image hash)</strong>: This locks the key to a specific enclave build. Any code change produces a new PCR0, requiring a policy update:<pre tabindex="0"><code>{
+  &quot;Version&quot;: &quot;2012-10-17&quot;,
+  &quot;Statement&quot;: [
+    {
+      &quot;Sid&quot;: &quot;AllowEnclaveDecrypt&quot;,
+      &quot;Effect&quot;: &quot;Allow&quot;,
+      &quot;Principal&quot;: {
+        &quot;AWS&quot;: &quot;arn:aws:iam::111122223333:role/EnclaveParentRole&quot;
+      },
+      &quot;Action&quot;: [
+        &quot;kms:Decrypt&quot;,
+        &quot;kms:GenerateDataKey&quot;
+      ],
+      &quot;Resource&quot;: &quot;*&quot;,
+      &quot;Condition&quot;: {
+        &quot;StringEqualsIgnoreCase&quot;: {
+          &quot;kms:RecipientAttestation:ImageSha384&quot;: &quot;fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210&quot;
+        }
+      }
+    }
+  ]
+}</code></pre>
+</li>
+<li><strong>Policy using PCR8 (signing certificate)</strong>: Trusts any enclave signed with a specific certificate, enabling image rotation without policy changes:<pre tabindex="0"><code>{
+  &quot;Condition&quot;: {
+    &quot;StringEqualsIgnoreCase&quot;: {
+      &quot;kms:RecipientAttestation:PCR8&quot;: &quot;ab3456789012345678901234567890123456789012345678901234567890123456789012345678901234567890abcdef&quot;
+    }
+  }
+}</code></pre>
+</li>
+<li><strong>Multi-PCR policy for defense in depth</strong>: Combine PCR0 (image) and PCR1 (kernel) to ensure both the application and the boot environment match expected values:<pre tabindex="0"><code>{
+  &quot;Condition&quot;: {
+    &quot;StringEqualsIgnoreCase&quot;: {
+      &quot;kms:RecipientAttestation:PCR0&quot;: &quot;&lt;pcr0-hex&gt;&quot;,
+      &quot;kms:RecipientAttestation:PCR1&quot;: &quot;&lt;pcr1-hex&gt;&quot;
+    }
+  }
+}</code></pre>
+</li>
+<li><strong>IAM role policy</strong>: The parent instance&#39;s IAM role must have <code>kms:Decrypt</code> permission, but the KMS key policy condition ensures the actual decryption only succeeds when the request originates from a valid enclave with the correct attestation document attached.</li>
+</ul>
+<h3 id="s-step-4-implement-secure-vsock-communication">Step 4: Implement Secure Vsock Communication</h3>
+<p>Establish the parent-to-enclave communication channel:</p>
+<ul>
+<li><strong>Vsock architecture</strong>: The only way an enclave communicates with the outside world is through a vsock (virtual socket). Vsock uses a CID (Context Identifier) and port number. The parent instance CID is always <code>3</code>, and the enclave CID is assigned at launch.</li>
+<li><strong>Parent-side proxy server</strong>: The parent runs a proxy that forwards KMS API calls from the enclave through the vsock to the AWS KMS endpoint:<pre tabindex="0"><code>import socket
+import json
+import boto3
+
+VSOCK_CID = 3  # Parent CID
+VSOCK_PORT = 5000
+
+def start_proxy():
+    sock = socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM)
+    sock.bind((VSOCK_CID, VSOCK_PORT))
+    sock.listen(5)
+
+    kms_client = boto3.client('kms', region_name='us-east-1')
+
+    while True:
+        conn, addr = sock.accept()
+        data = conn.recv(65536)
+        request = json.loads(data.decode())
+
+        if request['action'] == 'decrypt':
+            response = kms_client.decrypt(
+                CiphertextBlob=bytes.fromhex(request['ciphertext']),
+                Recipient={
+                    'KeyEncryptionAlgorithm': 'RSAES_OAEP_SHA_256',
+                    'AttestationDocument': bytes.fromhex(request['attestation_doc'])
+                }
+            )
+            conn.sendall(json.dumps({
+                'ciphertext_for_recipient': response['CiphertextForRecipient'].hex()
+            }).encode())
+        conn.close()</code></pre>
+</li>
+<li><strong>Enclave-side client</strong>: The enclave application requests an attestation document from the Nitro Security Module (NSM) device at <code>/dev/nsm</code>, attaches it to KMS decrypt requests, and receives data encrypted to the enclave&#39;s ephemeral public key:<pre tabindex="0"><code>import socket
+import json
+from cryptography.hazmat.primitives.asymmetric import rsa, padding
+from cryptography.hazmat.primitives import hashes, serialization
+
+PARENT_CID = 3
+VSOCK_PORT = 5000
+
+def get_attestation_document(public_key_der):
+    &quot;&quot;&quot;Request attestation document from NSM device.&quot;&quot;&quot;
+    # Uses the aws-nitro-enclaves-nsm-api
+    # NSM provides: module_id, digest (SHA384), timestamp, PCRs,
+    # certificate (from Nitro PKI), cabundle, public_key, user_data, nonce
+    import aws_nsm_interface  # pip install aws-nsm-interface
+    nsm_fd = aws_nsm_interface.open_nsm_device()
+    try:
+        return aws_nsm_interface.get_attestation_doc(
+            nsm_fd, public_key=public_key_der
+        )[&quot;document&quot;]
+    finally:
+        aws_nsm_interface.close_nsm_device(nsm_fd)
+
+def decrypt_via_parent(ciphertext_hex):
+    &quot;&quot;&quot;Send decrypt request through vsock to parent proxy.&quot;&quot;&quot;
+    private_key = rsa.generate_private_key(
+        public_exponent=65537, key_size=2048
+    )
+    public_key_der = private_key.public_key().public_bytes(
+        serialization.Encoding.DER,
+        serialization.PublicFormat.SubjectPublicKeyInfo
+    )
+
+    attestation_doc = get_attestation_document(public_key_der)
+
+    sock = socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM)
+    sock.connect((PARENT_CID, VSOCK_PORT))
+    sock.sendall(json.dumps({
+        'action': 'decrypt',
+        'ciphertext': ciphertext_hex,
+        'attestation_doc': attestation_doc.hex()
+    }).encode())
+
+    response = json.loads(sock.recv(65536).decode())
+    sock.close()
+
+    # KMS encrypted the plaintext to the enclave's public key
+    # Only the enclave's private key can decrypt it
+    ciphertext_for_recipient = bytes.fromhex(
+        response['ciphertext_for_recipient']
+    )
+    plaintext = private_key.decrypt(
+        ciphertext_for_recipient,
+        padding.OAEP(
+            mgf=padding.MGF1(algorithm=hashes.SHA256()),
+            algorithm=hashes.SHA256(),
+            label=None
+        )
+    )
+    return plaintext</code></pre>
+</li>
+</ul>
+<h3 id="s-step-5-validate-attestation-documents">Step 5: Validate Attestation Documents</h3>
+<p>Verify attestation documents from enclaves to establish trust:</p>
+<ul>
+<li><p><strong>Attestation document structure</strong>: The document is CBOR-encoded and COSE-signed (COSE_Sign1). It contains:</p>
+<ul>
+<li><code>module_id</code>: Identifier for the NSM module</li>
+<li><code>digest</code>: Hashing algorithm (SHA-384)</li>
+<li><code>timestamp</code>: Unix epoch milliseconds when the document was created</li>
+<li><code>pcrs</code>: Map of PCR index to measurement value (PCR0-PCR15)</li>
+<li><code>certificate</code>: The NSM&#39;s x509 certificate, signed by the Nitro PKI</li>
+<li><code>cabundle</code>: Certificate chain from the NSM certificate to the AWS Nitro root CA</li>
+<li><code>public_key</code>: The enclave&#39;s ephemeral public key (provided at attestation request time)</li>
+<li><code>user_data</code>: Optional application-defined data (up to 512 bytes)</li>
+<li><code>nonce</code>: Optional nonce for freshness verification</li>
+</ul>
+</li>
+<li><p><strong>Validation steps</strong>:</p>
+<ol>
+<li>Decode the COSE_Sign1 structure and extract the payload and certificate</li>
+<li>Verify the COSE signature using the public key from the embedded certificate</li>
+<li>Validate the certificate chain from the NSM certificate through the CA bundle to the AWS Nitro Attestation PKI root certificate (available at <code>https://aws-nitro-enclaves.amazonaws.com/AWS_NitroEnclaves_Root-G1.zip</code>)</li>
+<li>Check that the root CA certificate matches the expected AWS root: <code>aws.nitro-enclaves</code> CN</li>
+<li>Verify that no certificate in the chain is expired at the document&#39;s timestamp</li>
+<li>Compare PCR0, PCR1, PCR2 values against expected measurements from the enclave build output</li>
+<li>If a nonce was provided, verify it matches to prevent replay attacks</li>
+</ol>
+</li>
+<li><p><strong>Attestation validation code</strong>:</p>
+<pre tabindex="0"><code># WARNING: this sample covers only steps 1, 4, 6 and 7. It does NOT verify the signature,
+# the certificate chain or the expiry dates (steps 2, 3 and 5), so a forged document
+# can pass. Add those checks before trusting the result.
+import cbor2
+from pycose.messages import CoseMessage  # pip install pycose
+from cryptography import x509
+from cryptography.x509.oid import NameOID
+
+def validate_attestation(attestation_bytes, expected_pcrs, expected_nonce=None):
+    cose_msg = CoseMessage.decode(attestation_bytes)
+    payload = cbor2.loads(cose_msg.payload)
+
+    # Verify certificate chain
+    cert = x509.load_der_x509_certificate(payload['certificate'])
+    cabundle = [x509.load_der_x509_certificate(c) for c in payload['cabundle']]
+
+    # Check root CA is AWS Nitro (AWS puts the root first in the bundle)
+    root = cabundle[0]
+    cn = root.subject.get_attributes_for_oid(NameOID.COMMON_NAME)[0].value
+    assert cn == 'aws.nitro-enclaves', f'Unexpected root CA: {cn}'
+
+    # Verify PCR measurements
+    pcrs = payload['pcrs']
+    for idx, expected_value in expected_pcrs.items():
+        actual = pcrs.get(idx, b'').hex()
+        assert actual == expected_value, f'PCR{idx} mismatch: {actual}'
+
+    # Verify nonce freshness
+    if expected_nonce:
+        assert payload.get('nonce') == expected_nonce, 'Nonce mismatch'
+
+    return payload</code></pre>
+</li>
+</ul>
+<h3 id="s-step-6-launch-and-monitor-the-enclave">Step 6: Launch and Monitor the Enclave</h3>
+<p>Run the enclave and implement operational monitoring:</p>
+<ul>
+<li><p><strong>Launch the enclave</strong>:</p>
+<pre tabindex="0"><code>nitro-cli run-enclave \
+  --eif-path enclave-app.eif \
+  --cpu-count 2 \
+  --memory 4096 \
+  --enclave-cid 16 \
+  --debug-mode</code></pre>
+<p>Note: <code>--debug-mode</code> enables the enclave console for development. Remove it in production as it allows reading enclave output, which breaks the isolation guarantee.</p>
+</li>
+<li><p><strong>Verify enclave status</strong>:</p>
+<pre tabindex="0"><code>nitro-cli describe-enclaves</code></pre>
+<p>Expected output includes <code>&quot;State&quot;: &quot;RUNNING&quot;</code>, the assigned <code>EnclaveCID</code>, memory, CPU count, and enclave flags.</p>
+</li>
+<li><p><strong>Read enclave console</strong> (debug mode only):</p>
+<pre tabindex="0"><code>nitro-cli console --enclave-id &lt;enclave-id&gt;</code></pre>
+</li>
+<li><p><strong>Terminate the enclave</strong>:</p>
+<pre tabindex="0"><code>nitro-cli terminate-enclave --enclave-id &lt;enclave-id&gt;</code></pre>
+</li>
+<li><p><strong>CloudWatch monitoring</strong>: Configure the parent instance to report enclave health metrics. Since the enclave has no network access, health checks must go through the vsock proxy:</p>
+<pre tabindex="0"><code># Parent-side health check over vsock
+def check_enclave_health(enclave_cid, port=5001):
+    try:
+        sock = socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM)
+        sock.settimeout(5)
+        sock.connect((enclave_cid, port))
+        sock.sendall(b'HEALTH_CHECK')
+        response = sock.recv(1024)
+        sock.close()
+        return response == b'OK'
+    except (socket.timeout, ConnectionRefusedError):
+        return False</code></pre>
+</li>
+</ul>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>Nitro Enclave</strong></td>
+<td>An isolated virtual machine created by the Nitro Hypervisor on a Nitro-based EC2 instance with no persistent storage, no network access, and no interactive access, even from the parent instance&#39;s root user</td>
+</tr>
+<tr>
+<td><strong>Attestation Document</strong></td>
+<td>A CBOR-encoded, COSE-signed document generated by the Nitro Security Module containing PCR measurements, a certificate chain to the AWS Nitro root CA, and optional user-provided data</td>
+</tr>
+<tr>
+<td><strong>PCR (Platform Configuration Register)</strong></td>
+<td>SHA-384 hash measurements that uniquely identify an enclave&#39;s image (PCR0), kernel/bootstrap (PCR1), application (PCR2), IAM role (PCR4), instance ID (PCR3), and signing certificate (PCR8)</td>
+</tr>
+<tr>
+<td><strong>Vsock</strong></td>
+<td>A virtual socket providing the sole communication channel between a parent EC2 instance and its enclave, using CID (Context Identifier) and port addressing</td>
+</tr>
+<tr>
+<td><strong>EIF (Enclave Image File)</strong></td>
+<td>The packaged enclave image built by nitro-cli from a Docker image, containing the kernel, ramdisk, and application, producing PCR measurements at build time</td>
+</tr>
+<tr>
+<td><strong>Nitro Security Module (NSM)</strong></td>
+<td>A custom Linux device (<code>/dev/nsm</code>) inside the enclave that provides attestation document generation and hardware random number generation</td>
+</tr>
+<tr>
+<td><strong>COSE_Sign1</strong></td>
+<td>CBOR Object Signing and Encryption single-signer structure used to sign the attestation document with the NSM&#39;s private key</td>
+</tr>
+<tr>
+<td><strong>kms:RecipientAttestation</strong></td>
+<td>AWS KMS condition key prefix that enables key policies to enforce that decrypt/generate operations only succeed when a valid attestation document with matching PCR values is presented</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>nitro-cli</strong>: AWS CLI tool for building enclave image files, launching/terminating enclaves, and reading enclave console output</li>
+<li><strong>AWS KMS</strong>: Key Management Service that natively supports attestation-based condition keys for Nitro Enclaves, encrypting responses to the enclave&#39;s ephemeral public key</li>
+<li><strong>aws-nitro-enclaves-sdk-c</strong>: C SDK for enclave-side KMS operations that handles attestation document generation and vsock proxy communication</li>
+<li><strong>kmstool-enclave-cli</strong>: Pre-built CLI tool (from the SDK) that runs inside the enclave to perform KMS Decrypt and GenerateRandom operations with attestation</li>
+<li><strong>Nitro Enclaves ACM</strong>: AWS Certificate Manager integration that provisions TLS certificates inside enclaves for establishing HTTPS endpoints</li>
+<li><strong>CloudTrail</strong>: Logs KMS API calls including <code>Decrypt</code> and <code>GenerateDataKey</code> operations that include <code>Recipient</code> parameters, enabling auditing of enclave-originated cryptographic operations</li>
+</ul>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<h3 id="s-scenario-implementing-a-pii-tokenization-service-in-a-nitro-enclave">Scenario: Implementing a PII Tokenization Service in a Nitro Enclave</h3>
+<p><strong>Context</strong>: A healthcare SaaS company processes patient records containing PHI. Regulations require that the decryption and tokenization of PHI never occurs on an instance accessible to operators. The company deploys a Nitro Enclave that receives encrypted patient records, decrypts them inside the enclave using KMS with attestation, tokenizes the PII fields, and returns only the tokenized records through the vsock.</p>
+<p><strong>Approach</strong>:</p>
+<ol>
+<li>Build the tokenization application into a Docker image containing the tokenization logic, the <code>kmstool-enclave-cli</code> binary, and a vsock server that accepts encrypted records</li>
+<li>Build the EIF with <code>nitro-cli build-enclave</code> and record PCR0, PCR1, PCR2 from the build output</li>
+<li>Create a KMS key with a key policy that includes a <code>kms:RecipientAttestation:ImageSha384</code> condition matching PCR0, allowing only this specific enclave build to decrypt patient records</li>
+<li>Deploy the parent instance with an IAM role that has <code>kms:Decrypt</code> on the key, but the KMS condition ensures decryption only succeeds inside the attested enclave</li>
+<li>The parent application receives encrypted patient records over HTTPS, passes them to the enclave over vsock port 5000, and receives tokenized records back</li>
+<li>The enclave requests an attestation document from the NSM, attaches it to the KMS Decrypt call, receives the plaintext encrypted to its ephemeral RSA key, decrypts locally, tokenizes PII (SSN, DOB, name), and returns <code>{ssn: &quot;tok_a8f3...&quot;, dob: &quot;tok_b2e1...&quot;, name: &quot;tok_c9d4...&quot;}</code></li>
+<li>CloudTrail logs show <code>Decrypt</code> calls with <code>RecipientAttestation</code> parameters, confirming all decryption occurs within the enclave boundary</li>
+</ol>
+<p><strong>Pitfalls</strong>:</p>
+<ul>
+<li>Running the enclave in debug mode in production, which allows console access and breaks the confidentiality guarantee that regulators require</li>
+<li>Setting the KMS key policy to use only the IAM role without attestation conditions, which allows the parent instance to decrypt directly without the enclave</li>
+<li>Failing to reserve sufficient memory in <code>allocator.yaml</code>, causing the enclave to fail at launch with an opaque &quot;resource not available&quot; error</li>
+<li>Not implementing vsock message framing, causing large records to be truncated at the 64KB socket buffer boundary</li>
+<li>Forgetting that PCR0 changes with every code rebuild, requiring a KMS policy update for each deployment; use PCR8 (signing certificate) for production to decouple builds from policy updates</li>
+</ul>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>## Nitro Enclave Security Assessment
+
+**Enclave Image**: enclave-tokenizer.eif
+**Build Date**: 2026-03-19T14:30:00Z
+**Instance Type**: m5.2xlarge
+**Allocated Resources**: 2 vCPUs, 4096 MiB memory
+
+### PCR Measurements
+| PCR | Value | Bound in KMS Policy |
+|-----|-------|---------------------|
+| PCR0 (Image) | a1b2c3d4e5f6... | Yes |
+| PCR1 (Kernel) | f6e5d4c3b2a1... | Yes |
+| PCR2 (Application) | 1a2b3c4d5e6f... | No |
+| PCR8 (Signing Cert) | 9f8e7d6c5b4a... | Yes (production) |
+
+### KMS Key Policy Verification
+- Key ARN: arn:aws:kms:us-east-1:111122223333:key/mrk-abc123
+- Attestation condition: kms:RecipientAttestation:ImageSha384 = PCR0
+- Signing cert condition: kms:RecipientAttestation:PCR8 = &lt;cert-hash&gt;
+- Parent role: arn:aws:iam::111122223333:role/EnclaveParentRole
+- Direct decrypt from parent: BLOCKED (attestation required)
+- Decrypt from verified enclave: ALLOWED
+
+### Security Posture
+- [PASS] Debug mode disabled in production launch command
+- [PASS] Vsock is the only communication channel (no network interface)
+- [PASS] Attestation document nonce verification implemented
+- [PASS] Certificate chain validates to AWS Nitro root CA
+- [WARN] PCR0 used in policy; consider PCR8 for deployment flexibility
+- [FAIL] Health check endpoint does not verify enclave attestation freshness</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/cloud-security">Cloud security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>implementing-aws-nitro-enclave-security</code></li>
+<li>MITRE ATT&amp;CK: T1078.004, T1530, T1537, T1580, T0816</li>
+<li>NIST CSF: PR.IR-01, ID.AM-08, GV.SC-06, DE.CM-01</li>
+<li>Tools: <a href="/wiki/security-tools#t-nitro-cli">nitro-cli</a>, <a href="/wiki/security-tools#t-aws-kms">AWS KMS</a>, <a href="/wiki/security-tools#t-aws-nitro-enclaves-sdk-c">aws-nitro-enclaves-sdk-c</a>, <a href="/wiki/security-tools#t-kmstool-enclave-cli">kmstool-enclave-cli</a>, <a href="/wiki/security-tools#t-nitro-enclaves-acm">Nitro Enclaves ACM</a>, <a href="/wiki/security-tools#t-cloudtrail">CloudTrail</a></li>
+<li><a href="/skills/implementing-aws-nitro-enclave-security/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/implementing-envelope-encryption-with-aws-kms">Implementing Envelope Encryption with AWS KMS</a></li><li><a href="/wiki/guides/validating-tpm-measured-boot-attestation">Validating TPM Measured Boot and Attestation</a></li><li><a href="/wiki/guides/implementing-gcp-binary-authorization">Implementing GCP Binary Authorization</a></li><li><a href="/wiki/guides/implementing-supply-chain-security-with-in-toto">Implementing Supply Chain Security with in-toto</a></li><li><a href="/wiki/guides/verifying-build-provenance-with-slsa-sigstore">Verifying Build Provenance with SLSA and Sigstore</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

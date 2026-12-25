@@ -1,0 +1,390 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Implementing Security Information Sharing with STIX 2.1 | risks.dev</title>
+<meta name="description" content="Create, validate, and share STIX 2.1 threat intelligence objects (indicators, malware, campaigns, relationships, bundles) using the stix2 Python...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/implementing-security-information-sharing-with-stix2">
+<meta property="og:title" content="Implementing Security Information Sharing with STIX 2.1 | risks.dev">
+<meta property="og:description" content="Create, validate, and share STIX 2.1 threat intelligence objects (indicators, malware, campaigns, relationships, bundles) using the stix2 Python...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/implementing-security-information-sharing-with-stix2">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/threat-intelligence">Threat intelligence</a></nav>
+<h1>Implementing Security Information Sharing with STIX 2.1</h1>
+<p class="lead">Create, validate, and share STIX 2.1 threat intelligence objects (indicators, malware, campaigns, relationships, bundles) using the stix2 Python library, and publish them over TAXII 2.1. Use when building or exchanging structured threat intelligence, modeling relationships between threat objects, or publishing/consuming a TAXII 2.1 feed.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-verification">Verification</a></li></ul></details>
+<p>Build and share structured threat intelligence using STIX 2.1 objects
+with the stix2 Python library and TAXII 2.1 transport protocol.</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>Building a threat intelligence platform that exchanges IOCs with partner organizations</li>
+<li>Automating ingestion and export of indicators from MISP, OpenCTI, or other TIP platforms</li>
+<li>Creating machine-readable intelligence reports for ISAC/ISAO sharing communities</li>
+<li>Publishing threat data to a TAXII 2.1 server for downstream consumption by SIEMs and SOARs</li>
+<li>Converting unstructured threat reports into standardized STIX 2.1 bundles</li>
+<li>Enriching detection rules with context by linking indicators to malware, campaigns, and threat actors</li>
+</ul>
+<p><strong>Do not use</strong> for sharing simple IP blocklists or CSV-based IOC feeds that do not require relationship context; plain-text feeds with simpler formats like CSV or OpenIOC may be more efficient in those cases.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Python 3.8+ with <code>stix2</code> library (<code>pip install stix2</code>)</li>
+<li><code>taxii2-client</code> for consuming TAXII feeds (<code>pip install taxii2-client</code>)</li>
+<li>A TAXII 2.1 server endpoint for publishing (e.g., OpenTAXII, Medallion, or MISP TAXII service)</li>
+<li>Familiarity with STIX 2.1 SDO types: Indicator, Malware, Threat Actor, Campaign, Attack Pattern, Identity</li>
+<li>Familiarity with STIX 2.1 SRO types: Relationship, Sighting</li>
+<li>Optional: OpenCTI or MISP instance for end-to-end integration testing</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-install-dependencies">Step 1: Install Dependencies</h3>
+<pre tabindex="0"><code>pip install stix2 taxii2-client requests</code></pre>
+<h3 id="s-step-2-create-stix-2-1-domain-objects-sdos">Step 2: Create STIX 2.1 Domain Objects (SDOs)</h3>
+<p>Create core intelligence objects that describe threats, actors, and campaigns:</p>
+<pre tabindex="0"><code>from stix2 import (
+    Indicator, Malware, ThreatActor, Campaign,
+    AttackPattern, Identity, Relationship, Bundle,
+    ExternalReference
+)
+from datetime import datetime
+
+# Create a producer identity
+producer = Identity(
+    name=&quot;ACME Threat Intel Team&quot;,
+    identity_class=&quot;organization&quot;,
+    sectors=[&quot;technology&quot;],
+    contact_information=&quot;threatintel@acme.example.com&quot;
+)
+
+# Create a malware object
+emotet_malware = Malware(
+    name=&quot;Emotet&quot;,
+    description=&quot;Banking trojan turned modular botnet loader. &quot;
+                &quot;Distributed via malspam with macro-enabled Office documents.&quot;,
+    malware_types=[&quot;trojan&quot;, &quot;bot&quot;],
+    is_family=True,
+    created_by_ref=producer.id
+)
+
+# Create an attack pattern referencing MITRE ATT&amp;CK
+spearphishing_pattern = AttackPattern(
+    name=&quot;Spearphishing Attachment&quot;,
+    description=&quot;Adversaries send spearphishing emails with a malicious attachment.&quot;,
+    external_references=[
+        ExternalReference(
+            source_name=&quot;mitre-attack&quot;,
+            external_id=&quot;T1566.001&quot;,
+            url=&quot;https://attack.mitre.org/techniques/T1566/001/&quot;
+        )
+    ],
+    created_by_ref=producer.id
+)
+
+# Create a threat actor
+threat_actor = ThreatActor(
+    name=&quot;Mummy Spider&quot;,
+    description=&quot;Cybercriminal group operating the Emotet botnet infrastructure.&quot;,
+    threat_actor_types=[&quot;crime-syndicate&quot;],
+    aliases=[&quot;TA542&quot;, &quot;Gold Crestwood&quot;],
+    primary_motivation=&quot;personal-gain&quot;,
+    created_by_ref=producer.id
+)
+
+# Create a campaign
+campaign = Campaign(
+    name=&quot;Emotet Q1 2026 Resurgence&quot;,
+    description=&quot;Renewed Emotet distribution campaign using thread-hijacked &quot;
+                &quot;reply-chain emails with OneNote lure attachments.&quot;,
+    first_seen=&quot;2026-01-15T00:00:00Z&quot;,
+    created_by_ref=producer.id
+)
+
+print(f&quot;Created malware SDO: {emotet_malware.id}&quot;)
+print(f&quot;Created threat actor SDO: {threat_actor.id}&quot;)
+print(f&quot;Created campaign SDO: {campaign.id}&quot;)</code></pre>
+<h3 id="s-step-3-create-stix-indicators-with-patterns">Step 3: Create STIX Indicators with Patterns</h3>
+<p>Define detection patterns using the STIX Patterning Language:</p>
+<pre tabindex="0"><code># File hash indicator
+hash_indicator = Indicator(
+    name=&quot;Emotet dropper hash&quot;,
+    description=&quot;SHA-256 hash of Emotet first-stage dropper observed in Jan 2026 campaign.&quot;,
+    indicator_types=[&quot;malicious-activity&quot;],
+    pattern_type=&quot;stix&quot;,
+    pattern=&quot;[file:hashes.'SHA-256' = 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2']&quot;,
+    valid_from=&quot;2026-01-15T00:00:00Z&quot;,
+    created_by_ref=producer.id
+)
+
+# Network indicator for C2 domain
+c2_indicator = Indicator(
+    name=&quot;Emotet C2 domain&quot;,
+    description=&quot;Command and control domain observed in Emotet tier-1 botnet infrastructure.&quot;,
+    indicator_types=[&quot;malicious-activity&quot;],
+    pattern_type=&quot;stix&quot;,
+    pattern=&quot;[domain-name:value = 'malicious-c2.example.com']&quot;,
+    valid_from=&quot;2026-01-20T00:00:00Z&quot;,
+    created_by_ref=producer.id
+)
+
+# Compound pattern: process spawning with suspicious command line
+process_indicator = Indicator(
+    name=&quot;Emotet PowerShell download cradle&quot;,
+    description=&quot;PowerShell execution pattern used by Emotet to download next-stage payload.&quot;,
+    indicator_types=[&quot;malicious-activity&quot;],
+    pattern_type=&quot;stix&quot;,
+    pattern=(
+        &quot;[process:command_line MATCHES 'powershell.*-enc.*' &quot;
+        &quot;AND process:parent_ref.name = 'winword.exe']&quot;
+    ),
+    valid_from=&quot;2026-01-15T00:00:00Z&quot;,
+    created_by_ref=producer.id
+)
+
+# Email subject indicator
+email_indicator = Indicator(
+    name=&quot;Emotet phishing subject line pattern&quot;,
+    description=&quot;Subject line pattern seen in thread-hijacked Emotet phishing emails.&quot;,
+    indicator_types=[&quot;malicious-activity&quot;],
+    pattern_type=&quot;stix&quot;,
+    pattern=&quot;[email-message:subject MATCHES '^RE:.*Invoice.*[0-9]{6}']&quot;,
+    valid_from=&quot;2026-01-15T00:00:00Z&quot;,
+    created_by_ref=producer.id
+)
+
+print(f&quot;Created {4} indicator objects&quot;)</code></pre>
+<h3 id="s-step-4-build-relationships-between-objects">Step 4: Build Relationships Between Objects</h3>
+<p>Link SDOs together using Relationship objects to express how threats are connected:</p>
+<pre tabindex="0"><code># Malware uses attack pattern
+rel_malware_attack = Relationship(
+    relationship_type=&quot;uses&quot;,
+    source_ref=emotet_malware.id,
+    target_ref=spearphishing_pattern.id,
+    description=&quot;Emotet is distributed via spearphishing attachments.&quot;,
+    created_by_ref=producer.id
+)
+
+# Threat actor uses malware
+rel_actor_malware = Relationship(
+    relationship_type=&quot;uses&quot;,
+    source_ref=threat_actor.id,
+    target_ref=emotet_malware.id,
+    description=&quot;Mummy Spider operates the Emotet malware infrastructure.&quot;,
+    created_by_ref=producer.id
+)
+
+# Indicator indicates malware
+rel_indicator_malware = Relationship(
+    relationship_type=&quot;indicates&quot;,
+    source_ref=hash_indicator.id,
+    target_ref=emotet_malware.id,
+    description=&quot;File hash indicator for Emotet dropper binary.&quot;,
+    created_by_ref=producer.id
+)
+
+# Campaign uses malware
+rel_campaign_malware = Relationship(
+    relationship_type=&quot;uses&quot;,
+    source_ref=campaign.id,
+    target_ref=emotet_malware.id,
+    created_by_ref=producer.id
+)
+
+# Threat actor attributed to campaign
+rel_actor_campaign = Relationship(
+    relationship_type=&quot;attributed-to&quot;,
+    source_ref=campaign.id,
+    target_ref=threat_actor.id,
+    created_by_ref=producer.id
+)
+
+print(f&quot;Created {5} relationship objects linking threat intelligence&quot;)</code></pre>
+<h3 id="s-step-5-assemble-and-serialize-a-stix-bundle">Step 5: Assemble and Serialize a STIX Bundle</h3>
+<p>Package all objects into a bundle for sharing:</p>
+<pre tabindex="0"><code>import json
+
+bundle = Bundle(
+    objects=[
+        producer,
+        emotet_malware,
+        spearphishing_pattern,
+        threat_actor,
+        campaign,
+        hash_indicator,
+        c2_indicator,
+        process_indicator,
+        email_indicator,
+        rel_malware_attack,
+        rel_actor_malware,
+        rel_indicator_malware,
+        rel_campaign_malware,
+        rel_actor_campaign,
+    ]
+)
+
+# Serialize to JSON
+bundle_json = bundle.serialize(pretty=True)
+
+# Write bundle to file for sharing
+with open(&quot;emotet_campaign_bundle.json&quot;, &quot;w&quot;) as f:
+    f.write(bundle_json)
+
+print(f&quot;Bundle {bundle.id} contains {len(bundle.objects)} objects&quot;)
+print(f&quot;Written to emotet_campaign_bundle.json&quot;)
+
+# Validate the bundle by re-parsing
+from stix2 import parse
+parsed = parse(bundle_json, allow_custom=False)
+print(f&quot;Bundle validation passed: {len(parsed.objects)} objects parsed successfully&quot;)</code></pre>
+<h3 id="s-step-6-consume-intelligence-from-a-taxii-2-1-server">Step 6: Consume Intelligence from a TAXII 2.1 Server</h3>
+<p>Retrieve published threat intelligence from a TAXII feed:</p>
+<pre tabindex="0"><code>from taxii2client.v21 import Server, Collection, as_pages
+import json
+
+# Connect to a TAXII 2.1 server
+taxii_server = Server(
+    &quot;https://taxii.example.com/taxii2/&quot;,
+    user=&quot;readonly&quot;,
+    password=&quot;readonly_password&quot;
+)
+
+# Discover API roots and collections
+api_root = taxii_server.api_roots[0]
+print(f&quot;API Root: {api_root.title}&quot;)
+
+for collection in api_root.collections:
+    print(f&quot;  Collection: {collection.title} (ID: {collection.id})&quot;)
+
+# Fetch indicators from a specific collection
+target_collection = Collection(
+    f&quot;https://taxii.example.com/taxii2/collections/{api_root.collections[0].id}/&quot;,
+    user=&quot;readonly&quot;,
+    password=&quot;readonly_password&quot;
+)
+
+# Retrieve objects with filtering
+response = target_collection.get_objects(
+    added_after=&quot;2026-01-01T00:00:00Z&quot;,
+    type=[&quot;indicator&quot;, &quot;malware&quot;]
+)
+
+stix_data = json.loads(response.text)
+print(f&quot;Retrieved {len(stix_data.get('objects', []))} objects from TAXII server&quot;)
+
+# Process each retrieved object
+for obj in stix_data.get(&quot;objects&quot;, []):
+    if obj[&quot;type&quot;] == &quot;indicator&quot;:
+        print(f&quot;  Indicator: {obj['name']} | Pattern: {obj['pattern'][:60]}...&quot;)
+    elif obj[&quot;type&quot;] == &quot;malware&quot;:
+        print(f&quot;  Malware: {obj['name']} | Family: {obj.get('is_family', False)}&quot;)</code></pre>
+<h3 id="s-step-7-publish-intelligence-to-a-taxii-2-1-server">Step 7: Publish Intelligence to a TAXII 2.1 Server</h3>
+<p>Push your STIX bundle to a writable TAXII collection:</p>
+<pre tabindex="0"><code>import requests
+import json
+
+TAXII_URL = &quot;https://taxii.example.com/taxii2/collections/COLLECTION_ID/objects/&quot;
+TAXII_USER = &quot;publisher&quot;
+TAXII_PASS = &quot;publisher_password&quot;
+
+headers = {
+    &quot;Content-Type&quot;: &quot;application/taxii+json;version=2.1&quot;,
+    &quot;Accept&quot;: &quot;application/taxii+json;version=2.1&quot;
+}
+
+# Read the bundle we created earlier
+with open(&quot;emotet_campaign_bundle.json&quot;, &quot;r&quot;) as f:
+    bundle_data = f.read()
+
+response = requests.post(
+    TAXII_URL,
+    headers=headers,
+    auth=(TAXII_USER, TAXII_PASS),
+    data=bundle_data,
+    timeout=30
+)
+
+if response.status_code in (200, 201, 202):
+    status = response.json()
+    print(f&quot;Published successfully. Status ID: {status.get('id')}&quot;)
+    print(f&quot;  Total count: {status.get('total_count')}&quot;)
+    print(f&quot;  Success count: {status.get('success_count')}&quot;)
+    print(f&quot;  Failure count: {status.get('failure_count')}&quot;)
+else:
+    print(f&quot;Publishing failed: {response.status_code} - {response.text}&quot;)</code></pre>
+<h3 id="s-step-8-validate-and-lint-stix-objects">Step 8: Validate and Lint STIX Objects</h3>
+<p>Ensure objects comply with the STIX 2.1 specification:</p>
+<pre tabindex="0"><code>from stix2 import parse, exceptions
+import json
+
+def validate_stix_bundle(bundle_path):
+    &quot;&quot;&quot;Validate all objects in a STIX bundle against the 2.1 spec.&quot;&quot;&quot;
+    with open(bundle_path, &quot;r&quot;) as f:
+        raw = json.load(f)
+
+    errors = []
+    valid_count = 0
+
+    for obj in raw.get(&quot;objects&quot;, []):
+        try:
+            parsed = parse(json.dumps(obj), allow_custom=False)
+            valid_count += 1
+        except (exceptions.InvalidValueError, exceptions.MissingPropertiesError) as e:
+            errors.append({
+                &quot;object_id&quot;: obj.get(&quot;id&quot;, &quot;unknown&quot;),
+                &quot;object_type&quot;: obj.get(&quot;type&quot;, &quot;unknown&quot;),
+                &quot;error&quot;: str(e)
+            })
+
+    print(f&quot;Validation results: {valid_count} valid, {len(errors)} errors&quot;)
+    for err in errors:
+        print(f&quot;  ERROR in {err['object_type']} ({err['object_id']}): {err['error']}&quot;)
+
+    return len(errors) == 0
+
+validate_stix_bundle(&quot;emotet_campaign_bundle.json&quot;)</code></pre>
+<h2 id="s-verification">Verification</h2>
+<ul>
+<li>Confirm all STIX objects serialize to valid JSON and include required properties (<code>type</code>, <code>id</code>, <code>created</code>, <code>modified</code>)</li>
+<li>Verify relationship <code>source_ref</code> and <code>target_ref</code> point to existing object IDs within the bundle</li>
+<li>Validate indicator patterns parse correctly using the STIX patterning grammar</li>
+<li>Test TAXII publishing returns a success status with <code>success_count</code> matching the number of objects sent</li>
+<li>Re-retrieve published objects from the TAXII server and confirm they round-trip without data loss</li>
+<li>Check that consuming systems (SIEM, SOAR, TIP) can ingest the bundle and create corresponding detection rules or enrichment data</li>
+<li>Run <code>stix2-validator</code> CLI tool against exported bundles: <code>stix2_validator emotet_campaign_bundle.json</code></li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/threat-intelligence">Threat intelligence</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>implementing-security-information-sharing-with-stix2</code></li>
+<li>MITRE ATT&amp;CK: T1591, T1592, T1593, T1589, T1027</li>
+<li>NIST CSF: ID.RA-01, ID.RA-05, DE.CM-01, DE.AE-02</li>
+<li><a href="/skills/implementing-security-information-sharing-with-stix2/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/collecting-threat-intelligence-with-misp">Collecting Threat Intelligence with MISP</a></li><li><a href="/wiki/guides/implementing-taxii-server-with-opentaxii">Implementing TAXII Server with OpenTAXII</a></li><li><a href="/wiki/guides/building-ioc-defanging-and-sharing-pipeline">Building IOC Defanging and Sharing Pipeline</a></li><li><a href="/wiki/guides/analyzing-threat-landscape-with-misp">Analyzing Threat Landscape with MISP</a></li><li><a href="/wiki/guides/analyzing-threat-intelligence-feeds">Analyzing Threat Intelligence Feeds</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

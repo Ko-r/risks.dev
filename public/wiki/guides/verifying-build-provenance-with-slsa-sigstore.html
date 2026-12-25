@@ -1,0 +1,260 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Verifying Build Provenance with SLSA and Sigstore | risks.dev</title>
+<meta name="description" content="Verifies artifact signatures and SLSA provenance using Sigstore's cosign (verify, verify-attestation, verify-blob-attestation) and slsa-verifier...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/verifying-build-provenance-with-slsa-sigstore">
+<meta property="og:title" content="Verifying Build Provenance with SLSA and Sigstore | risks.dev">
+<meta property="og:description" content="Verifies artifact signatures and SLSA provenance using Sigstore's cosign (verify, verify-attestation, verify-blob-attestation) and slsa-verifier...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/verifying-build-provenance-with-slsa-sigstore">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/supply-chain-security">Supply chain security</a></nav>
+<h1>Verifying Build Provenance with SLSA and Sigstore</h1>
+<p class="lead">Verifies artifact signatures and SLSA provenance using Sigstore's cosign (verify, verify-attestation, verify-blob-attestation) and slsa-verifier (verify-artifact), enforcing keyless OIDC builder identity and source repo against SLSA Build levels. Use in CI/CD before deploying artifacts, when consuming third-party attestations, establishing a SLSA Build L3 pipeline, or confirming provenance during incident response or admission control.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-objectives">Objectives</a></li><li><a href="#s-mitre-att-ck-mapping">MITRE ATT&amp;CK Mapping</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-tools-and-resources">Tools and Resources</a></li><li><a href="#s-verification-identity-reference">Verification Identity Reference</a></li><li><a href="#s-validation-criteria">Validation Criteria</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 19, 2026: installs now use fixed versions and check downloads before running them.</p>
+</blockquote>
+<h2 id="s-overview">Overview</h2>
+<p>Build-provenance verification answers a question that defeats many supply-chain attacks: <em>was this artifact actually built from the source I think it was, by the builder I trust, without tampering?</em> Attackers who compromise a build system, swap a compiled release, or inject a malicious step (as in the SolarWinds and 3CX incidents) produce artifacts that look legitimate but lack verifiable provenance. SLSA (Supply-chain Levels for Software Artifacts, <a href="https://slsa.dev" rel="nofollow noopener">https://slsa.dev</a>) defines Build levels (L1–L3) describing increasing provenance integrity, and Sigstore (<a href="https://www.sigstore.dev" rel="nofollow noopener">https://www.sigstore.dev</a>) provides the signing and transparency infrastructure: <strong>cosign</strong> for signing/verifying artifacts and attestations, <strong>Fulcio</strong> for short-lived keyless certificates bound to an OIDC identity, and <strong>Rekor</strong> as a tamper-evident transparency log.</p>
+<p>This skill covers verifying signatures and SLSA provenance with <strong>cosign</strong> (<code>cosign verify</code>, <code>cosign verify-attestation</code>, <code>cosign verify-blob-attestation</code>) and <strong>slsa-verifier</strong> (<code>slsa-verifier verify-artifact</code>), enforcing the builder identity (the GitHub Actions workflow that produced the artifact) and the expected source repository. Keyless verification ties trust to an OIDC issuer (e.g., <code>https://token.actions.githubusercontent.com</code>) and a certificate identity rather than a long-lived private key.</p>
+<p>This maps to MITRE ATT&amp;CK <strong>T1195 — Supply Chain Compromise</strong> (provenance verification detects/blocks tampered artifacts) and NIST CSF <strong>PR.DS-01</strong> (the confidentiality, integrity, and availability of data-at-rest are protected; CSF 2.0 absorbed the retired 1.1 PR.DS-06 integrity-checking outcome here).</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>In CI/CD before deploying or promoting any container image or release binary.</li>
+<li>When consuming third-party artifacts (base images, Go/npm releases) that publish attestations.</li>
+<li>When establishing a SLSA Build L3 producer pipeline and enforcing it at the consumer side.</li>
+<li>During incident response to confirm whether a deployed artifact&#39;s provenance is intact.</li>
+<li>In admission control (e.g., Kubernetes via policy-controller / Kyverno) to admit only verified images.</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li><strong>cosign</strong> (Sigstore CLI):<pre tabindex="0"><code>go install github.com/sigstore/cosign/v2/cmd/cosign@v2.6.6
+# or download a release binary from https://github.com/sigstore/cosign/releases</code></pre>
+</li>
+<li><strong>slsa-verifier</strong>:<pre tabindex="0"><code>go install github.com/slsa-framework/slsa-verifier/v2/cli/slsa-verifier@v2.7.1
+# or download a fixed release, and only install it if the SHA-256 matches:
+curl -fsSLO https://github.com/slsa-framework/slsa-verifier/releases/download/v2.7.1/slsa-verifier-linux-amd64
+echo &quot;946dbec729094195e88ef78e1734324a27869f03e2c6bd2f61cbc06bd5350339  slsa-verifier-linux-amd64&quot; | sha256sum -c - &amp;&amp; \
+  sudo install -m 755 slsa-verifier-linux-amd64 /usr/local/bin/slsa-verifier</code></pre>
+</li>
+<li>Network access to Rekor (<code>https://rekor.sigstore.dev</code>) and Fulcio for transparency-log verification.</li>
+<li>The artifact plus its provenance/attestation bundle (<code>.sigstore</code>, <code>.intoto.jsonl</code>, or attached OCI attestation).</li>
+</ul>
+<h2 id="s-objectives">Objectives</h2>
+<ul>
+<li>Verify a keyless cosign signature on a container image, pinning OIDC issuer and certificate identity.</li>
+<li>Verify a SLSA provenance attestation on an image with <code>cosign verify-attestation --type slsaprovenance</code>.</li>
+<li>Verify a release binary&#39;s provenance with <code>slsa-verifier verify-artifact</code>, pinning source repo and tag.</li>
+<li>Verify GitHub artifact attestations / blob bundles with <code>cosign verify-blob-attestation</code>.</li>
+<li>Gate CI and admission control on successful verification; understand SLSA Build L1–L3.</li>
+</ul>
+<h2 id="s-mitre-att-ck-mapping">MITRE ATT&amp;CK Mapping</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>ID</th>
+<th>Tactic</th>
+<th>Technique Name</th>
+<th>Relevance</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>T1195</td>
+<td>Initial Access</td>
+<td>Supply Chain Compromise</td>
+<td>Verifying provenance and signatures detects artifacts that were tampered with or substituted in the build/distribution chain, preventing supply-chain compromise from reaching deployment.</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-verify-a-keyless-cosign-signature-on-an-image">Step 1: Verify a keyless cosign signature on an image</h3>
+<p>Pin both the OIDC issuer and the certificate identity (the exact workflow that signed). A bare <code>cosign verify</code> without identity pinning is meaningless — anyone can sign.</p>
+<pre tabindex="0"><code>cosign verify \
+  --certificate-oidc-issuer &quot;https://token.actions.githubusercontent.com&quot; \
+  --certificate-identity-regexp &quot;^https://github.com/myorg/myrepo/.github/workflows/.*@refs/tags/v.*&quot; \
+  ghcr.io/myorg/myrepo:v1.2.3</code></pre>
+<p>A non-zero exit or empty result means verification failed — do not deploy.</p>
+<h3 id="s-step-2-verify-the-slsa-provenance-attestation-on-the-image">Step 2: Verify the SLSA provenance attestation on the image</h3>
+<p>The signature proves <em>who</em> signed; the provenance attestation proves <em>how it was built</em>. Verify the in-toto SLSA predicate type.</p>
+<pre tabindex="0"><code>cosign verify-attestation \
+  --type slsaprovenance \
+  --certificate-oidc-issuer &quot;https://token.actions.githubusercontent.com&quot; \
+  --certificate-identity &quot;https://github.com/myorg/myrepo/.github/workflows/build-sign.yml@refs/heads/main&quot; \
+  ghcr.io/myorg/myrepo:v1.2.3</code></pre>
+<p>Supported predicate types include <code>slsaprovenance</code>, <code>slsaprovenance02</code>, and <code>slsaprovenance1</code>.</p>
+<h3 id="s-step-3-inspect-the-provenance-predicate">Step 3: Inspect the provenance predicate</h3>
+<p>Decode the verified attestation to confirm the source repo, commit, and builder match expectations.</p>
+<pre tabindex="0"><code>cosign verify-attestation --type slsaprovenance \
+  --certificate-oidc-issuer &quot;https://token.actions.githubusercontent.com&quot; \
+  --certificate-identity-regexp '.*' \
+  ghcr.io/myorg/myrepo:v1.2.3 \
+  | jq -r '.payload' | base64 -d | jq '.predicate.buildDefinition.externalParameters, .predicate.runDetails.builder.id'</code></pre>
+<h3 id="s-step-4-verify-a-release-binary-with-slsa-verifier">Step 4: Verify a release binary with slsa-verifier</h3>
+<p>For downloadable binaries (e.g., produced by <code>slsa-github-generator</code>), pin the source URI and the tag. slsa-verifier checks the cryptographic signature on the provenance and that the expected builder produced it.</p>
+<pre tabindex="0"><code>slsa-verifier verify-artifact slsa-test-linux-amd64 \
+  --provenance-path slsa-test-linux-amd64.intoto.jsonl \
+  --source-uri github.com/myorg/myrepo \
+  --source-tag v1.2.3
+
+# Optionally pin the builder identity (SLSA L3)
+slsa-verifier verify-artifact ./mybin \
+  --provenance-path ./mybin.intoto.jsonl \
+  --source-uri github.com/myorg/myrepo \
+  --builder-id https://github.com/slsa-framework/slsa-github-generator/.github/workflows/generator_generic_slsa3.yml@refs/tags/v2.0.0</code></pre>
+<h3 id="s-step-5-verify-github-artifact-attestations-blob-bundles">Step 5: Verify GitHub artifact attestations / blob bundles</h3>
+<p>For artifacts signed via <code>actions/attest-build-provenance</code>, the bundle uses the new Sigstore bundle format.</p>
+<pre tabindex="0"><code>cosign verify-blob-attestation \
+  --bundle ./myartifact.sigstore.json \
+  --new-bundle-format \
+  --certificate-oidc-issuer=&quot;https://token.actions.githubusercontent.com&quot; \
+  --certificate-identity-regexp=&quot;^https://github.com/myorg/myrepo/&quot; \
+  ./myartifact
+
+# Equivalent native GitHub CLI verification
+gh attestation verify ./myartifact --repo myorg/myrepo</code></pre>
+<h3 id="s-step-6-enforce-verification-as-a-gate">Step 6: Enforce verification as a gate</h3>
+<p>Wrap verification so the pipeline fails closed on any error.</p>
+<pre tabindex="0"><code>#!/usr/bin/env bash
+set -euo pipefail
+IMG=&quot;ghcr.io/myorg/myrepo:v1.2.3&quot;
+cosign verify \
+  --certificate-oidc-issuer &quot;https://token.actions.githubusercontent.com&quot; \
+  --certificate-identity-regexp &quot;^https://github.com/myorg/myrepo/&quot; &quot;$IMG&quot; &gt;/dev/null
+cosign verify-attestation --type slsaprovenance \
+  --certificate-oidc-issuer &quot;https://token.actions.githubusercontent.com&quot; \
+  --certificate-identity-regexp &quot;^https://github.com/myorg/myrepo/&quot; &quot;$IMG&quot; &gt;/dev/null
+echo &quot;[+] $IMG verified: signature + SLSA provenance OK&quot;</code></pre>
+<h3 id="s-step-7-map-findings-to-slsa-build-levels">Step 7: Map findings to SLSA Build levels</h3>
+<p>Document the level each consumed artifact achieves:</p>
+<ul>
+<li><strong>Build L1</strong> — provenance exists (the build process generates it), but it may be unsigned/forgeable.</li>
+<li><strong>Build L2</strong> — provenance is signed by a hosted build service.</li>
+<li><strong>Build L3</strong> — provenance is non-forgeable: generated on an isolated, hardened builder where secrets are unavailable to user-defined steps (e.g., <code>slsa-github-generator</code> reusable workflows). Require L3 for high-trust artifacts.</li>
+</ul>
+<h2 id="s-tools-and-resources">Tools and Resources</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Tool / Resource</th>
+<th>Purpose</th>
+<th>Link</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>cosign</td>
+<td>Sign/verify artifacts and attestations (keyless)</td>
+<td><a href="https://github.com/sigstore/cosign" rel="nofollow noopener">https://github.com/sigstore/cosign</a></td>
+</tr>
+<tr>
+<td>slsa-verifier</td>
+<td>Verify SLSA provenance from compliant builders</td>
+<td><a href="https://github.com/slsa-framework/slsa-verifier" rel="nofollow noopener">https://github.com/slsa-framework/slsa-verifier</a></td>
+</tr>
+<tr>
+<td>slsa-github-generator</td>
+<td>Produce SLSA L3 provenance in GitHub Actions</td>
+<td><a href="https://github.com/slsa-framework/slsa-github-generator" rel="nofollow noopener">https://github.com/slsa-framework/slsa-github-generator</a></td>
+</tr>
+<tr>
+<td>actions/attest-build-provenance</td>
+<td>GitHub-native provenance attestation</td>
+<td><a href="https://github.com/actions/attest-build-provenance" rel="nofollow noopener">https://github.com/actions/attest-build-provenance</a></td>
+</tr>
+<tr>
+<td>SLSA specification</td>
+<td>Build levels and provenance schema</td>
+<td><a href="https://slsa.dev/spec/v1.0/" rel="nofollow noopener">https://slsa.dev/spec/v1.0/</a></td>
+</tr>
+<tr>
+<td>Sigstore docs</td>
+<td>Fulcio, Rekor, cosign verification</td>
+<td><a href="https://docs.sigstore.dev/cosign/verifying/verify/" rel="nofollow noopener">https://docs.sigstore.dev/cosign/verifying/verify/</a></td>
+</tr>
+</tbody></table></div>
+<h2 id="s-verification-identity-reference">Verification Identity Reference</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Field</th>
+<th>Where it comes from</th>
+<th>Why it matters</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>--certificate-oidc-issuer</code></td>
+<td>The OIDC issuer (e.g., GitHub Actions)</td>
+<td>Restricts who could have requested the signing cert</td>
+</tr>
+<tr>
+<td><code>--certificate-identity[-regexp]</code></td>
+<td>The exact/patterned workflow identity (SAN)</td>
+<td>Restricts which workflow signed; prevents impersonation</td>
+</tr>
+<tr>
+<td><code>--source-uri</code> (slsa-verifier)</td>
+<td>Expected source repo</td>
+<td>Confirms the artifact came from your repo</td>
+</tr>
+<tr>
+<td><code>--source-tag</code> / <code>--source-versioned-tag</code></td>
+<td>Expected git tag</td>
+<td>Prevents rollback/substitution</td>
+</tr>
+<tr>
+<td><code>--builder-id</code></td>
+<td>Trusted builder workflow ref</td>
+<td>Enforces SLSA L3 non-forgeable builder</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-validation-criteria">Validation Criteria</h2>
+<ul>
+<li><input disabled="" type="checkbox"> cosign and slsa-verifier installed and report versions</li>
+<li><input disabled="" type="checkbox"> Image signature verified with pinned OIDC issuer AND certificate identity</li>
+<li><input disabled="" type="checkbox"> SLSA provenance attestation verified (<code>--type slsaprovenance</code>)</li>
+<li><input disabled="" type="checkbox"> Provenance predicate inspected; source repo/commit/builder match</li>
+<li><input disabled="" type="checkbox"> Release binary verified with slsa-verifier (source-uri + tag pinned)</li>
+<li><input disabled="" type="checkbox"> GitHub blob/bundle attestation verified</li>
+<li><input disabled="" type="checkbox"> Verification wired as a fail-closed CI/admission gate</li>
+<li><input disabled="" type="checkbox"> Each consumed artifact assigned a SLSA Build level</li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/supply-chain-security">Supply chain security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>verifying-build-provenance-with-slsa-sigstore</code></li>
+<li>MITRE ATT&amp;CK: T1195</li>
+<li>NIST CSF: PR.DS-01</li>
+<li>Tools: <a href="/wiki/security-tools#t-cosign">Cosign</a>, <a href="/wiki/security-tools#t-slsa-verifier">slsa-verifier</a>, <a href="/wiki/security-tools#t-slsa-github-generator">slsa-github-generator</a>, <a href="/wiki/security-tools#t-actions-attest-build-provenance">actions/attest-build-provenance</a>, <a href="/wiki/security-tools#t-slsa-specification">SLSA specification</a>, <a href="/wiki/security-tools#t-sigstore-docs">Sigstore docs</a></li>
+<li><a href="/skills/verifying-build-provenance-with-slsa-sigstore/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/implementing-image-provenance-verification-with-cosign">Implementing Image Provenance Verification with Cosign</a></li><li><a href="/wiki/guides/implementing-supply-chain-security-with-in-toto">Implementing Supply Chain Security with in-toto</a></li><li><a href="/wiki/guides/implementing-sigstore-for-software-signing">Implementing Sigstore for Software Signing</a></li><li><a href="/wiki/guides/implementing-code-signing-for-artifacts">Implementing Code Signing for Artifacts</a></li><li><a href="/wiki/guides/implementing-gcp-binary-authorization">Implementing GCP Binary Authorization</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

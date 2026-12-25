@@ -1,0 +1,280 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Analyzing Windows Amcache Artifacts | risks.dev</title>
+<meta name="description" content="Parses the Windows Amcache.hve registry hive with Eric Zimmerman's AmcacheParser and Timeline Explorer to extract evidence of program execution,...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/analyzing-windows-amcache-artifacts">
+<meta property="og:title" content="Analyzing Windows Amcache Artifacts | risks.dev">
+<meta property="og:description" content="Parses the Windows Amcache.hve registry hive with Eric Zimmerman's AmcacheParser and Timeline Explorer to extract evidence of program execution,...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/analyzing-windows-amcache-artifacts">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/digital-forensics">Digital forensics</a></nav>
+<h1>Analyzing Windows Amcache Artifacts</h1>
+<p class="lead">Parses the Windows Amcache.hve registry hive with Eric Zimmerman's AmcacheParser and Timeline Explorer to extract evidence of program execution, application installation, and driver loading, including SHA-1 hash correlation with threat intel and timeline reconstruction. Use for Amcache forensics, program execution evidence gathering, or application compatibility cache investigations in DFIR work.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-verification">Verification</a></li></ul></details>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>Determining which programs have existed or executed on a Windows system during incident response</li>
+<li>Correlating SHA-1 hashes from Amcache against known malware databases (VirusTotal, CIRCL, MISP)</li>
+<li>Building an application installation and execution timeline for forensic investigations</li>
+<li>Identifying deleted executables that leave traces in Amcache even after file removal</li>
+<li>Investigating insider threats by documenting which portable or unauthorized applications were present</li>
+<li>Analyzing driver loading history to detect rootkits or malicious kernel modules</li>
+</ul>
+<p><strong>Do not use</strong> as sole proof of program execution. Amcache proves file existence and metadata registration, but ShimCache (AppCompatCache) and Prefetch provide stronger execution evidence. Use all three artifacts together for conclusive analysis.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>A forensic image or live triage copy of <code>C:\Windows\appcompat\Programs\Amcache.hve</code> (and associated <code>.LOG1</code>, <code>.LOG2</code> transaction logs)</li>
+<li>Eric Zimmerman&#39;s AmcacheParser (<code>AmcacheParser.exe</code>) downloaded from <a href="https://ericzimmerman.github.io/" rel="nofollow noopener">https://ericzimmerman.github.io/</a></li>
+<li>Eric Zimmerman&#39;s Timeline Explorer for viewing parsed CSV output</li>
+<li>Optionally: Registry Explorer for manual hive inspection</li>
+<li>A SHA-1 whitelist of known-good executables (e.g., NSRL hashset) for filtering</li>
+<li>.NET 6+ runtime installed (required by current EZ tools)</li>
+<li>Write access to an output directory for CSV results</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-acquire-the-amcache-hve-file">Step 1: Acquire the Amcache.hve File</h3>
+<p>Extract the Amcache hive from a forensic image or live system:</p>
+<pre tabindex="0"><code># From a live system (requires elevated privileges and raw copy tool)
+# Amcache.hve is locked by the system; use a raw disk copy tool
+# Option A: FTK Imager - mount image and navigate to:
+# C:\Windows\appcompat\Programs\Amcache.hve
+# Also collect: Amcache.hve.LOG1, Amcache.hve.LOG2
+
+# Option B: Using KAPE for automated triage collection
+kape.exe --tsource C: --tdest D:\Evidence\%m --target Amcache
+
+# Option C: From a mounted forensic image (E: = mounted image)
+copy &quot;E:\Windows\appcompat\Programs\Amcache.hve&quot; D:\Evidence\
+copy &quot;E:\Windows\appcompat\Programs\Amcache.hve.LOG1&quot; D:\Evidence\
+copy &quot;E:\Windows\appcompat\Programs\Amcache.hve.LOG2&quot; D:\Evidence\</code></pre>
+<p>Always collect the transaction log files (<code>.LOG1</code>, <code>.LOG2</code>) alongside the hive. AmcacheParser replays uncommitted transactions from these logs to recover the most complete data.</p>
+<h3 id="s-step-2-parse-amcache-with-amcacheparser">Step 2: Parse Amcache with AmcacheParser</h3>
+<p>Run AmcacheParser against the acquired hive:</p>
+<pre tabindex="0"><code># Basic parsing with CSV output
+AmcacheParser.exe -f &quot;D:\Evidence\Amcache.hve&quot; --csv &quot;D:\Evidence\Output&quot;
+
+# Parse with a SHA-1 whitelist to exclude known-good entries (NSRL)
+AmcacheParser.exe -f &quot;D:\Evidence\Amcache.hve&quot; -w &quot;D:\Whitelists\nsrl_sha1.txt&quot; --csv &quot;D:\Evidence\Output&quot;
+
+# Parse with a SHA-1 inclusion list (only show matches against known-bad hashes)
+AmcacheParser.exe -f &quot;D:\Evidence\Amcache.hve&quot; -b &quot;D:\IOCs\malware_sha1.txt&quot; --csv &quot;D:\Evidence\Output&quot;
+
+# Include deleted entries with high-precision timestamps
+AmcacheParser.exe -f &quot;D:\Evidence\Amcache.hve&quot; --csv &quot;D:\Evidence\Output&quot; -i --mp</code></pre>
+<p>AmcacheParser produces multiple CSV files in the output directory:</p>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Output File</th>
+<th>Contents</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>Amcache_AssociatedFileEntries.csv</code></td>
+<td>File entries with SHA-1 hashes, paths, sizes, and timestamps</td>
+</tr>
+<tr>
+<td><code>Amcache_UnassociatedFileEntries.csv</code></td>
+<td>Orphaned file entries from older Amcache format</td>
+</tr>
+<tr>
+<td><code>Amcache_ProgramEntries.csv</code></td>
+<td>Installed program metadata (name, publisher, version, install date)</td>
+</tr>
+<tr>
+<td><code>Amcache_DeviceContainers.csv</code></td>
+<td>USB and device connection history</td>
+</tr>
+<tr>
+<td><code>Amcache_DevicePnps.csv</code></td>
+<td>Plug-and-Play device driver information</td>
+</tr>
+<tr>
+<td><code>Amcache_DriverBinaries.csv</code></td>
+<td>Loaded driver binaries with paths and hashes</td>
+</tr>
+</tbody></table></div>
+<h3 id="s-step-3-analyze-file-entries-for-suspicious-programs">Step 3: Analyze File Entries for Suspicious Programs</h3>
+<p>Open the <code>AssociatedFileEntries.csv</code> in Timeline Explorer and examine key columns:</p>
+<pre tabindex="0"><code>Key columns to review:
+- ProgramId          : Links file to its parent program entry
+- SHA1               : Hash for threat intel lookups
+- FullPath           : Original file location on disk
+- FileSize           : Size of the executable
+- FileKeyLastWriteTimestamp : When the Amcache entry was last updated
+- Name               : File name
+- Publisher           : Code signing publisher (blank = unsigned)
+- BinProductVersion  : Version string from the PE header
+- LinkDate           : PE compilation timestamp (useful for detecting timestomping)</code></pre>
+<p>Filter for suspicious indicators:</p>
+<pre tabindex="0"><code># In Timeline Explorer, apply these filters:
+
+# 1. Find unsigned executables (potentially malicious)
+Publisher column = (empty)
+
+# 2. Find executables from suspicious paths
+FullPath contains: \temp\, \appdata\, \downloads\, \public\, \programdata\
+
+# 3. Find executables with recent timestamps during incident window
+FileKeyLastWriteTimestamp between: 2026-03-15 00:00:00 and 2026-03-16 00:00:00
+
+# 4. Find executables with suspicious compilation dates (timestomping)
+LinkDate year &lt; 2015 AND FileKeyLastWriteTimestamp year = 2026</code></pre>
+<h3 id="s-step-4-correlate-sha-1-hashes-with-threat-intelligence">Step 4: Correlate SHA-1 Hashes with Threat Intelligence</h3>
+<p>Extract SHA-1 hashes and check against malware databases:</p>
+<pre tabindex="0"><code># Extract unique SHA-1 hashes from the parsed output
+# Using PowerShell to extract the SHA1 column
+Import-Csv &quot;D:\Evidence\Output\Amcache_AssociatedFileEntries.csv&quot; |
+  Select-Object -ExpandProperty SHA1 -Unique |
+  Where-Object { $_ -ne &quot;&quot; } |
+  Out-File &quot;D:\Evidence\Output\extracted_hashes.txt&quot;
+
+# Check hashes against VirusTotal using vt-cli
+foreach ($hash in Get-Content &quot;D:\Evidence\Output\extracted_hashes.txt&quot;) {
+    vt file $hash --format json | Select-Object -Property meaningful_name, last_analysis_stats
+}
+
+# Check hashes against CIRCL hashlookup
+foreach ($hash in Get-Content &quot;D:\Evidence\Output\extracted_hashes.txt&quot;) {
+    Invoke-RestMethod -Uri &quot;https://hashlookup.circl.lu/lookup/sha1/$hash&quot;
+}
+
+# Cross-reference with NSRL to identify known-good vs. unknown
+# Unknown hashes that are not in NSRL warrant closer investigation</code></pre>
+<h3 id="s-step-5-analyze-program-entries-for-unauthorized-installations">Step 5: Analyze Program Entries for Unauthorized Installations</h3>
+<p>Review the <code>ProgramEntries.csv</code> for software the attacker may have installed:</p>
+<pre tabindex="0"><code>Key columns in ProgramEntries:
+- ProgramName        : Display name of installed application
+- ProgramVersion     : Version string
+- Publisher          : Software publisher
+- InstallDate        : When the program was installed
+- Source             : Installation source (msi, exe, etc.)
+- UninstallKey       : Registry uninstall path
+- PathsList         : Installation directories</code></pre>
+<p>Look for:</p>
+<ul>
+<li>Remote access tools (AnyDesk, TeamViewer, ngrok, Chisel)</li>
+<li>Hacking tools (Mimikatz, PsExec, Cobalt Strike)</li>
+<li>Tunneling utilities (plink, socat, WireGuard)</li>
+<li>Programs installed during the incident window</li>
+<li>Programs installed to non-standard locations</li>
+</ul>
+<h3 id="s-step-6-analyze-driver-binaries-for-rootkit-evidence">Step 6: Analyze Driver Binaries for Rootkit Evidence</h3>
+<p>Review the <code>DriverBinaries.csv</code> for suspicious loaded drivers:</p>
+<pre tabindex="0"><code>Key columns in DriverBinaries:
+- DriverName         : Name of the driver
+- DriverInBox        : Whether it shipped with Windows (false = third-party)
+- DriverSigned       : Whether the driver has a valid signature
+- DriverTimeStamp    : Compilation timestamp
+- Product            : Product associated with the driver
+- ProductVersion     : Driver version
+- SHA1               : Hash of the driver binary</code></pre>
+<p>Filter for <code>DriverInBox = false</code> and <code>DriverSigned = false</code> to find unsigned third-party drivers that may be rootkits or vulnerable drivers used in BYOVD (Bring Your Own Vulnerable Driver) attacks.</p>
+<h3 id="s-step-7-build-a-timeline-from-amcache-data">Step 7: Build a Timeline from Amcache Data</h3>
+<p>Combine Amcache data with other artifacts for a comprehensive timeline:</p>
+<pre tabindex="0"><code># Merge Amcache CSV with other EZ Tools output using Timeline Explorer
+# Load the following CSVs into Timeline Explorer:
+# - Amcache_AssociatedFileEntries.csv (file evidence)
+# - Amcache_ProgramEntries.csv (install evidence)
+# - Prefetch output from PECmd.exe (execution evidence)
+# - ShimCache output from AppCompatCacheParser.exe (execution evidence)
+
+# Sort all entries by timestamp to reconstruct the attack sequence
+# Timeline Explorer supports multi-file loading and column-based sorting
+
+# Export the combined timeline
+# File &gt; Save to CSV &gt; combined_timeline.csv</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>Amcache.hve</strong></td>
+<td>A Windows registry hive at <code>C:\Windows\appcompat\Programs\Amcache.hve</code> that stores metadata about applications, files, and drivers for application compatibility purposes</td>
+</tr>
+<tr>
+<td><strong>Associated File Entry</strong></td>
+<td>An Amcache record linked to a specific program installation, containing file path, size, hash, and timestamps</td>
+</tr>
+<tr>
+<td><strong>Unassociated File Entry</strong></td>
+<td>An orphaned Amcache record from an older format that is not linked to a program entry; common on Windows 7/8 systems</td>
+</tr>
+<tr>
+<td><strong>Program Entry</strong></td>
+<td>Amcache record containing installation metadata: program name, version, publisher, install date, and uninstall key</td>
+</tr>
+<tr>
+<td><strong>SHA-1 Hash</strong></td>
+<td>Cryptographic hash stored in Amcache for each registered file, enabling malware identification through threat intelligence lookups</td>
+</tr>
+<tr>
+<td><strong>LinkDate</strong></td>
+<td>The PE compilation timestamp embedded in the executable header; discrepancy with file system timestamps may indicate timestomping</td>
+</tr>
+<tr>
+<td><strong>Transaction Logs</strong></td>
+<td><code>.LOG1</code> and <code>.LOG2</code> files containing uncommitted registry transactions that AmcacheParser replays for complete data recovery</td>
+</tr>
+<tr>
+<td><strong>NSRL (National Software Reference Library)</strong></td>
+<td>NIST-maintained database of SHA-1 hashes for known commercial software, used as a whitelist to filter benign entries</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-verification">Verification</h2>
+<ul>
+<li><input disabled="" type="checkbox"> Amcache.hve and transaction logs (LOG1, LOG2) were collected from the forensic image</li>
+<li><input disabled="" type="checkbox"> AmcacheParser produced all expected CSV output files without errors</li>
+<li><input disabled="" type="checkbox"> SHA-1 hashes were extracted and checked against VirusTotal or CIRCL hashlookup</li>
+<li><input disabled="" type="checkbox"> Unsigned executables in suspicious paths have been flagged for further analysis</li>
+<li><input disabled="" type="checkbox"> Program entries show all software installations within the incident window</li>
+<li><input disabled="" type="checkbox"> Driver binaries have been checked for unsigned or out-of-box entries</li>
+<li><input disabled="" type="checkbox"> LinkDate vs. FileKeyLastWriteTimestamp comparison has been performed to detect timestomping</li>
+<li><input disabled="" type="checkbox"> Amcache findings are correlated with Prefetch and ShimCache for execution confirmation</li>
+<li><input disabled="" type="checkbox"> Final timeline integrates Amcache data with other forensic artifacts</li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/digital-forensics">Digital forensics</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>analyzing-windows-amcache-artifacts</code></li>
+<li>MITRE ATT&amp;CK: T1070.004, T1070.006, T1036.005, T1014, T1005</li>
+<li>NIST CSF: RS.AN-03, DE.AE-02, RS.MA-01</li>
+<li><a href="/skills/analyzing-windows-amcache-artifacts/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/analyzing-lnk-file-and-jump-list-artifacts">Analyzing LNK File and Jump List Artifacts</a></li><li><a href="/wiki/guides/performing-windows-artifact-analysis-with-eric-zimmerman-tools">Performing Windows Artifact Analysis with Eric Zimmerman Tools</a></li><li><a href="/wiki/guides/triaging-windows-with-kape">Triaging Windows with KAPE</a></li><li><a href="/wiki/guides/parsing-artifacts-with-eric-zimmerman-tools">Parsing Artifacts with Eric Zimmerman Tools</a></li><li><a href="/wiki/guides/building-super-timelines-with-plaso">Building Super Timelines with Plaso</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

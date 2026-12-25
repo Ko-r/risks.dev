@@ -1,0 +1,728 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Detecting Attacks on SCADA Systems | risks.dev</title>
+<meta name="description" content="This skill covers detecting cyber attacks targeting Supervisory Control and Data Acquisition (SCADA) systems including man-in-the-middle attacks on...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/detecting-attacks-on-scada-systems">
+<meta property="og:title" content="Detecting Attacks on SCADA Systems | risks.dev">
+<meta property="og:description" content="This skill covers detecting cyber attacks targeting Supervisory Control and Data Acquisition (SCADA) systems including man-in-the-middle attacks on...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/detecting-attacks-on-scada-systems">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/ot-ics-security">OT and ICS security</a></nav>
+<h1>Detecting Attacks on SCADA Systems</h1>
+<p class="lead">This skill covers detecting cyber attacks targeting Supervisory Control and Data Acquisition (SCADA) systems including man-in-the-middle attacks on industrial protocols, unauthorized command injection into PLCs, HMI compromise, historian data manipulation, and denial-of-service against control system communications. It leverages OT-specific intrusion detection systems, industrial protocol anomaly detection, and process data analytics to identify attacks that traditional IT security tools miss.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 20, 2026: added imports that a Python sample needs to run; replaced Snort Modbus options with the ones Suricata uses; added the line-ending backslashes that Suricata needs in rules split over several lines.</p>
+</blockquote>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When deploying intrusion detection capabilities in a SCADA environment for the first time</li>
+<li>When investigating suspected cyber attacks against industrial control systems</li>
+<li>When building detection rules for OT-specific attack patterns (Stuxnet, TRITON, Industroyer)</li>
+<li>When integrating OT network monitoring with an enterprise SOC for unified threat visibility</li>
+<li>When responding to alerts from OT security monitoring tools (Dragos, Nozomi, Claroty)</li>
+</ul>
+<p><strong>Do not use</strong> for detecting attacks on IT-only networks without SCADA/ICS components, for building generic network IDS rules (see building-detection-rules-with-sigma), or for incident response procedures after an attack is confirmed (see performing-ot-incident-response).</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Passive network monitoring sensors deployed on SPAN/TAP ports at OT network boundaries</li>
+<li>OT intrusion detection system (Dragos Platform, Nozomi Guardian, Claroty xDome, or Suricata with OT rulesets)</li>
+<li>Understanding of industrial protocols in use (Modbus, DNP3, OPC UA, EtherNet/IP, S7comm)</li>
+<li>Baseline of normal SCADA communication patterns (polling intervals, function codes, register ranges)</li>
+<li>Access to process historian data for physical process anomaly correlation</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-establish-scada-communication-baselines">Step 1: Establish SCADA Communication Baselines</h3>
+<p>Before detecting anomalies, establish what normal SCADA traffic looks like. Industrial protocols are highly deterministic - the same master polls the same slaves at the same intervals reading the same registers.</p>
+<pre tabindex="0"><code>#!/usr/bin/env python3
+&quot;&quot;&quot;SCADA Communication Baseline Builder.
+
+Analyzes OT network traffic to establish deterministic baselines for
+Modbus/TCP, DNP3, EtherNet/IP, and S7comm communications.
+&quot;&quot;&quot;
+
+import json
+import os
+import sys
+from collections import defaultdict
+from datetime import datetime
+from statistics import mean, stdev
+
+try:
+    from scapy.all import rdpcap, IP, TCP, UDP
+except ImportError:
+    print(&quot;Install scapy: pip install scapy&quot;)
+    sys.exit(1)
+
+MODBUS_FUNC_NAMES = {
+    1: &quot;Read Coils&quot;, 2: &quot;Read Discrete Inputs&quot;,
+    3: &quot;Read Holding Registers&quot;, 4: &quot;Read Input Registers&quot;,
+    5: &quot;Write Single Coil&quot;, 6: &quot;Write Single Register&quot;,
+    8: &quot;Diagnostics&quot;, 15: &quot;Write Multiple Coils&quot;,
+    16: &quot;Write Multiple Registers&quot;, 17: &quot;Report Slave ID&quot;,
+    22: &quot;Mask Write Register&quot;, 23: &quot;Read/Write Multiple Registers&quot;,
+    43: &quot;Encapsulated Interface Transport&quot;,
+}
+
+
+class SCADABaselineBuilder:
+    &quot;&quot;&quot;Builds deterministic baselines from SCADA traffic captures.&quot;&quot;&quot;
+
+    def __init__(self):
+        self.modbus_sessions = defaultdict(lambda: {
+            &quot;func_codes&quot;: defaultdict(int),
+            &quot;register_ranges&quot;: set(),
+            &quot;intervals&quot;: [],
+            &quot;last_seen&quot;: None,
+            &quot;request_count&quot;: 0,
+        })
+        self.communication_pairs = defaultdict(lambda: {
+            &quot;protocols&quot;: set(),
+            &quot;packet_count&quot;: 0,
+            &quot;first_seen&quot;: None,
+            &quot;last_seen&quot;: None,
+        })
+
+    def process_pcap(self, pcap_file):
+        &quot;&quot;&quot;Process pcap file to build SCADA baselines.&quot;&quot;&quot;
+        packets = rdpcap(pcap_file)
+        print(f&quot;[*] Processing {len(packets)} packets for baseline...&quot;)
+
+        for pkt in packets:
+            if not pkt.haslayer(IP):
+                continue
+
+            src = pkt[IP].src
+            dst = pkt[IP].dst
+            ts = float(pkt.time)
+
+            # Track communication pairs
+            pair_key = f&quot;{src}-&gt;{dst}&quot;
+            pair = self.communication_pairs[pair_key]
+            pair[&quot;packet_count&quot;] += 1
+            if pair[&quot;first_seen&quot;] is None:
+                pair[&quot;first_seen&quot;] = ts
+            pair[&quot;last_seen&quot;] = ts
+
+            # Analyze Modbus/TCP
+            if pkt.haslayer(TCP) and pkt[TCP].dport == 502:
+                self._analyze_modbus(pkt, src, dst, ts)
+
+    def _analyze_modbus(self, pkt, src, dst, timestamp):
+        &quot;&quot;&quot;Extract Modbus function codes and register ranges.&quot;&quot;&quot;
+        payload = bytes(pkt[TCP].payload)
+        if len(payload) &lt; 8:
+            return
+
+        # MBAP header: transaction_id(2) + protocol_id(2) + length(2) + unit_id(1) + func_code(1)
+        func_code = payload[7]
+        session_key = f&quot;{src}-&gt;{dst}&quot;
+        session = self.modbus_sessions[session_key]
+
+        session[&quot;func_codes&quot;][func_code] += 1
+        session[&quot;request_count&quot;] += 1
+        session[&quot;protocols&quot;] = {&quot;Modbus/TCP&quot;}
+
+        # Track polling intervals
+        if session[&quot;last_seen&quot;] is not None:
+            interval = timestamp - session[&quot;last_seen&quot;]
+            if 0.01 &lt; interval &lt; 60:  # Reasonable polling interval
+                session[&quot;intervals&quot;].append(interval)
+        session[&quot;last_seen&quot;] = timestamp
+
+        # Extract register range for read/write operations
+        if len(payload) &gt;= 12 and func_code in (1, 2, 3, 4, 5, 6, 15, 16):
+            start_register = (payload[8] &lt;&lt; 8) | payload[9]
+            if func_code in (1, 2, 3, 4, 15, 16) and len(payload) &gt;= 12:
+                count = (payload[10] &lt;&lt; 8) | payload[11]
+                session[&quot;register_ranges&quot;].add((func_code, start_register, start_register + count))
+
+    def generate_baseline(self):
+        &quot;&quot;&quot;Generate the baseline profile from collected data.&quot;&quot;&quot;
+        baseline = {
+            &quot;generated&quot;: datetime.now().isoformat(),
+            &quot;modbus_baselines&quot;: {},
+            &quot;communication_pairs&quot;: {},
+        }
+
+        for session_key, session in self.modbus_sessions.items():
+            avg_interval = mean(session[&quot;intervals&quot;]) if session[&quot;intervals&quot;] else 0
+            interval_std = stdev(session[&quot;intervals&quot;]) if len(session[&quot;intervals&quot;]) &gt; 1 else 0
+
+            baseline[&quot;modbus_baselines&quot;][session_key] = {
+                &quot;allowed_function_codes&quot;: list(session[&quot;func_codes&quot;].keys()),
+                &quot;function_code_distribution&quot;: {
+                    MODBUS_FUNC_NAMES.get(k, f&quot;FC{k}&quot;): v
+                    for k, v in session[&quot;func_codes&quot;].items()
+                },
+                &quot;polling_interval_avg_sec&quot;: round(avg_interval, 3),
+                &quot;polling_interval_stddev&quot;: round(interval_std, 3),
+                &quot;register_ranges&quot;: [
+                    {&quot;func_code&quot;: r[0], &quot;start&quot;: r[1], &quot;end&quot;: r[2]}
+                    for r in session[&quot;register_ranges&quot;]
+                ],
+                &quot;total_requests&quot;: session[&quot;request_count&quot;],
+            }
+
+        return baseline
+
+    def export_baseline(self, output_file):
+        &quot;&quot;&quot;Export baseline to JSON file.&quot;&quot;&quot;
+        baseline = self.generate_baseline()
+        with open(output_file, &quot;w&quot;) as f:
+            json.dump(baseline, f, indent=2)
+        print(f&quot;[*] Baseline saved to: {output_file}&quot;)
+
+        # Print summary
+        print(f&quot;\n{'='*60}&quot;)
+        print(&quot;SCADA COMMUNICATION BASELINE SUMMARY&quot;)
+        print(f&quot;{'='*60}&quot;)
+        for session, data in baseline[&quot;modbus_baselines&quot;].items():
+            print(f&quot;\n  Session: {session}&quot;)
+            print(f&quot;    Function Codes: {data['allowed_function_codes']}&quot;)
+            print(f&quot;    Polling Interval: {data['polling_interval_avg_sec']}s (+/- {data['polling_interval_stddev']}s)&quot;)
+            print(f&quot;    Register Ranges: {len(data['register_ranges'])}&quot;)
+            print(f&quot;    Total Requests: {data['total_requests']}&quot;)
+
+
+if __name__ == &quot;__main__&quot;:
+    if len(sys.argv) &lt; 2:
+        print(&quot;Usage: python scada_baseline.py &lt;pcap_file&gt; [output.json]&quot;)
+        sys.exit(1)
+
+    builder = SCADABaselineBuilder()
+    builder.process_pcap(sys.argv[1])
+    output = sys.argv[2] if len(sys.argv) &gt; 2 else &quot;scada_baseline.json&quot;
+    builder.export_baseline(output)</code></pre>
+<h3 id="s-step-2-deploy-ot-specific-detection-rules">Step 2: Deploy OT-Specific Detection Rules</h3>
+<p>Create detection rules for known SCADA attack patterns including those used by TRITON, Industroyer/CrashOverride, and PIPEDREAM/INCONTROLLER.</p>
+<pre tabindex="0"><code># Suricata Rules for SCADA Attack Detection
+# Deploy on IDS sensor monitoring OT network SPAN port
+# Suricata's Modbus detection is off by default. In suricata.yaml, set app-layer.protocols.modbus.enabled to yes
+
+# --- Modbus Attack Detection ---
+
+# Unauthorized Modbus write to PLC from non-engineering workstation
+alert modbus any any -&gt; $OT_PLC_SUBNET 502 ( \
+  msg:&quot;OT-DETECT Modbus write from unauthorized source&quot;; \
+  modbus:access write; \
+  flow:to_server,established; \
+  threshold:type both, track by_src, count 1, seconds 60; \
+  classtype:attempted-admin; \
+  sid:3000001; rev:1; \
+)
+
+# Modbus diagnostic/restart command (FC 8) - potential PLC DoS
+alert modbus any any -&gt; $OT_PLC_SUBNET 502 ( \
+  msg:&quot;OT-DETECT Modbus diagnostics command to PLC&quot;; \
+  modbus:function 8; \
+  flow:to_server,established; \
+  classtype:attempted-dos; \
+  sid:3000002; rev:1; \
+)
+
+# Modbus broadcast write (unit ID 0) - affects all slaves
+alert modbus any any -&gt; $OT_PLC_SUBNET 502 ( \
+  msg:&quot;OT-CRITICAL Modbus broadcast write command&quot;; \
+  modbus:unit 0, access write; \
+  flow:to_server,established; \
+  classtype:attempted-admin; \
+  sid:3000003; rev:1; \
+  priority:1; \
+)
+
+# --- S7comm Attack Detection (Siemens) ---
+
+# S7comm CPU STOP command - shuts down PLC execution
+alert tcp any any -&gt; $SIEMENS_PLC_SUBNET 102 ( \
+  msg:&quot;OT-CRITICAL S7comm CPU STOP command detected&quot;; \
+  content:&quot;|03 00|&quot;; offset:0; depth:2; \
+  content:&quot;|29|&quot;; offset:17; depth:1; \
+  flow:to_server,established; \
+  classtype:attempted-dos; \
+  sid:3000010; rev:1; \
+  priority:1; \
+)
+
+# S7comm PLC program upload (potential logic modification)
+alert tcp any any -&gt; $SIEMENS_PLC_SUBNET 102 ( \
+  msg:&quot;OT-CRITICAL S7comm program download to PLC&quot;; \
+  content:&quot;|03 00|&quot;; offset:0; depth:2; \
+  content:&quot;|1a|&quot;; offset:17; depth:1; \
+  flow:to_server,established; \
+  classtype:attempted-admin; \
+  sid:3000011; rev:1; \
+  priority:1; \
+)
+
+# --- DNP3 Attack Detection ---
+
+# DNP3 cold restart command
+alert tcp any any -&gt; $OT_RTU_SUBNET 20000 ( \
+  msg:&quot;OT-CRITICAL DNP3 cold restart command&quot;; \
+  content:&quot;|05 64|&quot;; offset:0; depth:2; \
+  content:&quot;|0d|&quot;; offset:12; depth:1; \
+  flow:to_server,established; \
+  classtype:attempted-dos; \
+  sid:3000020; rev:1; \
+  priority:1; \
+)
+
+# DNP3 firmware update command - potential PIPEDREAM indicator
+alert tcp any any -&gt; $OT_RTU_SUBNET 20000 ( \
+  msg:&quot;OT-CRITICAL DNP3 file transfer / firmware update&quot;; \
+  content:&quot;|05 64|&quot;; offset:0; depth:2; \
+  content:&quot;|19|&quot;; offset:12; depth:1; \
+  flow:to_server,established; \
+  classtype:attempted-admin; \
+  sid:3000021; rev:1; \
+  priority:1; \
+)
+
+# --- Network Anomaly Detection ---
+
+# New device communicating with PLCs (not in baseline)
+alert ip !$AUTHORIZED_OT_HOSTS any -&gt; $OT_PLC_SUBNET any ( \
+  msg:&quot;OT-DETECT Unauthorized device communicating with PLC subnet&quot;; \
+  flow:to_server; \
+  threshold:type limit, track by_src, count 1, seconds 3600; \
+  classtype:network-scan; \
+  sid:3000030; rev:1; \
+)
+
+# Port scan targeting OT protocols
+alert tcp any any -&gt; $OT_NETWORK any ( \
+  msg:&quot;OT-DETECT Port scan targeting industrial protocols&quot;; \
+  flags:S; \
+  threshold:type threshold, track by_src, count 10, seconds 60; \
+  classtype:network-scan; \
+  sid:3000031; rev:1; \
+)</code></pre>
+<h3 id="s-step-3-implement-process-data-anomaly-detection">Step 3: Implement Process Data Anomaly Detection</h3>
+<p>Monitor physical process data from the historian to detect attacks that manipulate the process while hiding their effects from operators (the Stuxnet attack pattern).</p>
+<pre tabindex="0"><code>#!/usr/bin/env python3
+&quot;&quot;&quot;SCADA Process Data Anomaly Detector.
+
+Monitors historian data to detect physical process anomalies
+that may indicate cyber attacks manipulating control logic
+while spoofing sensor readings (Stuxnet-style attacks).
+&quot;&quot;&quot;
+
+import json
+import sys
+import time
+from collections import deque
+from dataclasses import dataclass
+from datetime import datetime
+from statistics import mean, stdev
+from typing import Optional
+
+try:
+    import requests
+except ImportError:
+    print(&quot;Install requests: pip install requests&quot;)
+    sys.exit(1)
+
+
+@dataclass
+class ProcessVariable:
+    &quot;&quot;&quot;Represents a monitored process variable.&quot;&quot;&quot;
+    tag_name: str
+    description: str
+    unit: str
+    low_limit: float
+    high_limit: float
+    rate_of_change_limit: float  # Maximum change per second
+    engineering_low: float
+    engineering_high: float
+
+
+@dataclass
+class Anomaly:
+    &quot;&quot;&quot;Represents a detected process anomaly.&quot;&quot;&quot;
+    timestamp: str
+    tag_name: str
+    anomaly_type: str
+    severity: str
+    current_value: float
+    expected_range: str
+    description: str
+    attack_pattern: str = &quot;&quot;
+
+
+class ProcessAnomalyDetector:
+    &quot;&quot;&quot;Detects anomalies in SCADA process data from historian.&quot;&quot;&quot;
+
+    def __init__(self, historian_url, api_key=None):
+        self.historian_url = historian_url
+        self.api_key = api_key
+        self.variables = {}
+        self.history = defaultdict(lambda: deque(maxlen=1000))
+        self.anomalies = []
+
+    def add_variable(self, var: ProcessVariable):
+        &quot;&quot;&quot;Register a process variable to monitor.&quot;&quot;&quot;
+        self.variables[var.tag_name] = var
+
+    def fetch_current_values(self):
+        &quot;&quot;&quot;Fetch current values from historian API.&quot;&quot;&quot;
+        headers = {}
+        if self.api_key:
+            headers[&quot;Authorization&quot;] = f&quot;Bearer {self.api_key}&quot;
+
+        tag_list = list(self.variables.keys())
+        params = {&quot;tags&quot;: &quot;,&quot;.join(tag_list), &quot;count&quot;: 1}
+
+        try:
+            resp = requests.get(
+                f&quot;{self.historian_url}/api/v1/streams/values/current&quot;,
+                params=params,
+                headers=headers,
+                timeout=10,
+                verify=not os.environ.get(&quot;SKIP_TLS_VERIFY&quot;, &quot;&quot;).lower() == &quot;true&quot;,  # Set SKIP_TLS_VERIFY=true for self-signed certs in lab environments
+            )
+            resp.raise_for_status()
+            return resp.json()
+        except requests.RequestException as e:
+            print(f&quot;[ERROR] Historian API error: {e}&quot;)
+            return {}
+
+    def check_value(self, tag_name, value, timestamp):
+        &quot;&quot;&quot;Check a process variable value against all detection rules.&quot;&quot;&quot;
+        var = self.variables.get(tag_name)
+        if not var:
+            return
+
+        self.history[tag_name].append((timestamp, value))
+
+        # Rule 1: Value out of engineering limits
+        if value &lt; var.engineering_low or value &gt; var.engineering_high:
+            self.anomalies.append(Anomaly(
+                timestamp=timestamp,
+                tag_name=tag_name,
+                anomaly_type=&quot;OUT_OF_RANGE&quot;,
+                severity=&quot;critical&quot;,
+                current_value=value,
+                expected_range=f&quot;{var.engineering_low}-{var.engineering_high} {var.unit}&quot;,
+                description=f&quot;{tag_name} ({var.description}) at {value} {var.unit} - outside engineering limits&quot;,
+                attack_pattern=&quot;Process manipulation - value driven outside safe operating range&quot;,
+            ))
+
+        # Rule 2: Rate of change exceeds physical limits
+        history = list(self.history[tag_name])
+        if len(history) &gt;= 2:
+            prev_ts, prev_val = history[-2]
+            try:
+                dt = (datetime.fromisoformat(timestamp) - datetime.fromisoformat(prev_ts)).total_seconds()
+                if dt &gt; 0:
+                    rate = abs(value - prev_val) / dt
+                    if rate &gt; var.rate_of_change_limit:
+                        self.anomalies.append(Anomaly(
+                            timestamp=timestamp,
+                            tag_name=tag_name,
+                            anomaly_type=&quot;RATE_OF_CHANGE_VIOLATION&quot;,
+                            severity=&quot;high&quot;,
+                            current_value=value,
+                            expected_range=f&quot;Max rate: {var.rate_of_change_limit} {var.unit}/s&quot;,
+                            description=(
+                                f&quot;{tag_name} changing at {rate:.2f} {var.unit}/s &quot;
+                                f&quot;(limit: {var.rate_of_change_limit} {var.unit}/s)&quot;
+                            ),
+                            attack_pattern=&quot;Possible sensor spoofing or actuator manipulation&quot;,
+                        ))
+            except (ValueError, TypeError):
+                pass
+
+        # Rule 3: Flatline detection (sensor reading not changing when process is active)
+        if len(history) &gt;= 20:
+            recent_values = [v for _, v in list(history)[-20:]]
+            if len(set(recent_values)) == 1:
+                self.anomalies.append(Anomaly(
+                    timestamp=timestamp,
+                    tag_name=tag_name,
+                    anomaly_type=&quot;FLATLINE_DETECTED&quot;,
+                    severity=&quot;high&quot;,
+                    current_value=value,
+                    expected_range=&quot;Expected variation during active process&quot;,
+                    description=f&quot;{tag_name} flatlined at {value} for 20+ consecutive readings&quot;,
+                    attack_pattern=&quot;Stuxnet-style replay attack - frozen sensor value while process is manipulated&quot;,
+                ))
+
+        # Rule 4: Statistical anomaly (z-score based)
+        if len(history) &gt;= 50:
+            values = [v for _, v in list(history)[-50:]]
+            avg = mean(values)
+            std = stdev(values) if len(values) &gt; 1 else 0
+            if std &gt; 0:
+                z_score = abs(value - avg) / std
+                if z_score &gt; 3.5:
+                    self.anomalies.append(Anomaly(
+                        timestamp=timestamp,
+                        tag_name=tag_name,
+                        anomaly_type=&quot;STATISTICAL_ANOMALY&quot;,
+                        severity=&quot;medium&quot;,
+                        current_value=value,
+                        expected_range=f&quot;Mean: {avg:.2f}, StdDev: {std:.2f} (z={z_score:.1f})&quot;,
+                        description=f&quot;{tag_name} value {value} is {z_score:.1f} standard deviations from mean&quot;,
+                        attack_pattern=&quot;Possible gradual process manipulation&quot;,
+                    ))
+
+    def report_anomalies(self):
+        &quot;&quot;&quot;Print detected anomalies.&quot;&quot;&quot;
+        if not self.anomalies:
+            print(&quot;[*] No anomalies detected&quot;)
+            return
+
+        print(f&quot;\n{'='*70}&quot;)
+        print(f&quot;PROCESS ANOMALY DETECTION REPORT - {len(self.anomalies)} anomalies&quot;)
+        print(f&quot;{'='*70}&quot;)
+
+        for a in self.anomalies:
+            print(f&quot;\n  [{a.severity.upper()}] {a.anomaly_type}&quot;)
+            print(f&quot;    Time: {a.timestamp}&quot;)
+            print(f&quot;    Tag: {a.tag_name}&quot;)
+            print(f&quot;    Value: {a.current_value}&quot;)
+            print(f&quot;    Expected: {a.expected_range}&quot;)
+            print(f&quot;    Detail: {a.description}&quot;)
+            if a.attack_pattern:
+                print(f&quot;    Attack Pattern: {a.attack_pattern}&quot;)
+
+
+if __name__ == &quot;__main__&quot;:
+    from collections import defaultdict
+
+    detector = ProcessAnomalyDetector(
+        historian_url=&quot;https://10.30.1.50:5450&quot;,
+    )
+
+    # Define monitored process variables for a chemical reactor
+    detector.add_variable(ProcessVariable(
+        tag_name=&quot;REACTOR_01.TEMP&quot;,
+        description=&quot;Reactor 1 Temperature&quot;,
+        unit=&quot;C&quot;,
+        low_limit=150, high_limit=280,
+        rate_of_change_limit=5.0,
+        engineering_low=100, engineering_high=350,
+    ))
+    detector.add_variable(ProcessVariable(
+        tag_name=&quot;REACTOR_01.PRESSURE&quot;,
+        description=&quot;Reactor 1 Pressure&quot;,
+        unit=&quot;bar&quot;,
+        low_limit=2.0, high_limit=8.0,
+        rate_of_change_limit=0.5,
+        engineering_low=0, engineering_high=12.0,
+    ))
+    detector.add_variable(ProcessVariable(
+        tag_name=&quot;PUMP_03.FLOW&quot;,
+        description=&quot;Feed Pump 3 Flow Rate&quot;,
+        unit=&quot;m3/h&quot;,
+        low_limit=5.0, high_limit=25.0,
+        rate_of_change_limit=2.0,
+        engineering_low=0, engineering_high=30.0,
+    ))
+
+    print(&quot;[*] Starting process anomaly monitoring...&quot;)
+    print(&quot;[*] Press Ctrl+C to stop and generate report&quot;)
+
+    try:
+        while True:
+            data = detector.fetch_current_values()
+            for item in data.get(&quot;items&quot;, []):
+                detector.check_value(
+                    item.get(&quot;tag&quot;),
+                    item.get(&quot;value&quot;),
+                    item.get(&quot;timestamp&quot;, datetime.now().isoformat()),
+                )
+            time.sleep(5)
+    except KeyboardInterrupt:
+        detector.report_anomalies()</code></pre>
+<h3 id="s-step-4-detect-known-ics-malware-indicators">Step 4: Detect Known ICS Malware Indicators</h3>
+<p>Monitor for indicators of compromise (IOCs) associated with known ICS-targeting malware families.</p>
+<pre tabindex="0"><code># Known ICS Malware Detection Signatures
+# Reference: MITRE ATT&amp;CK for ICS, CISA ICS-CERT advisories
+
+malware_families:
+  TRITON_TRISIS:
+    description: &quot;Targets Schneider Electric Triconex Safety Instrumented Systems&quot;
+    target: &quot;Safety controllers (SIS)&quot;
+    network_indicators:
+      - protocol: &quot;TriStation&quot;
+        port: 1502
+        pattern: &quot;Unusual TriStation commands from non-engineering workstation&quot;
+      - protocol: &quot;TCP&quot;
+        pattern: &quot;Connection to Triconex controller from unauthorized IP&quot;
+    host_indicators:
+      - &quot;trilog.exe present on engineering workstation&quot;
+      - &quot;inject.bin in System32 directory&quot;
+      - &quot;imain.bin payload targeting Triconex firmware&quot;
+    detection_rule: |
+      alert tcp !$SIS_ENGINEERING_WS any -&gt; $SIS_CONTROLLERS 1502 ( \
+        msg:&quot;OT-CRITICAL Unauthorized TriStation connection to SIS&quot;; \
+        flow:to_server; sid:3000100; rev:1; priority:1;)
+
+  INDUSTROYER_CRASHOVERRIDE:
+    description: &quot;Targets power grid SCADA via IEC 60870-5-101/104, IEC 61850, OPC DA&quot;
+    target: &quot;Power grid substations and SCADA&quot;
+    network_indicators:
+      - protocol: &quot;IEC 60870-5-104&quot;
+        port: 2404
+        pattern: &quot;Rapid sequence of control commands outside normal polling&quot;
+      - protocol: &quot;OPC DA&quot;
+        pattern: &quot;Enumeration of OPC servers followed by write commands&quot;
+    host_indicators:
+      - &quot;haslo.exe (backdoor launcher)&quot;
+      - &quot;61850.dll (IEC 61850 attack module)&quot;
+      - &quot;OPC.dll (OPC DA attack module)&quot;
+      - &quot;104.dll (IEC 104 attack module)&quot;
+    detection_rule: |
+      alert tcp any any -&gt; $SUBSTATION_RTU 2404 ( \
+        msg:&quot;OT-CRITICAL Rapid IEC 104 control commands - Industroyer pattern&quot;; \
+        flow:to_server,established; \
+        threshold:type threshold, track by_src, count 50, seconds 10; \
+        sid:3000110; rev:1; priority:1;)
+
+  PIPEDREAM_INCONTROLLER:
+    description: &quot;Modular ICS attack framework targeting Schneider/OMRON PLCs and OPC UA&quot;
+    target: &quot;Multiple PLC vendors (Schneider, OMRON) and OPC UA servers&quot;
+    network_indicators:
+      - protocol: &quot;CODESYS&quot;
+        port: 1217
+        pattern: &quot;CODESYS runtime exploitation attempts&quot;
+      - protocol: &quot;OPC UA&quot;
+        port: 4840
+        pattern: &quot;OPC UA server enumeration and unauthorized method calls&quot;
+      - protocol: &quot;Modbus&quot;
+        port: 502
+        pattern: &quot;Rapid Modbus write commands to multiple unit IDs&quot;
+    host_indicators:
+      - &quot;TAGRUN tool for OPC UA scanning&quot;
+      - &quot;CODECALL tool for CODESYS exploitation&quot;
+      - &quot;OMSHELL tool for OMRON PLC interaction&quot;
+    detection_rule: |
+      alert tcp any any -&gt; $OT_NETWORK 1217 ( \
+        msg:&quot;OT-CRITICAL CODESYS runtime connection - PIPEDREAM indicator&quot;; \
+        flow:to_server,established; \
+        sid:3000120; rev:1; priority:1;)</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>SCADA</td>
+<td>Supervisory Control and Data Acquisition - architecture for remote monitoring and control of industrial processes via RTUs and communication infrastructure</td>
+</tr>
+<tr>
+<td>IDS/IPS for OT</td>
+<td>Intrusion Detection/Prevention Systems designed for industrial protocols, using both signature-based and anomaly-based detection methods</td>
+</tr>
+<tr>
+<td>Process Anomaly</td>
+<td>Deviation in physical process behavior (temperature, pressure, flow) that may indicate cyber manipulation of control systems</td>
+</tr>
+<tr>
+<td>Man-in-the-Middle (MITM)</td>
+<td>Attack intercepting communication between SCADA master and field devices to modify commands or spoof sensor readings</td>
+</tr>
+<tr>
+<td>Replay Attack</td>
+<td>Capturing legitimate SCADA traffic and replaying it to mask malicious changes to the process (used by Stuxnet)</td>
+</tr>
+<tr>
+<td>Protocol Anomaly</td>
+<td>Deviation from expected industrial protocol behavior including unauthorized function codes, unusual polling patterns, or command sequences</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>Dragos Platform</strong>: OT cybersecurity platform with threat detection powered by Dragos threat intelligence on ICS-targeting activity groups</li>
+<li><strong>Nozomi Networks Guardian</strong>: OT/IoT visibility and threat detection using asset intelligence, anomaly detection, and vulnerability assessment</li>
+<li><strong>Claroty xDome</strong>: Cyber-physical systems protection with continuous threat monitoring and alert prioritization</li>
+<li><strong>Suricata with ET Open ICS rules</strong>: Open-source IDS/IPS with community-maintained rules for industrial protocol detection</li>
+<li><strong>Zeek (Bro) with OT scripts</strong>: Network security monitor with protocol analyzers for Modbus, DNP3, and BACnet</li>
+</ul>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<h3 id="s-scenario-detecting-triton-style-attack-on-safety-systems">Scenario: Detecting TRITON-Style Attack on Safety Systems</h3>
+<p><strong>Context</strong>: An OT security monitoring system alerts on unusual TriStation protocol traffic to a Triconex safety controller from an IP address that is not the authorized SIS engineering workstation.</p>
+<p><strong>Approach</strong>:</p>
+<ol>
+<li>Immediately verify the source IP of the TriStation traffic - is it the authorized SIS engineering workstation or a compromised host?</li>
+<li>Check if there is an authorized maintenance activity scheduled for the SIS controllers</li>
+<li>Capture full packet payload of the TriStation communication for forensic analysis</li>
+<li>Alert the process safety team - SIS compromise is a safety-critical event</li>
+<li>If unauthorized, isolate the source host from the network immediately</li>
+<li>Verify SIS controller logic integrity by comparing running logic against known-good backup</li>
+<li>Check all engineering workstations in the facility for TRITON indicators (trilog.exe, inject.bin)</li>
+</ol>
+<p><strong>Pitfalls</strong>: Never assume SIS traffic anomalies are false positives - TRITON demonstrated that sophisticated attackers specifically target safety systems. Do not restart the SIS controller without first verifying firmware and logic integrity. Avoid alerting only the IT SOC; the process safety team must be immediately engaged for any SIS-related incident.</p>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>SCADA Attack Detection Report
+===============================
+Detection Time: YYYY-MM-DD HH:MM:SS UTC
+Detection Source: [IDS/Anomaly Detector/Process Monitor]
+
+ALERT DETAILS:
+  Alert ID: [unique identifier]
+  Severity: Critical/High/Medium/Low
+  Attack Category: [Protocol Anomaly/Process Manipulation/Unauthorized Access]
+  MITRE ATT&amp;CK for ICS: [Technique ID and name]
+
+  Source: [IP/hostname]
+  Target: [IP/hostname - device type]
+  Protocol: [Modbus/DNP3/S7comm/etc]
+  Detail: [Specific finding description]
+
+BASELINE COMPARISON:
+  Normal: [Expected behavior]
+  Observed: [Actual behavior that triggered alert]
+  Deviation: [How the observed differs from baseline]
+
+RECOMMENDED RESPONSE:
+  1. [Immediate containment action]
+  2. [Verification step]
+  3. [Escalation path]</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/ot-ics-security">OT and ICS security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>detecting-attacks-on-scada-systems</code></li>
+<li>MITRE ATT&amp;CK: T0846, T0836, T0831, T0814, T0832</li>
+<li>NIST CSF: PR.IR-01, DE.CM-01, ID.AM-05, GV.OC-02</li>
+<li>Tools: <a href="/wiki/security-tools#t-dragos-platform">Dragos Platform</a>, <a href="/wiki/security-tools#t-nozomi-networks-guardian">Nozomi Networks Guardian</a>, <a href="/wiki/security-tools#t-claroty-xdome">Claroty xDome</a>, <a href="/wiki/security-tools#t-suricata-with-et-open-ics-rules">Suricata with ET Open ICS rules</a>, <a href="/wiki/security-tools#t-zeek-bro-with-ot-scripts">Zeek (Bro) with OT scripts</a></li>
+<li><a href="/skills/detecting-attacks-on-scada-systems/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/detecting-anomalies-in-industrial-control-systems">Detecting Anomalies in Industrial Control Systems</a></li><li><a href="/wiki/guides/detecting-modbus-protocol-anomalies">Detecting Modbus Protocol Anomalies</a></li><li><a href="/wiki/guides/detecting-stuxnet-style-attacks">Detecting Stuxnet-Style Attacks</a></li><li><a href="/wiki/guides/implementing-iec-62443-security-zones">Implementing IEC 62443 Security Zones</a></li><li><a href="/wiki/guides/implementing-nerc-cip-compliance-controls">Implementing NERC CIP Compliance Controls</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

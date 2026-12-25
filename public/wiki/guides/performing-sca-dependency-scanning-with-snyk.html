@@ -1,0 +1,280 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Performing SCA Dependency Scanning with Snyk | risks.dev</title>
+<meta name="description" content="This skill covers implementing Software Composition Analysis (SCA) using Snyk to detect vulnerable open-source dependencies in CI/CD pipelines. It...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/performing-sca-dependency-scanning-with-snyk">
+<meta property="og:title" content="Performing SCA Dependency Scanning with Snyk | risks.dev">
+<meta property="og:description" content="This skill covers implementing Software Composition Analysis (SCA) using Snyk to detect vulnerable open-source dependencies in CI/CD pipelines. It...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/performing-sca-dependency-scanning-with-snyk">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/devsecops">DevSecOps</a></nav>
+<h1>Performing SCA Dependency Scanning with Snyk</h1>
+<p class="lead">This skill covers implementing Software Composition Analysis (SCA) using Snyk to detect vulnerable open-source dependencies in CI/CD pipelines. It addresses scanning package manifests and lockfiles, automated fix pull request generation, license compliance checking, continuous monitoring of deployed applications, and integration with GitHub, GitLab, and Jenkins pipelines.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When applications use open-source packages that may contain known vulnerabilities</li>
+<li>When compliance requires tracking and remediating vulnerable dependencies (PCI DSS, SOC 2)</li>
+<li>When needing automated fix PRs for vulnerable dependencies in CI/CD</li>
+<li>When license compliance requires visibility into open-source license obligations</li>
+<li>When continuous monitoring is needed for newly disclosed vulnerabilities in deployed dependencies</li>
+</ul>
+<p><strong>Do not use</strong> for scanning proprietary application code for logic vulnerabilities (use SAST), for runtime vulnerability detection (use DAST), or for container OS package scanning alone (use Trivy for a free alternative).</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Snyk account (free tier covers up to 200 tests per month for open source)</li>
+<li>Snyk CLI installed or Snyk GitHub/GitLab integration configured</li>
+<li>SNYK_TOKEN environment variable set with API authentication token</li>
+<li>Project with supported package manifests: package.json, requirements.txt, pom.xml, go.mod, Gemfile, etc.</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-install-and-authenticate-snyk-cli">Step 1: Install and Authenticate Snyk CLI</h3>
+<pre tabindex="0"><code># Install Snyk CLI
+npm install -g snyk
+
+# Authenticate with Snyk
+snyk auth $SNYK_TOKEN
+
+# Test the connection
+snyk test --json | jq '.summary'</code></pre>
+<h3 id="s-step-2-scan-dependencies-in-ci-cd-pipeline">Step 2: Scan Dependencies in CI/CD Pipeline</h3>
+<pre tabindex="0"><code># .github/workflows/dependency-scan.yml
+name: Dependency Security Scan
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: '0 8 * * 1'  # Weekly Monday 8am
+
+jobs:
+  snyk-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run Snyk to check for vulnerabilities
+        uses: snyk/actions/node@master
+        env:
+          SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
+        with:
+          args: &gt;
+            --severity-threshold=high
+            --fail-on=upgradable
+            --json-file-output=snyk-results.json
+
+      - name: Upload results to Snyk
+        if: always()
+        uses: snyk/actions/node@master
+        env:
+          SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
+        with:
+          command: monitor
+          args: --project-name=${{ github.repository }}
+
+      - name: Upload SARIF
+        if: always()
+        run: |
+          npx snyk-to-html -i snyk-results.json -o snyk-report.html</code></pre>
+<h3 id="s-step-3-configure-snyk-for-multiple-languages">Step 3: Configure Snyk for Multiple Languages</h3>
+<pre tabindex="0"><code># Python project scanning
+snyk test --file=requirements.txt --severity-threshold=high --json &gt; snyk-python.json
+
+# Java/Maven project
+snyk test --file=pom.xml --severity-threshold=medium --json &gt; snyk-java.json
+
+# Go module scanning
+snyk test --file=go.mod --severity-threshold=high --json &gt; snyk-go.json
+
+# Docker image dependency scanning
+snyk container test myapp:latest --severity-threshold=high --json &gt; snyk-container.json
+
+# Monorepo: scan all projects
+snyk test --all-projects --severity-threshold=high --json &gt; snyk-all.json
+
+# IaC scanning (bonus)
+snyk iac test terraform/ --severity-threshold=medium --json &gt; snyk-iac.json</code></pre>
+<h3 id="s-step-4-configure-snyk-policies-for-organization">Step 4: Configure Snyk Policies for Organization</h3>
+<pre tabindex="0"><code># .snyk policy file
+version: v1.25.0
+ignore:
+  SNYK-JS-LODASH-1018905:
+    - '*':
+        reason: &quot;Prototype pollution in lodash. Not exploitable in our usage - no user input reaches affected function.&quot;
+        expires: 2026-06-01T00:00:00.000Z
+        created: 2026-02-23T00:00:00.000Z
+
+  SNYK-PYTHON-REQUESTS-6241864:
+    - '*':
+        reason: &quot;SSRF in requests redirect handling. Mitigated by allowlist at proxy layer.&quot;
+        expires: 2026-04-01T00:00:00.000Z
+
+patch: {}
+
+# Severity threshold for CI failures
+failOnSeverity: high</code></pre>
+<h3 id="s-step-5-enable-automated-fix-pull-requests">Step 5: Enable Automated Fix Pull Requests</h3>
+<pre tabindex="0"><code># Snyk fix: generate fix PRs for vulnerable dependencies
+snyk fix --dry-run  # Preview changes
+
+# Apply fixes locally
+snyk fix
+
+# Enable auto-fix PRs via Snyk dashboard:
+# 1. Navigate to Organization Settings &gt; Integrations &gt; GitHub
+# 2. Enable &quot;Automatic fix pull requests&quot;
+# 3. Set &quot;Fix only direct dependencies&quot; or &quot;Fix direct and transitive&quot;
+# 4. Configure branch target (main or develop)</code></pre>
+<h3 id="s-step-6-license-compliance-scanning">Step 6: License Compliance Scanning</h3>
+<pre tabindex="0"><code># Check license compliance
+snyk test --json | jq '.licensesPolicy'
+
+# Snyk license policy configuration via organization settings:
+# - Approved licenses: MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC
+# - Restricted licenses: GPL-3.0, AGPL-3.0 (copyleft risk)
+# - Unknown licenses: Flag for manual review</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>SCA</td>
+<td>Software Composition Analysis — identifies vulnerabilities and license risks in open-source dependencies</td>
+</tr>
+<tr>
+<td>Transitive Dependency</td>
+<td>A dependency of a direct dependency, often invisible to developers but still a vulnerability vector</td>
+</tr>
+<tr>
+<td>Fix PR</td>
+<td>Automated pull request generated by Snyk that upgrades a vulnerable dependency to a patched version</td>
+</tr>
+<tr>
+<td>Snyk Monitor</td>
+<td>Continuous monitoring mode that watches deployed projects for newly disclosed vulnerabilities</td>
+</tr>
+<tr>
+<td>Exploit Maturity</td>
+<td>Snyk&#39;s assessment of whether a vulnerability has known exploits, proof-of-concept, or no known exploit</td>
+</tr>
+<tr>
+<td>Reachable Vulnerability</td>
+<td>A vulnerability in a function that is actually called by the application code, not just present in the dependency</td>
+</tr>
+<tr>
+<td>License Policy</td>
+<td>Organization-level rules defining which open-source licenses are approved, restricted, or require review</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>Snyk Open Source</strong>: SCA tool for scanning dependencies across 10+ language ecosystems</li>
+<li><strong>Snyk CLI</strong>: Command-line interface for local and CI/CD scanning of dependencies</li>
+<li><strong>Snyk Advisor</strong>: Package health scoring tool evaluating maintenance, popularity, and security signals</li>
+<li><strong>OWASP Dependency-Check</strong>: Free alternative SCA tool using NVD data for vulnerability matching</li>
+<li><strong>npm audit / pip-audit</strong>: Language-specific built-in audit tools for basic vulnerability checking</li>
+</ul>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<h3 id="s-scenario-triaging-a-critical-transitive-dependency-vulnerability">Scenario: Triaging a Critical Transitive Dependency Vulnerability</h3>
+<p><strong>Context</strong>: Snyk reports a critical RCE vulnerability in a transitive dependency (log4j in a Java application). The direct dependency has not released a patch.</p>
+<p><strong>Approach</strong>:</p>
+<ol>
+<li>Use <code>snyk test --json</code> and examine the dependency path to identify which direct dependency pulls in the vulnerable transitive</li>
+<li>Check exploit maturity: if &quot;Mature&quot; or &quot;Proof of Concept&quot;, prioritize immediately</li>
+<li>If no direct fix exists, use Snyk&#39;s patch mechanism or override the transitive version in the build config</li>
+<li>For Maven: add <code>&lt;dependencyManagement&gt;</code> section to force the safe version of the transitive dependency</li>
+<li>For npm: add an <code>overrides</code> section in package.json to pin the safe version</li>
+<li>Add a Snyk ignore with expiration date if no patch is available yet</li>
+<li>Monitor the direct dependency for a release that updates the transitive</li>
+</ol>
+<p><strong>Pitfalls</strong>: Ignoring transitive vulnerabilities because &quot;we don&#39;t use that function directly&quot; is risky. Attackers can chain vulnerabilities across dependency boundaries. Version overrides can break API compatibility between the direct and transitive dependency.</p>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>Snyk Dependency Scan Report
+=============================
+Project: org/web-application
+Manifest: package.json
+Dependencies: 342 (47 direct, 295 transitive)
+Scan Date: 2026-02-23
+
+VULNERABILITY SUMMARY:
+  Critical: 1  (1 fixable)
+  High: 4      (3 fixable)
+  Medium: 12   (8 fixable)
+  Low: 23      (15 fixable)
+
+CRITICAL:
+  SNYK-JS-EXPRESS-1234567
+    Package: express@4.17.1 (direct)
+    Severity: Critical (CVSS 9.8)
+    Exploit: Mature
+    Fix: Upgrade to express@4.21.0
+    Path: express@4.17.1
+
+HIGH:
+  SNYK-JS-JSONWEBTOKEN-5678901
+    Package: jsonwebtoken@8.5.1 (transitive)
+    Severity: High (CVSS 7.6)
+    Exploit: Proof of Concept
+    Fix: Upgrade passport@0.7.0 (which upgrades jsonwebtoken)
+    Path: passport@0.6.0 &gt; jsonwebtoken@8.5.1
+
+LICENSE ISSUES:
+  [RESTRICTED] GPL-3.0: some-package@1.2.3 (transitive via other-pkg)
+
+QUALITY GATE: FAILED (1 Critical with fix available)</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/devsecops">DevSecOps</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>performing-sca-dependency-scanning-with-snyk</code></li>
+<li>MITRE ATT&amp;CK: T1195, T1554, T1059.004</li>
+<li>NIST CSF: PR.PS-01, GV.SC-07, ID.IM-04, PR.PS-04</li>
+<li>Tools: <a href="/wiki/security-tools#t-snyk-open-source">Snyk Open Source</a>, <a href="/wiki/security-tools#t-snyk-cli">Snyk CLI</a>, <a href="/wiki/security-tools#t-snyk-advisor">Snyk Advisor</a>, <a href="/wiki/security-tools#t-owasp-dependency-check">OWASP Dependency-Check</a>, <a href="/wiki/security-tools#t-npm-audit-pip-audit">npm audit / pip-audit</a></li>
+<li><a href="/skills/performing-sca-dependency-scanning-with-snyk/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/building-devsecops-pipeline-with-gitlab-ci">Building DevSecOps Pipeline with GitLab CI</a></li><li><a href="/wiki/guides/implementing-devsecops-security-scanning">Implementing DevSecOps Security Scanning</a></li><li><a href="/wiki/guides/implementing-code-signing-for-artifacts">Implementing Code Signing for Artifacts</a></li><li><a href="/wiki/guides/implementing-infrastructure-as-code-security-scanning">Implementing Infrastructure as Code Security Scanning</a></li><li><a href="/wiki/guides/implementing-policy-as-code-with-open-policy-agent">Implementing Policy as Code with Open Policy Agent</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

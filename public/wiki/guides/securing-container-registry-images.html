@@ -1,0 +1,316 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Securing Container Registry Images | risks.dev</title>
+<meta name="description" content="Secures container registry images (ECR, ACR, GCR, Docker Hub) by scanning with Trivy and Grype, signing with Cosign and Sigstore, configuring registry...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/securing-container-registry-images">
+<meta property="og:title" content="Securing Container Registry Images | risks.dev">
+<meta property="og:description" content="Secures container registry images (ECR, ACR, GCR, Docker Hub) by scanning with Trivy and Grype, signing with Cosign and Sigstore, configuring registry...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/securing-container-registry-images">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/cloud-security">Cloud security</a></nav>
+<h1>Securing Container Registry Images</h1>
+<p class="lead">Secures container registry images (ECR, ACR, GCR, Docker Hub) by scanning with Trivy and Grype, signing with Cosign and Sigstore, configuring registry access controls, and building CI/CD pipelines that block unscanned or unsigned images. Use when establishing registry security controls or enforcing scan/signature checks before image promotion.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 19, 2026: installs now use fixed versions and check downloads before running them; replaced the SBOM command that Cosign has removed.</p>
+</blockquote>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When establishing security controls for container image registries (ECR, ACR, GCR, Docker Hub)</li>
+<li>When building CI/CD pipelines that enforce vulnerability scanning before image promotion</li>
+<li>When implementing image signing and verification to prevent supply chain attacks</li>
+<li>When auditing existing registries for vulnerable, unscanned, or unsigned images</li>
+<li>When compliance requires software bill of materials (SBOM) for deployed container images</li>
+</ul>
+<p><strong>Do not use</strong> for runtime container security (use Falco or Sysdig), for Kubernetes admission control (use OPA Gatekeeper or Kyverno after establishing registry controls), or for host-level vulnerability scanning (use Amazon Inspector or Qualys).</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Trivy installed (<code>brew install trivy</code> or <code>apt install trivy</code>)</li>
+<li>Grype installed from a <a href="https://github.com/anchore/grype/releases/tag/v0.124.0" rel="nofollow noopener">fixed release</a>, after checking the download against that release&#39;s checksums file</li>
+<li>Cosign installed for image signing (<code>go install github.com/sigstore/cosign/v2/cmd/cosign@v2.6.6</code>)</li>
+<li>Syft installed for SBOM generation from a <a href="https://github.com/anchore/syft/releases/tag/v1.58.0" rel="nofollow noopener">fixed release</a>, after checking the download against that release&#39;s checksums file</li>
+<li>Container registry access (ECR, ACR, GCR, or private registry)</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-scan-images-for-vulnerabilities-with-trivy">Step 1: Scan Images for Vulnerabilities with Trivy</h3>
+<p>Run comprehensive vulnerability scans against container images before and after pushing to the registry.</p>
+<pre tabindex="0"><code># Scan a local image for vulnerabilities
+trivy image --severity HIGH,CRITICAL myapp:latest
+
+# Scan a remote registry image
+trivy image --severity HIGH,CRITICAL 123456789012.dkr.ecr.us-east-1.amazonaws.com/myapp:latest
+
+# Scan with JSON output for CI/CD processing
+trivy image --format json --output trivy-results.json myapp:latest
+
+# Scan for vulnerabilities AND misconfigurations
+trivy image --scanners vuln,misconfig,secret myapp:latest
+
+# Scan a specific image with SBOM output
+trivy image --format spdx-json --output sbom.json myapp:latest
+
+# Fail CI/CD if critical vulnerabilities found
+trivy image --exit-code 1 --severity CRITICAL myapp:latest</code></pre>
+<h3 id="s-step-2-scan-with-grype-for-additional-coverage">Step 2: Scan with Grype for Additional Coverage</h3>
+<p>Use Grype as a complementary scanner for broader vulnerability database coverage.</p>
+<pre tabindex="0"><code># Scan image with Grype
+grype myapp:latest
+
+# Scan with severity threshold
+grype myapp:latest --fail-on critical
+
+# Output in JSON for processing
+grype myapp:latest -o json &gt; grype-results.json
+
+# Scan an SBOM instead of the image directly
+syft myapp:latest -o spdx-json &gt; sbom.json
+grype sbom:sbom.json
+
+# Scan a directory-based image export
+grype dir:/path/to/image-rootfs</code></pre>
+<h3 id="s-step-3-generate-software-bill-of-materials-sbom">Step 3: Generate Software Bill of Materials (SBOM)</h3>
+<p>Create SBOMs for all images to maintain an inventory of software components and dependencies.</p>
+<pre tabindex="0"><code># Generate SBOM with Syft in SPDX format
+syft myapp:latest -o spdx-json &gt; sbom-spdx.json
+
+# Generate SBOM in CycloneDX format
+syft myapp:latest -o cyclonedx-json &gt; sbom-cyclonedx.json
+
+# Attach the SBOM to the image as a signed attestation (Step 4 covers signing keys)
+cosign attest --type spdxjson --predicate sbom-spdx.json --key cosign.key \
+  123456789012.dkr.ecr.us-east-1.amazonaws.com/myapp:latest
+
+# Verify SBOM contents
+syft myapp:latest -o table | head -50</code></pre>
+<h3 id="s-step-4-sign-images-with-cosign-and-sigstore">Step 4: Sign Images with Cosign and Sigstore</h3>
+<p>Implement image signing to ensure image integrity and authenticity in the supply chain.</p>
+<pre tabindex="0"><code># Generate a key pair for signing
+cosign generate-key-pair
+
+# Sign an image in the registry
+cosign sign --key cosign.key \
+  123456789012.dkr.ecr.us-east-1.amazonaws.com/myapp:latest
+
+# Sign using keyless signing with Sigstore (OIDC-based)
+cosign sign --yes \
+  123456789012.dkr.ecr.us-east-1.amazonaws.com/myapp:latest
+
+# Verify image signature
+cosign verify --key cosign.pub \
+  123456789012.dkr.ecr.us-east-1.amazonaws.com/myapp:latest
+
+# Verify keyless signature
+cosign verify \
+  --certificate-identity developer@company.com \
+  --certificate-oidc-issuer https://accounts.google.com \
+  123456789012.dkr.ecr.us-east-1.amazonaws.com/myapp:latest
+
+# Add attestation with scan results
+cosign attest --predicate trivy-results.json \
+  --key cosign.key \
+  123456789012.dkr.ecr.us-east-1.amazonaws.com/myapp:latest</code></pre>
+<h3 id="s-step-5-configure-registry-level-security-controls">Step 5: Configure Registry-Level Security Controls</h3>
+<p>Set up registry-specific security features for ECR, ACR, and GCR.</p>
+<pre tabindex="0"><code># AWS ECR: Enable image scanning on push
+aws ecr put-image-scanning-configuration \
+  --repository-name myapp \
+  --image-scanning-configuration scanOnPush=true
+
+# ECR: Set image tag immutability (prevent tag overwrites)
+aws ecr put-image-tag-mutability \
+  --repository-name myapp \
+  --image-tag-mutability IMMUTABLE
+
+# ECR: Set lifecycle policy to clean up untagged images
+aws ecr put-lifecycle-policy \
+  --repository-name myapp \
+  --lifecycle-policy-text '{
+    &quot;rules&quot;: [{
+      &quot;rulePriority&quot;: 1,
+      &quot;description&quot;: &quot;Remove untagged images after 7 days&quot;,
+      &quot;selection&quot;: {&quot;tagStatus&quot;: &quot;untagged&quot;, &quot;countType&quot;: &quot;sinceImagePushed&quot;, &quot;countUnit&quot;: &quot;days&quot;, &quot;countNumber&quot;: 7},
+      &quot;action&quot;: {&quot;type&quot;: &quot;expire&quot;}
+    }]
+  }'
+
+# ECR: Get scan findings for an image
+aws ecr describe-image-scan-findings \
+  --repository-name myapp \
+  --image-id imageTag=latest \
+  --query 'imageScanFindings.findingSeverityCounts'
+
+# Azure ACR: Enable Defender for container registries
+az security pricing create --name ContainerRegistry --tier standard
+
+# GCR: Enable Container Analysis
+gcloud services enable containeranalysis.googleapis.com
+gcloud artifacts docker images list-vulnerabilities \
+  LOCATION-docker.pkg.dev/PROJECT/REPO/IMAGE@sha256:DIGEST</code></pre>
+<h3 id="s-step-6-build-ci-cd-pipeline-with-security-gates">Step 6: Build CI/CD Pipeline with Security Gates</h3>
+<p>Integrate scanning and signing into the CI/CD pipeline as mandatory gates.</p>
+<pre tabindex="0"><code># GitHub Actions: Scan, sign, and push image
+name: Container Security Pipeline
+on: push
+
+jobs:
+  build-scan-sign:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build image
+        run: docker build -t myapp:${{ github.sha }} .
+
+      - name: Trivy vulnerability scan
+        uses: aquasecurity/trivy-action@master
+        with:
+          image-ref: myapp:${{ github.sha }}
+          format: json
+          output: trivy-results.json
+          severity: CRITICAL,HIGH
+          exit-code: 1
+
+      - name: Generate SBOM
+        run: syft myapp:${{ github.sha }} -o spdx-json &gt; sbom.json
+
+      - name: Push to ECR
+        run: |
+          aws ecr get-login-password | docker login --username AWS --password-stdin $ECR_REGISTRY
+          docker tag myapp:${{ github.sha }} $ECR_REGISTRY/myapp:${{ github.sha }}
+          docker push $ECR_REGISTRY/myapp:${{ github.sha }}
+
+      - name: Sign image with Cosign
+        run: |
+          cosign sign --key env://COSIGN_PRIVATE_KEY \
+            $ECR_REGISTRY/myapp:${{ github.sha }}
+
+      - name: Attach SBOM
+        run: |
+          cosign attest --type spdxjson --predicate sbom.json --key env://COSIGN_PRIVATE_KEY \
+            $ECR_REGISTRY/myapp:${{ github.sha }}</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Container Image Scanning</td>
+<td>Automated analysis of container image layers to identify known vulnerabilities in OS packages and application dependencies</td>
+</tr>
+<tr>
+<td>Image Signing</td>
+<td>Cryptographic attestation that verifies the authenticity and integrity of a container image using Cosign or Notation</td>
+</tr>
+<tr>
+<td>SBOM</td>
+<td>Software Bill of Materials, a comprehensive inventory of software components, libraries, and dependencies in a container image</td>
+</tr>
+<tr>
+<td>Tag Immutability</td>
+<td>Registry setting that prevents overwriting existing image tags, ensuring that a tag always refers to the same image digest</td>
+</tr>
+<tr>
+<td>Sigstore</td>
+<td>Open-source project providing keyless signing, transparency logs, and verification tooling for software supply chain security</td>
+</tr>
+<tr>
+<td>Image Attestation</td>
+<td>Cryptographically signed metadata attached to an image (scan results, SBOM, build provenance) that can be verified before deployment</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>Trivy</strong>: Comprehensive vulnerability scanner for container images, filesystems, git repos, and Kubernetes resources</li>
+<li><strong>Grype</strong>: Anchore&#39;s vulnerability scanner with broad vulnerability database coverage for container images and SBOMs</li>
+<li><strong>Cosign</strong>: Sigstore tool for signing, verifying, and attesting container images with key-based or keyless workflows</li>
+<li><strong>Syft</strong>: SBOM generation tool supporting SPDX and CycloneDX formats for container images and filesystems</li>
+<li><strong>AWS ECR</strong>: Container registry with built-in scanning, tag immutability, and lifecycle policies</li>
+</ul>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<h3 id="s-scenario-implementing-a-secure-image-promotion-pipeline">Scenario: Implementing a Secure Image Promotion Pipeline</h3>
+<p><strong>Context</strong>: A development team pushes images to a dev registry without security controls. The security team needs to implement a promotion pipeline that scans, signs, and promotes only approved images to the production registry.</p>
+<p><strong>Approach</strong>:</p>
+<ol>
+<li>Configure ECR scanning on push for the development repository</li>
+<li>Add Trivy scanning as a CI/CD gate that blocks images with CRITICAL vulnerabilities</li>
+<li>Generate SBOMs with Syft and store alongside image scan results</li>
+<li>Sign approved images with Cosign after scanning passes</li>
+<li>Configure the production registry to require image signatures for all pushes</li>
+<li>Set up Kyverno or OPA Gatekeeper in production Kubernetes to verify signatures before pod creation</li>
+<li>Implement lifecycle policies to clean up untagged and old images in both registries</li>
+</ol>
+<p><strong>Pitfalls</strong>: Vulnerability databases are updated constantly. An image that passes scanning today may have new CRITICAL vulnerabilities discovered tomorrow. Implement continuous scanning of already-deployed images, not just at build time. Image signing keys must be securely stored in KMS or Vault, not in CI/CD environment variables.</p>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>Container Registry Security Report
+=====================================
+Registry: 123456789012.dkr.ecr.us-east-1.amazonaws.com
+Repositories: 24
+Report Date: 2026-02-23
+
+IMAGE INVENTORY:
+  Total images: 342
+  Images scanned: 298 (87%)
+  Images signed: 156 (46%)
+  Images with SBOM: 134 (39%)
+
+VULNERABILITY SUMMARY:
+  Critical vulnerabilities:    23 (across 8 images)
+  High vulnerabilities:       145 (across 34 images)
+  Medium vulnerabilities:     456 (across 67 images)
+  Images with no vulns:       89
+
+CRITICAL IMAGES REQUIRING REMEDIATION:
+  myapp:1.2.3           - 5 CRITICAL (CVE-2026-xxxx in openssl)
+  api-gateway:2.0.1     - 3 CRITICAL (CVE-2026-yyyy in log4j)
+  worker:latest         - 4 CRITICAL (CVE-2026-zzzz in glibc)
+
+REGISTRY CONFIGURATION:
+  Scan on push enabled:     18 / 24 repositories
+  Tag immutability:         12 / 24 repositories
+  Lifecycle policies:       20 / 24 repositories
+  Image signing enforced:    8 / 24 repositories</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/cloud-security">Cloud security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>securing-container-registry-images</code></li>
+<li>MITRE ATT&amp;CK: T1078.004, T1530, T1537, T1580, T1610</li>
+<li>NIST CSF: PR.IR-01, ID.AM-08, GV.SC-06, DE.CM-01</li>
+<li>Tools: <a href="/wiki/security-tools#t-trivy">Trivy</a>, <a href="/wiki/security-tools#t-grype">grype</a>, <a href="/wiki/security-tools#t-cosign">Cosign</a>, <a href="/wiki/security-tools#t-syft">syft</a>, <a href="/wiki/security-tools#t-aws-ecr">AWS ECR</a></li>
+<li><a href="/skills/securing-container-registry-images/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/implementing-image-provenance-verification-with-cosign">Implementing Image Provenance Verification with Cosign</a></li><li><a href="/wiki/guides/implementing-sigstore-for-software-signing">Implementing Sigstore for Software Signing</a></li><li><a href="/wiki/guides/verifying-build-provenance-with-slsa-sigstore">Verifying Build Provenance with SLSA and Sigstore</a></li><li><a href="/wiki/guides/securing-container-registry-with-harbor">Securing Container Registry with Harbor</a></li><li><a href="/wiki/guides/scanning-docker-images-with-trivy">Scanning Docker Images with Trivy</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

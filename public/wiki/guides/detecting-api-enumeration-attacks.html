@@ -1,0 +1,406 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Detecting API Enumeration Attacks | risks.dev</title>
+<meta name="description" content="Detect API enumeration attacks (BOLA/IDOR, OWASP API1:2023) by writing SIEM detection rules that flag sequential or UUID identifier iteration,...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/detecting-api-enumeration-attacks">
+<meta property="og:title" content="Detecting API Enumeration Attacks | risks.dev">
+<meta property="og:description" content="Detect API enumeration attacks (BOLA/IDOR, OWASP API1:2023) by writing SIEM detection rules that flag sequential or UUID identifier iteration,...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/detecting-api-enumeration-attacks">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/api-security">API security</a></nav>
+<h1>Detecting API Enumeration Attacks</h1>
+<p class="lead">Detect API enumeration attacks (BOLA/IDOR, OWASP API1:2023) by writing SIEM detection rules that flag sequential or UUID identifier iteration, parameter tampering, and mixed 200/401/403 response patterns from API gateway and WAF logs. Use when investigating suspected object-level authorization abuse, building threat-hunting queries for API access-control bypass, or hardening API logging/rate-limiting against enumeration.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-attack-patterns-to-detect">Attack Patterns to Detect</a></li><li><a href="#s-detection-rules">Detection Rules</a></li><li><a href="#s-prevention-controls">Prevention Controls</a></li><li><a href="#s-references">References</a></li></ul></details>
+<h2 id="s-overview">Overview</h2>
+<p>API enumeration attacks occur when attackers systematically probe API endpoints with sequential or predictable identifiers to discover and access unauthorized resources. Broken Object Level Authorization (BOLA), ranked as API1:2023 in the OWASP API Security Top 10, is the most critical API vulnerability. Attackers manipulate object identifiers (user IDs, order numbers, account references) in API requests to bypass authorization and access other users&#39; data. Detection requires monitoring for patterns of rapid sequential access attempts, authorization failures, and abnormal API usage behavior.</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When investigating security incidents that require detecting api enumeration attacks</li>
+<li>When building detection rules or threat hunting queries for this domain</li>
+<li>When SOC analysts need structured procedures for this analysis type</li>
+<li>When validating security monitoring coverage for related attack techniques</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>API gateway or reverse proxy with logging enabled (Kong, AWS API Gateway, Apigee)</li>
+<li>SIEM platform (Splunk, Elastic SIEM, or Microsoft Sentinel)</li>
+<li>Access to API server logs with request details</li>
+<li>Web Application Firewall (WAF) with API protection capabilities</li>
+<li>Understanding of the API&#39;s authorization model and object identifier schemes</li>
+</ul>
+<h2 id="s-attack-patterns-to-detect">Attack Patterns to Detect</h2>
+<h3 id="s-1-sequential-id-enumeration">1. Sequential ID Enumeration</h3>
+<p>Attackers iterate through numeric or predictable identifiers:</p>
+<pre tabindex="0"><code>GET /api/v1/users/1001 -&gt; 200 OK
+GET /api/v1/users/1002 -&gt; 200 OK
+GET /api/v1/users/1003 -&gt; 403 Forbidden
+GET /api/v1/users/1004 -&gt; 200 OK
+GET /api/v1/users/1005 -&gt; 200 OK
+...</code></pre>
+<p><strong>Detection Indicators:</strong></p>
+<ul>
+<li>Rapid sequential requests to the same endpoint with incrementing IDs</li>
+<li>Mix of 200/403/401 responses from same source</li>
+<li>Request rate exceeding normal user behavior</li>
+<li>Access to resources outside authenticated user&#39;s scope</li>
+</ul>
+<h3 id="s-2-uuid-guid-enumeration">2. UUID/GUID Enumeration</h3>
+<p>Even non-sequential identifiers can be enumerated if leaked through other endpoints:</p>
+<pre tabindex="0"><code># Attacker first harvests UUIDs from a list endpoint
+GET /api/v1/posts?page=1  -&gt; Returns post objects with author UUIDs
+
+# Then uses those UUIDs to access restricted user data
+GET /api/v1/users/a3f2c1e4-... -&gt; Private user profile
+GET /api/v1/users/b7d9e8f1-... -&gt; Private user profile</code></pre>
+<h3 id="s-3-parameter-tampering-enumeration">3. Parameter Tampering Enumeration</h3>
+<pre tabindex="0"><code># Authenticated as user_id=100, attempting to access other users' orders
+GET /api/v1/orders?user_id=101
+GET /api/v1/orders?user_id=102
+GET /api/v1/orders?user_id=103</code></pre>
+<h2 id="s-detection-rules">Detection Rules</h2>
+<h3 id="s-splunk-detection-queries">Splunk Detection Queries</h3>
+<pre tabindex="0"><code># Detect sequential ID enumeration on API endpoints
+index=api_logs sourcetype=api_access
+| rex field=uri_path &quot;(?&lt;endpoint&gt;/api/v\d+/\w+/)(?&lt;object_id&gt;\d+)&quot;
+| stats count as request_count,
+        dc(object_id) as unique_ids,
+        values(status_code) as status_codes,
+        min(_time) as first_seen,
+        max(_time) as last_seen
+  by src_ip, endpoint, user_session
+| eval time_span = last_seen - first_seen
+| eval requests_per_second = request_count / max(time_span, 1)
+| where unique_ids &gt; 20 AND requests_per_second &gt; 2
+| eval severity = case(
+    unique_ids &gt; 100, &quot;critical&quot;,
+    unique_ids &gt; 50, &quot;high&quot;,
+    unique_ids &gt; 20, &quot;medium&quot;,
+    1==1, &quot;low&quot;
+  )
+| sort - unique_ids
+| table src_ip, endpoint, unique_ids, request_count, requests_per_second,
+        status_codes, severity
+
+# Detect BOLA via authorization failure patterns
+index=api_logs sourcetype=api_access status_code IN (401, 403)
+| bin _time span=5m
+| stats count as failure_count,
+        dc(uri_path) as unique_paths,
+        values(uri_path) as attempted_paths
+  by _time, src_ip, user_id
+| where failure_count &gt; 10
+| eval attack_type = if(unique_paths &gt; 5, &quot;enumeration&quot;, &quot;brute_force&quot;)</code></pre>
+<h3 id="s-elastic-siem-detection-rules">Elastic SIEM Detection Rules</h3>
+<pre tabindex="0"><code>{
+  &quot;rule&quot;: {
+    &quot;name&quot;: &quot;API Object Enumeration Detection&quot;,
+    &quot;description&quot;: &quot;Detects rapid sequential access to API objects with mixed authorization results&quot;,
+    &quot;type&quot;: &quot;threshold&quot;,
+    &quot;index&quot;: [&quot;api-access-*&quot;],
+    &quot;query&quot;: {
+      &quot;bool&quot;: {
+        &quot;must&quot;: [
+          { &quot;regexp&quot;: { &quot;url.path&quot;: &quot;/api/v[0-9]+/[a-z]+/[0-9]+&quot; } }
+        ],
+        &quot;should&quot;: [
+          { &quot;term&quot;: { &quot;http.response.status_code&quot;: 200 } },
+          { &quot;term&quot;: { &quot;http.response.status_code&quot;: 403 } },
+          { &quot;term&quot;: { &quot;http.response.status_code&quot;: 401 } }
+        ]
+      }
+    },
+    &quot;threshold&quot;: {
+      &quot;field&quot;: [&quot;source.ip&quot;],
+      &quot;value&quot;: 50,
+      &quot;cardinality&quot;: [
+        { &quot;field&quot;: &quot;url.path&quot;, &quot;value&quot;: 20 }
+      ]
+    },
+    &quot;schedule&quot;: { &quot;interval&quot;: &quot;5m&quot; },
+    &quot;severity&quot;: &quot;high&quot;,
+    &quot;risk_score&quot;: 73,
+    &quot;tags&quot;: [&quot;OWASP-API1&quot;, &quot;BOLA&quot;, &quot;Enumeration&quot;]
+  }
+}</code></pre>
+<h3 id="s-custom-detection-script">Custom Detection Script</h3>
+<pre tabindex="0"><code>#!/usr/bin/env python3
+&quot;&quot;&quot;API Enumeration Attack Detector
+
+Analyzes API access logs to detect enumeration patterns
+including BOLA, IDOR, and sequential ID probing.
+&quot;&quot;&quot;
+
+import re
+import sys
+import json
+from collections import defaultdict
+from datetime import datetime, timedelta
+from dataclasses import dataclass, field
+from typing import List, Dict, Optional
+
+@dataclass
+class AccessRecord:
+    timestamp: datetime
+    source_ip: str
+    user_id: Optional[str]
+    method: str
+    path: str
+    status_code: int
+    object_id: Optional[str] = None
+
+@dataclass
+class EnumerationAlert:
+    source_ip: str
+    user_id: Optional[str]
+    endpoint_pattern: str
+    unique_object_ids: int
+    total_requests: int
+    time_window_seconds: float
+    requests_per_second: float
+    auth_failure_ratio: float
+    severity: str
+    attack_type: str
+    sample_ids: List[str] = field(default_factory=list)
+
+class EnumerationDetector:
+    # Regex patterns for extracting object IDs from API paths
+    ID_PATTERNS = [
+        re.compile(r'/api/v\d+/(\w+)/(\d+)'),           # Numeric IDs
+        re.compile(r'/api/v\d+/(\w+)/([a-f0-9\-]{36})'), # UUIDs
+        re.compile(r'/api/v\d+/(\w+)/([a-zA-Z0-9]{20,})'), # Long alphanumeric IDs
+    ]
+
+    def __init__(self, time_window_minutes: int = 5,
+                 min_unique_ids: int = 15,
+                 max_requests_per_second: float = 5.0):
+        self.time_window = timedelta(minutes=time_window_minutes)
+        self.min_unique_ids = min_unique_ids
+        self.max_rps = max_requests_per_second
+        self.access_log: List[AccessRecord] = []
+
+    def parse_log_line(self, line: str) -&gt; Optional[AccessRecord]:
+        &quot;&quot;&quot;Parse a common log format line into an AccessRecord.&quot;&quot;&quot;
+        log_pattern = re.compile(
+            r'(?P&lt;ip&gt;[\d.]+)\s+\S+\s+(?P&lt;user&gt;\S+)\s+'
+            r'\[(?P&lt;time&gt;[^\]]+)\]\s+'
+            r'&quot;(?P&lt;method&gt;\w+)\s+(?P&lt;path&gt;\S+)\s+\S+&quot;\s+'
+            r'(?P&lt;status&gt;\d+)'
+        )
+        match = log_pattern.match(line)
+        if not match:
+            return None
+
+        path = match.group('path')
+        object_id = None
+        for pattern in self.ID_PATTERNS:
+            id_match = pattern.search(path)
+            if id_match:
+                object_id = id_match.group(2)
+                break
+
+        return AccessRecord(
+            timestamp=datetime.strptime(match.group('time'), '%d/%b/%Y:%H:%M:%S %z'),
+            source_ip=match.group('ip'),
+            user_id=match.group('user') if match.group('user') != '-' else None,
+            method=match.group('method'),
+            path=path,
+            status_code=int(match.group('status')),
+            object_id=object_id
+        )
+
+    def analyze(self, records: List[AccessRecord]) -&gt; List[EnumerationAlert]:
+        &quot;&quot;&quot;Analyze access records for enumeration patterns.&quot;&quot;&quot;
+        alerts = []
+
+        # Group by source IP and endpoint pattern
+        grouped = defaultdict(list)
+        for record in records:
+            if record.object_id:
+                # Normalize endpoint by removing the specific object ID
+                endpoint = re.sub(r'/[a-f0-9\-]{36}', '/{id}',
+                         re.sub(r'/\d+', '/{id}', record.path))
+                key = (record.source_ip, record.user_id, endpoint)
+                grouped[key].append(record)
+
+        for (src_ip, user_id, endpoint), records_group in grouped.items():
+            if len(records_group) &lt; self.min_unique_ids:
+                continue
+
+            # Sort by timestamp
+            records_group.sort(key=lambda r: r.timestamp)
+
+            # Analyze time windows
+            window_start = 0
+            for window_start in range(len(records_group)):
+                window_records = []
+                for r in records_group[window_start:]:
+                    if r.timestamp - records_group[window_start].timestamp &lt;= self.time_window:
+                        window_records.append(r)
+
+                unique_ids = set(r.object_id for r in window_records)
+                if len(unique_ids) &lt; self.min_unique_ids:
+                    continue
+
+                time_span = (window_records[-1].timestamp -
+                           window_records[0].timestamp).total_seconds()
+                rps = len(window_records) / max(time_span, 1)
+
+                auth_failures = sum(1 for r in window_records
+                                   if r.status_code in (401, 403))
+                failure_ratio = auth_failures / len(window_records)
+
+                # Determine severity
+                if len(unique_ids) &gt; 100:
+                    severity = &quot;critical&quot;
+                elif len(unique_ids) &gt; 50 or failure_ratio &gt; 0.5:
+                    severity = &quot;high&quot;
+                elif len(unique_ids) &gt; 20:
+                    severity = &quot;medium&quot;
+                else:
+                    severity = &quot;low&quot;
+
+                # Determine attack type
+                ids_list = sorted([r.object_id for r in window_records
+                                  if r.object_id and r.object_id.isdigit()])
+                is_sequential = self._check_sequential(ids_list)
+                attack_type = &quot;sequential_enumeration&quot; if is_sequential else &quot;random_enumeration&quot;
+
+                alert = EnumerationAlert(
+                    source_ip=src_ip,
+                    user_id=user_id,
+                    endpoint_pattern=endpoint,
+                    unique_object_ids=len(unique_ids),
+                    total_requests=len(window_records),
+                    time_window_seconds=time_span,
+                    requests_per_second=round(rps, 2),
+                    auth_failure_ratio=round(failure_ratio, 2),
+                    severity=severity,
+                    attack_type=attack_type,
+                    sample_ids=list(unique_ids)[:10]
+                )
+                alerts.append(alert)
+                break  # One alert per group
+
+        return alerts
+
+    def _check_sequential(self, ids: List[str]) -&gt; bool:
+        &quot;&quot;&quot;Check if numeric IDs follow a sequential pattern.&quot;&quot;&quot;
+        if len(ids) &lt; 5:
+            return False
+        try:
+            numeric_ids = sorted(int(i) for i in ids)
+            sequential_count = sum(
+                1 for i in range(1, len(numeric_ids))
+                if numeric_ids[i] - numeric_ids[i-1] &lt;= 2
+            )
+            return sequential_count / len(numeric_ids) &gt; 0.7
+        except ValueError:
+            return False
+
+
+def main():
+    detector = EnumerationDetector(
+        time_window_minutes=5,
+        min_unique_ids=15
+    )
+
+    log_file = sys.argv[1] if len(sys.argv) &gt; 1 else &quot;/var/log/api/access.log&quot;
+    records = []
+    with open(log_file, 'r') as f:
+        for line in f:
+            record = detector.parse_log_line(line.strip())
+            if record:
+                records.append(record)
+
+    alerts = detector.analyze(records)
+
+    if alerts:
+        print(f&quot;\n[!] {len(alerts)} enumeration attack(s) detected:\n&quot;)
+        for alert in alerts:
+            print(f&quot;  Source IP: {alert.source_ip}&quot;)
+            print(f&quot;  User ID: {alert.user_id}&quot;)
+            print(f&quot;  Endpoint: {alert.endpoint_pattern}&quot;)
+            print(f&quot;  Unique IDs Accessed: {alert.unique_object_ids}&quot;)
+            print(f&quot;  Requests/sec: {alert.requests_per_second}&quot;)
+            print(f&quot;  Auth Failure Ratio: {alert.auth_failure_ratio}&quot;)
+            print(f&quot;  Attack Type: {alert.attack_type}&quot;)
+            print(f&quot;  Severity: {alert.severity.upper()}&quot;)
+            print(f&quot;  Sample IDs: {alert.sample_ids}&quot;)
+            print()
+    else:
+        print(&quot;[+] No enumeration attacks detected.&quot;)
+
+
+if __name__ == &quot;__main__&quot;:
+    main()</code></pre>
+<h2 id="s-prevention-controls">Prevention Controls</h2>
+<h3 id="s-server-side-authorization-enforcement">Server-Side Authorization Enforcement</h3>
+<pre tabindex="0"><code># Always validate object ownership at the data layer
+def get_user_order(request, order_id):
+    order = Order.objects.get(id=order_id)
+    if order.user_id != request.user.id:
+        raise PermissionDenied(&quot;Not authorized to access this order&quot;)
+    return order</code></pre>
+<h3 id="s-use-unpredictable-identifiers">Use Unpredictable Identifiers</h3>
+<pre tabindex="0"><code>import uuid
+
+# Use UUIDs instead of sequential integers
+class Order(Model):
+    id = UUIDField(default=uuid.uuid4, primary_key=True)</code></pre>
+<h3 id="s-implement-rate-limiting-per-endpoint">Implement Rate Limiting Per Endpoint</h3>
+<pre tabindex="0"><code># Kong rate limiting per API route
+plugins:
+  - name: rate-limiting
+    config:
+      minute: 30
+      policy: redis
+      limit_by: credential</code></pre>
+<h2 id="s-references">References</h2>
+<ul>
+<li>OWASP API1:2023 Broken Object Level Authorization: <a href="https://owasp.org/API-Security/editions/2023/en/0xa1-broken-object-level-authorization/" rel="nofollow noopener">https://owasp.org/API-Security/editions/2023/en/0xa1-broken-object-level-authorization/</a></li>
+<li>Traceable.ai BOLA Deep Dive: <a href="https://www.traceable.ai/blog-post/a-deep-dive-on-the-most-critical-api-vulnerability----bola-broken-object-level-authorization" rel="nofollow noopener">https://www.traceable.ai/blog-post/a-deep-dive-on-the-most-critical-api-vulnerability----bola-broken-object-level-authorization</a></li>
+<li>Cequence BOLA Prevention: <a href="https://www.cequence.ai/solutions/bola-and-enumeration-attack-prevention/" rel="nofollow noopener">https://www.cequence.ai/solutions/bola-and-enumeration-attack-prevention/</a></li>
+<li>Cloudflare API Shield BOLA Detection: <a href="https://community.cloudflare.com/t/api-shield-new-bola-vulnerability-detection-for-api-shield/883021" rel="nofollow noopener">https://community.cloudflare.com/t/api-shield-new-bola-vulnerability-detection-for-api-shield/883021</a></li>
+<li>Sycope IDOR Detection via HTTP Traffic Analysis: <a href="https://www.sycope.com/post/idor-vulnerability-how-to-detect-an-attack-on-web-applications-through-http-traffic-analysis" rel="nofollow noopener">https://www.sycope.com/post/idor-vulnerability-how-to-detect-an-attack-on-web-applications-through-http-traffic-analysis</a></li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/api-security">API security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>detecting-api-enumeration-attacks</code></li>
+<li>MITRE ATT&amp;CK: T1595, T1595.002, T1046, T1190, T1087</li>
+<li>NIST CSF: PR.PS-01, ID.RA-01, PR.DS-10, DE.CM-01</li>
+<li><a href="/skills/detecting-api-enumeration-attacks/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/testing-api-for-broken-object-level-authorization">Testing API for Broken Object Level Authorization</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/implementing-api-security-testing-with-42crunch">Implementing API Security Testing with 42Crunch</a></li><li><a href="/wiki/guides/exploiting-idor-vulnerabilities">Exploiting IDOR Vulnerabilities</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/implementing-api-threat-protection-with-apigee">Implementing API Threat Protection with Apigee</a></li><li><a href="/wiki/guides/enumerating-cloud-with-cloudfox">Enumerating Cloud with CloudFox</a> <span class="badge">Authorized testing</span></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

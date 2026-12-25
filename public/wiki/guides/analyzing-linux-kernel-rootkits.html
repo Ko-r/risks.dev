@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Analyzing Linux Kernel Rootkits | risks.dev</title>
+<meta name="description" content="Detect kernel-level rootkits in Linux memory dumps using Volatility3 linux plugins (check_syscall, lsmod, hidden_modules), rkhunter system scanning,...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/analyzing-linux-kernel-rootkits">
+<meta property="og:title" content="Analyzing Linux Kernel Rootkits | risks.dev">
+<meta property="og:description" content="Detect kernel-level rootkits in Linux memory dumps using Volatility3 linux plugins (check_syscall, lsmod, hidden_modules), rkhunter system scanning,...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/analyzing-linux-kernel-rootkits">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/digital-forensics">Digital forensics</a></nav>
+<h1>Analyzing Linux Kernel Rootkits</h1>
+<p class="lead">Detect kernel-level rootkits in Linux memory dumps using Volatility3 linux plugins (check_syscall, lsmod, hidden_modules), rkhunter system scanning, and /proc vs /sys discrepancy analysis to identify hooked syscalls, hidden kernel modules, and tampered system structures.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-steps">Steps</a></li><li><a href="#s-expected-output">Expected Output</a></li><li><a href="#s-example-output">Example Output</a></li></ul></details>
+<h2 id="s-overview">Overview</h2>
+<p>Linux kernel rootkits operate at ring 0, modifying kernel data structures to hide processes, files, network connections, and kernel modules from userspace tools. Detection requires either memory forensics (analyzing physical memory dumps with Volatility3) or cross-view analysis (comparing /proc, /sys, and kernel data structures for inconsistencies). This skill covers using Volatility3 Linux plugins to detect syscall table hooks, hidden kernel modules, and modified function pointers, supplemented by live system scanning with rkhunter and chkrootkit.</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When investigating security incidents that require analyzing linux kernel rootkits</li>
+<li>When building detection rules or threat hunting queries for this domain</li>
+<li>When SOC analysts need structured procedures for this analysis type</li>
+<li>When validating security monitoring coverage for related attack techniques</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Volatility3 installed (pip install volatility3)</li>
+<li>Linux memory dump (acquired via LiME, AVML, or /proc/kcore)</li>
+<li>Volatility3 Linux symbol table (ISF) matching the target kernel version</li>
+<li>rkhunter and chkrootkit for live system scanning</li>
+<li>Reference known-good kernel image for comparison</li>
+</ul>
+<h2 id="s-steps">Steps</h2>
+<h3 id="s-step-1-acquire-memory-dump">Step 1: Acquire Memory Dump</h3>
+<p>Capture Linux physical memory using LiME kernel module or AVML for cloud instances.</p>
+<h3 id="s-step-2-analyze-with-volatility3">Step 2: Analyze with Volatility3</h3>
+<p>Run linux.check_syscall, linux.lsmod, linux.hidden_modules, and linux.check_idt plugins to detect rootkit artifacts.</p>
+<h3 id="s-step-3-cross-view-analysis">Step 3: Cross-View Analysis</h3>
+<p>Compare module lists from /proc/modules, lsmod, and /sys/module to identify modules hidden from one view but present in another.</p>
+<h3 id="s-step-4-live-system-scanning">Step 4: Live System Scanning</h3>
+<p>Run rkhunter and chkrootkit to detect known rootkit signatures, suspicious files, and modified system binaries.</p>
+<h2 id="s-expected-output">Expected Output</h2>
+<p>JSON report containing detected syscall hooks, hidden kernel modules, modified IDT entries, suspicious /proc discrepancies, and rkhunter findings.</p>
+<h2 id="s-example-output">Example Output</h2>
+<pre tabindex="0"><code>$ sudo python3 rootkit_analyzer.py --memory /evidence/linux-mem.lime --profile Ubuntu2204
+
+Linux Kernel Rootkit Analysis Report
+=====================================
+Memory Image: /evidence/linux-mem.lime
+Kernel Version: 5.15.0-91-generic (Ubuntu 22.04 LTS)
+Analysis Time: 2024-01-18 09:15:32 UTC
+
+[+] Scanning syscall table for hooks...
+    Syscall Table Base: 0xffffffff82200300
+    Total syscalls checked: 449
+
+    HOOKED SYSCALLS DETECTED:
+    ┌─────────┬──────────────────┬──────────────────────┬──────────────────────┐
+    │ NR      │ Syscall          │ Expected Address     │ Current Address      │
+    ├─────────┼──────────────────┼──────────────────────┼──────────────────────┤
+    │ 0       │ sys_read         │ 0xffffffff8139a0e0   │ 0xffffffffc0a12000   │
+    │ 2       │ sys_open         │ 0xffffffff8139b340   │ 0xffffffffc0a12180   │
+    │ 78      │ sys_getdents64   │ 0xffffffff813f5210   │ 0xffffffffc0a12300   │
+    │ 62      │ sys_kill         │ 0xffffffff8110c4a0   │ 0xffffffffc0a12480   │
+    └─────────┴──────────────────┴──────────────────────┴──────────────────────┘
+    WARNING: 4 syscall hooks detected - rootkit behavior confirmed
+
+[+] Checking for hidden kernel modules...
+    Loaded modules (lsmod):         147
+    Modules in kobject list:        149
+    HIDDEN MODULES:
+      - &quot;netfilter_helper&quot; at 0xffffffffc0a10000 (size: 12288)
+      - &quot;kworker_sched&quot;    at 0xffffffffc0a14000 (size: 8192)
+
+[+] Scanning /proc for discrepancies...
+    Processes in task_struct list: 234
+    Processes visible in /proc:   231
+    HIDDEN PROCESSES:
+      - PID 31337  cmd: &quot;[kworker/0:3]&quot;   (disguised as kernel thread)
+      - PID 31442  cmd: &quot;rsyslogd&quot;         (fake, real rsyslogd is PID 892)
+      - PID 31500  cmd: &quot;&quot;                 (unnamed process)
+
+[+] Checking IDT entries...
+    IDT entries scanned: 256
+    Modified entries: 0 (clean)
+
+[+] Running rkhunter scan...
+    Checking for known rootkits:        68 variants checked
+    Diamorphine rootkit:                WARNING - signatures match
+    System binary checks:
+      /usr/bin/ps:     MODIFIED (SHA-256 mismatch)
+      /usr/bin/netstat: MODIFIED (SHA-256 mismatch)
+      /usr/bin/ls:     MODIFIED (SHA-256 mismatch)
+      /usr/sbin/ss:    OK
+
+[+] Network analysis...
+    Hidden connections (not in /proc/net/tcp):
+      ESTABLISHED  0.0.0.0:0 -&gt; 198.51.100.47:4443 (PID 31337)
+      ESTABLISHED  0.0.0.0:0 -&gt; 198.51.100.47:8080 (PID 31442)
+
+Summary:
+  Rootkit Type:         Loadable Kernel Module (LKM)
+  Probable Family:      Diamorphine variant
+  Syscall Hooks:        4 (read, open, getdents64, kill)
+  Hidden Modules:       2
+  Hidden Processes:     3
+  Hidden Connections:   2 (C2: 198.51.100.47)
+  Modified Binaries:    3 (/usr/bin/ps, netstat, ls)
+  Risk Level:           CRITICAL</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/digital-forensics">Digital forensics</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>analyzing-linux-kernel-rootkits</code></li>
+<li>MITRE ATT&amp;CK: T1014, T1547.006, T1564.001</li>
+<li>NIST CSF: RS.AN-03, DE.AE-02, RS.MA-01</li>
+<li><a href="/skills/analyzing-linux-kernel-rootkits/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/analyzing-heap-spray-exploitation">Analyzing Heap Spray Exploitation</a></li><li><a href="/wiki/guides/performing-memory-forensics-with-volatility3-plugins">Performing Memory Forensics with Volatility3 Plugins</a></li><li><a href="/wiki/guides/detecting-rootkit-activity">Detecting Rootkit Activity</a></li><li><a href="/wiki/guides/analyzing-bootkit-and-rootkit-samples">Analyzing Bootkit and Rootkit Samples</a></li><li><a href="/wiki/guides/analyzing-linux-elf-malware">Analyzing Linux ELF Malware</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

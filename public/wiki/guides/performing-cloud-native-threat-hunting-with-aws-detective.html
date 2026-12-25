@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Performing Cloud-Native Threat Hunting with AWS Detective | risks.dev</title>
+<meta name="description" content="Investigate AWS security incidents using Amazon Detective's behavior graphs, built from CloudTrail, VPC Flow Logs, GuardDuty, and EKS audit logs, to...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/performing-cloud-native-threat-hunting-with-aws-detective">
+<meta property="og:title" content="Performing Cloud-Native Threat Hunting with AWS Detective | risks.dev">
+<meta property="og:description" content="Investigate AWS security incidents using Amazon Detective's behavior graphs, built from CloudTrail, VPC Flow Logs, GuardDuty, and EKS audit logs, to...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/performing-cloud-native-threat-hunting-with-aws-detective">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/cloud-security">Cloud security</a></nav>
+<h1>Performing Cloud-Native Threat Hunting with AWS Detective</h1>
+<p class="lead">Investigate AWS security incidents using Amazon Detective's behavior graphs, built from CloudTrail, VPC Flow Logs, GuardDuty, and EKS audit logs, to trace entity timelines and profile IAM users, roles, EC2 instances, and IP addresses for lateral movement. Use when triaging GuardDuty findings, investigating a suspected AWS compromise, or reconstructing an attacker's activity timeline across AWS accounts.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-steps">Steps</a></li><li><a href="#s-expected-output">Expected Output</a></li><li><a href="#s-verification">Verification</a></li></ul></details>
+<h2 id="s-overview">Overview</h2>
+<p>AWS Detective automatically collects and analyzes log data from AWS CloudTrail, VPC Flow Logs, GuardDuty findings, and EKS audit logs to build interactive behavior graphs. These graphs enable security analysts to investigate entities (IAM users, roles, IP addresses, EC2 instances) across time, identify anomalous API calls, detect lateral movement between accounts, and correlate GuardDuty findings into coherent attack narratives — all without manual log parsing.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>AWS account with Detective enabled (requires GuardDuty active for 48+ hours)</li>
+<li>AWS CLI v2 configured with appropriate IAM permissions (<code>detective:*</code>, <code>guardduty:List*</code>)</li>
+<li>Python 3.9+ with boto3</li>
+<li>IAM policy: <code>AmazonDetectiveFullAccess</code> or custom policy with <code>detective:SearchGraph</code>, <code>detective:GetInvestigation</code>, <code>detective:ListIndicators</code></li>
+</ul>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Concept</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>Behavior Graph</strong></td>
+<td>Data structure linking CloudTrail, VPC Flow, GuardDuty, and EKS logs for an account/region</td>
+</tr>
+<tr>
+<td><strong>Entity</strong></td>
+<td>Investigable object: IAM user, IAM role, EC2 instance, IP address, S3 bucket, EKS cluster</td>
+</tr>
+<tr>
+<td><strong>Finding Group</strong></td>
+<td>Correlated set of GuardDuty findings linked to the same attack campaign</td>
+</tr>
+<tr>
+<td><strong>Entity Profile</strong></td>
+<td>Timeline of API calls, network connections, and resource access for a specific entity</td>
+</tr>
+<tr>
+<td><strong>Scope Time</strong></td>
+<td>Investigation window (default 24h, max 1 year) for behavioral analysis</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-steps">Steps</h2>
+<h3 id="s-step-1-list-available-behavior-graphs">Step 1: List Available Behavior Graphs</h3>
+<pre tabindex="0"><code>aws detective list-graphs --output table</code></pre>
+<h3 id="s-step-2-investigate-a-suspicious-iam-user">Step 2: Investigate a Suspicious IAM User</h3>
+<pre tabindex="0"><code># Get entity profile for an IAM user
+aws detective get-investigation \
+  --graph-arn arn:aws:detective:us-east-1:123456789012:graph:a1b2c3d4 \
+  --investigation-id 000000000000000000001</code></pre>
+<h3 id="s-step-3-search-entities-programmatically">Step 3: Search Entities Programmatically</h3>
+<pre tabindex="0"><code>#!/usr/bin/env python3
+&quot;&quot;&quot;Search AWS Detective for suspicious entities.&quot;&quot;&quot;
+import boto3
+import json
+from datetime import datetime, timedelta
+
+detective = boto3.client('detective')
+
+def list_behavior_graphs():
+    &quot;&quot;&quot;List all Detective behavior graphs.&quot;&quot;&quot;
+    response = detective.list_graphs()
+    return response.get('GraphList', [])
+
+def get_investigation_indicators(graph_arn, investigation_id, max_results=50):
+    &quot;&quot;&quot;Get indicators for a specific investigation.&quot;&quot;&quot;
+    response = detective.list_indicators(
+        GraphArn=graph_arn,
+        InvestigationId=investigation_id,
+        MaxResults=max_results
+    )
+    return response.get('Indicators', [])
+
+def investigate_guardduty_findings(graph_arn):
+    &quot;&quot;&quot;List high-severity investigations correlated by Detective.&quot;&quot;&quot;
+    response = detective.list_investigations(
+        GraphArn=graph_arn,
+        FilterCriteria={
+            'Severity': {'Value': 'CRITICAL'},
+            'Status': {'Value': 'RUNNING'}
+        },
+        MaxResults=20
+    )
+
+    for investigation in response.get('InvestigationDetails', []):
+        print(f&quot;Investigation: {investigation['InvestigationId']}&quot;)
+        print(f&quot;  Entity: {investigation['EntityArn']}&quot;)
+        print(f&quot;  Status: {investigation['Status']}&quot;)
+        print(f&quot;  Severity: {investigation['Severity']}&quot;)
+        print(f&quot;  Created: {investigation['CreatedTime']}&quot;)
+        print()
+
+if __name__ == &quot;__main__&quot;:
+    graphs = list_behavior_graphs()
+    for graph in graphs:
+        print(f&quot;Graph: {graph['Arn']}&quot;)
+        investigate_guardduty_findings(graph['Arn'])</code></pre>
+<h3 id="s-step-4-analyze-finding-groups-for-attack-campaigns">Step 4: Analyze Finding Groups for Attack Campaigns</h3>
+<pre tabindex="0"><code># List investigations with high severity
+aws detective list-investigations \
+  --graph-arn arn:aws:detective:us-east-1:123456789012:graph:a1b2c3d4 \
+  --filter-criteria '{&quot;Severity&quot;:{&quot;Value&quot;:&quot;HIGH&quot;}}' \
+  --max-results 10</code></pre>
+<h3 id="s-step-5-check-entity-indicators">Step 5: Check Entity Indicators</h3>
+<pre tabindex="0"><code># Get indicators for a specific investigation
+aws detective list-indicators \
+  --graph-arn arn:aws:detective:us-east-1:123456789012:graph:a1b2c3d4 \
+  --investigation-id 000000000000000000001 \
+  --max-results 50</code></pre>
+<h2 id="s-expected-output">Expected Output</h2>
+<p>The <code>list-investigations</code> command returns investigation metadata:</p>
+<pre tabindex="0"><code>{
+  &quot;InvestigationDetails&quot;: [
+    {
+      &quot;InvestigationId&quot;: &quot;000000000000000000001&quot;,
+      &quot;Severity&quot;: &quot;CRITICAL&quot;,
+      &quot;Status&quot;: &quot;RUNNING&quot;,
+      &quot;State&quot;: &quot;ACTIVE&quot;,
+      &quot;EntityArn&quot;: &quot;arn:aws:iam::123456789012:user/suspicious-user&quot;,
+      &quot;EntityType&quot;: &quot;IAM_USER&quot;,
+      &quot;CreatedTime&quot;: &quot;2026-03-15T14:30:00Z&quot;
+    }
+  ]
+}</code></pre>
+<p>Indicators are retrieved separately via <code>list-indicators</code> and include types such as <code>TTP_OBSERVED</code>, <code>IMPOSSIBLE_TRAVEL</code>, <code>FLAGGED_IP_ADDRESS</code>, <code>NEW_GEOLOCATION</code>, <code>NEW_ASO</code>, <code>NEW_USER_AGENT</code>, <code>RELATED_FINDING</code>, and <code>RELATED_FINDING_GROUP</code>.</p>
+<h2 id="s-verification">Verification</h2>
+<ol>
+<li>Confirm behavior graph has data: <code>aws detective list-graphs</code> returns non-empty list</li>
+<li>Validate investigation results contain entity timelines with API call sequences</li>
+<li>Cross-reference Detective findings with raw CloudTrail logs for accuracy</li>
+<li>Verify finding group correlations match manual investigation conclusions</li>
+<li>Confirm automated alerts trigger for HIGH/CRITICAL severity investigations</li>
+</ol>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/cloud-security">Cloud security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>performing-cloud-native-threat-hunting-with-aws-detective</code></li>
+<li>MITRE ATT&amp;CK: T1078.004, T1530, T1537, T1580, T1071</li>
+<li>NIST CSF: PR.IR-01, ID.AM-08, GV.SC-06, DE.CM-01</li>
+<li><a href="/skills/performing-cloud-native-threat-hunting-with-aws-detective/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/detecting-s3-data-exfiltration-attempts">Detecting S3 Data Exfiltration Attempts</a></li><li><a href="/wiki/guides/detecting-aws-guardduty-findings-automation">Detecting AWS GuardDuty Findings Automation</a></li><li><a href="/wiki/guides/detecting-compromised-cloud-credentials">Detecting Compromised Cloud Credentials</a></li><li><a href="/wiki/guides/analyzing-linux-system-artifacts">Analyzing Linux System Artifacts</a></li><li><a href="/wiki/guides/building-incident-timeline-with-timesketch">Building Incident Timeline with Timesketch</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

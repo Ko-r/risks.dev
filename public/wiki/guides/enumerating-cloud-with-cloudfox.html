@@ -1,0 +1,280 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Enumerating Cloud with CloudFox | risks.dev</title>
+<meta name="description" content="Run CloudFox's read-only Describe/List/Get enumeration (all-checks, role-trusts, secrets, endpoints, and permissions commands) to map AWS and Azure...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/enumerating-cloud-with-cloudfox">
+<meta property="og:title" content="Enumerating Cloud with CloudFox | risks.dev">
+<meta property="og:description" content="Run CloudFox's read-only Describe/List/Get enumeration (all-checks, role-trusts, secrets, endpoints, and permissions commands) to map AWS and Azure...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/enumerating-cloud-with-cloudfox">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/cloud-security">Cloud security</a></nav>
+<h1>Enumerating Cloud with CloudFox</h1>
+<p class="lead">Run CloudFox's read-only Describe/List/Get enumeration (all-checks, role-trusts, secrets, endpoints, and permissions commands) to map AWS and Azure attack paths and surface exploitable misconfigurations. Use immediately after obtaining a cloud credential to build situational awareness, find exposed resources and secrets, or map sts:AssumeRole trust relationships for lateral-movement/privilege-escalation planning.</p>
+<p class="notice"><strong>Authorized testing only.</strong> This guide covers attack or security testing techniques. Use it only on systems you own or have written permission to test.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-objectives">Objectives</a></li><li><a href="#s-mitre-att-ck-mapping">MITRE ATT&amp;CK Mapping</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-tools-and-resources">Tools and Resources</a></li><li><a href="#s-opsec-and-detection-considerations">OPSEC and Detection Considerations</a></li><li><a href="#s-recommended-operator-workflow">Recommended Operator Workflow</a></li><li><a href="#s-high-value-command-reference">High-Value Command Reference</a></li><li><a href="#s-validation-criteria">Validation Criteria</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> This guide mentions helper files that aren&#39;t included here. Get them from the <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills/tree/87435c9b130524649ac81fbc06a886d074600ba5/skills/enumerating-cloud-with-cloudfox" rel="nofollow noopener">original library</a>, and review any script before you run it.</p>
+</blockquote>
+<blockquote>
+<p><strong>Legal Notice:</strong> This skill is for authorized cloud penetration testing and assessment only. CloudFox makes read/describe API calls against the cloud account whose credentials you supply. Run it ONLY against accounts you own or are authorized to test under a signed scope. Although CloudFox is read-only by design, the enumeration it performs is reconnaissance against a live environment and must be in scope.</p>
+</blockquote>
+<h2 id="s-overview">Overview</h2>
+<p>CloudFox is an open-source command-line tool from Bishop Fox that helps penetration testers and red teamers gain <em>situational awareness</em> in unfamiliar cloud environments. Where tools like ScoutSuite focus on a defender-style configuration audit, CloudFox is built from the attacker&#39;s perspective: it answers questions like &quot;what are the most attackable secrets, endpoints, and instances in this account, and what can the identity I just compromised actually reach?&quot; It is read-only — it only performs <code>Describe</code>/<code>List</code>/<code>Get</code> style calls — and writes its findings to per-command CSV/TXT/loot files plus a combined report directory, so output can be triaged offline.</p>
+<p>CloudFox covers AWS most deeply (30+ commands) and supports Azure. The workhorse is <code>cloudfox aws all-checks</code>, which runs the full battery of enumeration commands with sensible defaults: inventory, internet-reachable <code>endpoints</code>, EC2 <code>instances</code> (with IPs and instance-profile roles), <code>iam-simulator</code> and <code>permissions</code> for IAM analysis, <code>principals</code>, <code>secrets</code> from Secrets Manager/SSM, <code>buckets</code>, <code>role-trusts</code> (which identities can assume which roles — a core attack-path primitive), <code>access-keys</code>, <code>route53</code>, <code>ecr</code>, <code>lambda</code>, and more. CloudFox also emits ready-to-run command suggestions (e.g. <code>aws s3 ls</code> lines, <code>aws ssm start-session</code> lines) in its &quot;loot&quot; files so an operator can pivot immediately.</p>
+<p>This skill covers installing CloudFox, authenticating to AWS and Azure, running targeted and full enumeration, interpreting the high-value outputs (role-trusts, secrets, endpoints), and feeding the results into attack-path planning. Source: github.com/BishopFox/cloudfox.</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>Establishing situational awareness immediately after compromising a cloud credential</li>
+<li>Quickly identifying internet-exposed endpoints, instances, and exposed secrets</li>
+<li>Mapping <code>sts:AssumeRole</code> trust relationships to plan lateral movement / privesc</li>
+<li>Triaging an unfamiliar AWS or Azure account during an authorized assessment</li>
+<li>Producing attacker-centric inventory artifacts that complement a defensive audit</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>CloudFox installed:<pre tabindex="0"><code># Homebrew
+brew install cloudfox
+# Go (1.21+)
+go install github.com/BishopFox/cloudfox@latest
+# or download a release binary from GitHub and chmod +x</code></pre>
+</li>
+<li>Valid cloud credentials in scope:<pre tabindex="0"><code># AWS — configure a named profile and verify
+aws configure --profile assess
+aws sts get-caller-identity --profile assess
+
+# Azure
+az login
+az account show</code></pre>
+</li>
+<li>A signed authorization / Rules of Engagement defining the in-scope accounts</li>
+<li><code>awscli</code> (AWS) and/or <code>azure-cli</code> (Azure) installed for credential setup and follow-up</li>
+</ul>
+<h2 id="s-objectives">Objectives</h2>
+<ul>
+<li>Install CloudFox and confirm cloud credentials</li>
+<li>Run full and targeted enumeration across AWS and Azure</li>
+<li>Identify internet-reachable endpoints, instances, and exposed secrets</li>
+<li>Enumerate IAM principals, permissions, and role-trust attack paths</li>
+<li>Triage CloudFox loot files for immediate pivot commands</li>
+<li>Export findings to a structured output directory for reporting</li>
+</ul>
+<h2 id="s-mitre-att-ck-mapping">MITRE ATT&amp;CK Mapping</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>ID</th>
+<th>Name</th>
+<th>Use in this skill</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>T1526</td>
+<td>Cloud Service Discovery</td>
+<td>CloudFox enumerates the available cloud services and resources in an account</td>
+</tr>
+<tr>
+<td>T1580</td>
+<td>Cloud Infrastructure Discovery</td>
+<td><code>inventory</code>, <code>instances</code>, <code>buckets</code> map the infrastructure footprint</td>
+</tr>
+<tr>
+<td>T1087.004</td>
+<td>Account Discovery: Cloud Account</td>
+<td><code>principals</code>, <code>access-keys</code> enumerate cloud identities</td>
+</tr>
+<tr>
+<td>T1069.003</td>
+<td>Permission Groups Discovery: Cloud Groups</td>
+<td><code>permissions</code>, <code>iam-simulator</code>, <code>role-trusts</code> reveal entitlements</td>
+</tr>
+<tr>
+<td>T1538</td>
+<td>Cloud Service Dashboard</td>
+<td>Aggregated situational-awareness reporting across services</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-1-confirm-the-identity-and-run-all-aws-checks">1. Confirm the identity and run all AWS checks</h3>
+<pre tabindex="0"><code>aws sts get-caller-identity --profile assess
+cloudfox aws --profile assess all-checks -o ./loot</code></pre>
+<h3 id="s-2-inventory-the-account-footprint">2. Inventory the account footprint</h3>
+<pre tabindex="0"><code>cloudfox aws --profile assess inventory</code></pre>
+<h3 id="s-3-find-internet-reachable-endpoints-and-exposed-instances">3. Find internet-reachable endpoints and exposed instances</h3>
+<pre tabindex="0"><code>cloudfox aws --profile assess endpoints
+cloudfox aws --profile assess instances</code></pre>
+<h3 id="s-4-enumerate-iam-principals-permissions-and-role-trust-attack-paths">4. Enumerate IAM principals, permissions, and role-trust attack paths</h3>
+<p><code>role-trusts</code> is the key lateral-movement primitive — it shows who can assume what.</p>
+<pre tabindex="0"><code>cloudfox aws --profile assess principals
+cloudfox aws --profile assess permissions
+cloudfox aws --profile assess role-trusts
+cloudfox aws --profile assess access-keys</code></pre>
+<h3 id="s-5-hunt-for-exposed-secrets">5. Hunt for exposed secrets</h3>
+<pre tabindex="0"><code>cloudfox aws --profile assess secrets</code></pre>
+<h3 id="s-6-enumerate-storage-registries-and-serverless">6. Enumerate storage, registries, and serverless</h3>
+<pre tabindex="0"><code>cloudfox aws --profile assess buckets
+cloudfox aws --profile assess ecr
+cloudfox aws --profile assess lambda
+cloudfox aws --profile assess route53</code></pre>
+<h3 id="s-7-use-iam-simulator-to-confirm-what-a-principal-can-do">7. Use IAM simulator to confirm what a principal can do</h3>
+<pre tabindex="0"><code>cloudfox aws --profile assess iam-simulator</code></pre>
+<h3 id="s-8-enumerate-azure">8. Enumerate Azure</h3>
+<p>CloudFox Azure works against the subscriptions the <code>az</code> session can see.</p>
+<pre tabindex="0"><code>cloudfox azure inventory --outdir ./azure-loot
+cloudfox azure rbac
+cloudfox azure storage
+cloudfox azure vms</code></pre>
+<h3 id="s-9-triage-the-loot">9. Triage the loot</h3>
+<p>CloudFox writes per-command CSV/TXT plus a <code>loot</code> directory of pivot commands.</p>
+<pre tabindex="0"><code>ls -R ./loot/cloudfox-output/
+# Loot files contain ready-to-run follow-ups, e.g. aws s3 ls / ssm start-session lines</code></pre>
+<p>See <code>scripts/agent.py</code> to run a curated set of commands and summarize output files.</p>
+<h2 id="s-tools-and-resources">Tools and Resources</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Resource</th>
+<th>Purpose</th>
+<th>Link</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>CloudFox GitHub</td>
+<td>Source, releases, full command list</td>
+<td><a href="https://github.com/BishopFox/cloudfox" rel="nofollow noopener">https://github.com/BishopFox/cloudfox</a></td>
+</tr>
+<tr>
+<td>CloudFox docs/wiki</td>
+<td>Per-command output explanations</td>
+<td><a href="https://github.com/BishopFox/cloudfox/wiki" rel="nofollow noopener">https://github.com/BishopFox/cloudfox/wiki</a></td>
+</tr>
+<tr>
+<td>Bishop Fox CloudFox blog</td>
+<td>Design and usage walkthrough</td>
+<td><a href="https://bishopfox.com/blog/introducing-cloudfox" rel="nofollow noopener">https://bishopfox.com/blog/introducing-cloudfox</a></td>
+</tr>
+<tr>
+<td>AWS CLI reference</td>
+<td>Follow-up exploitation commands</td>
+<td><a href="https://docs.aws.amazon.com/cli/latest/reference/" rel="nofollow noopener">https://docs.aws.amazon.com/cli/latest/reference/</a></td>
+</tr>
+<tr>
+<td>Pacu</td>
+<td>Active exploitation after enumeration</td>
+<td><a href="https://github.com/RhinoSecurityLabs/pacu" rel="nofollow noopener">https://github.com/RhinoSecurityLabs/pacu</a></td>
+</tr>
+</tbody></table></div>
+<h2 id="s-opsec-and-detection-considerations">OPSEC and Detection Considerations</h2>
+<p>CloudFox is read-only, but its enumeration is far from silent. Each command issues
+many <code>Describe*</code>/<code>List*</code>/<code>Get*</code> API calls in a short burst, which is highly visible
+to defenders:</p>
+<ul>
+<li><strong>CloudTrail</strong> records every read call. A spike of <code>iam:ListUsers</code>, <code>iam:ListRoles</code>,
+<code>secretsmanager:ListSecrets</code>, <code>ec2:DescribeInstances</code>, and <code>sts:GetCallerIdentity</code>
+from one principal within seconds is a strong enumeration signal.</li>
+<li><strong>GuardDuty</strong> finding types such as <code>Discovery:IAMUser/AnomalousBehavior</code> and
+<code>Discovery:S3/MaliciousIPCaller</code> can fire on this burst pattern.</li>
+<li>Defenders should baseline normal API-call rates per principal and alert on
+enumeration bursts, especially from new IPs/ASNs or newly created credentials.</li>
+</ul>
+<p>For an authorized assessment, document the source IP and timestamp of CloudFox runs
+so the blue team can correlate, and prefer running from an in-scope, attributable host.</p>
+<h2 id="s-recommended-operator-workflow">Recommended Operator Workflow</h2>
+<ol>
+<li>Run <code>all-checks</code> once to populate the full output directory.</li>
+<li>Open <code>role-trusts</code> first — it reveals the assume-role graph for lateral movement.</li>
+<li>Cross-reference <code>secrets</code> and <code>env-vars</code> for credentials that unlock new principals.</li>
+<li>Use <code>endpoints</code> + <code>instances</code> to map externally reachable attack surface.</li>
+<li>Feed confirmed assume-role / privesc candidates into Pacu for active exploitation.</li>
+</ol>
+<h2 id="s-high-value-command-reference">High-Value Command Reference</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Command</th>
+<th>Why it matters</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>all-checks</code></td>
+<td>Runs the full enumeration battery with defaults</td>
+</tr>
+<tr>
+<td><code>role-trusts</code></td>
+<td>Maps assume-role paths — core for lateral movement/privesc</td>
+</tr>
+<tr>
+<td><code>endpoints</code></td>
+<td>Surfaces internet-reachable attack surface</td>
+</tr>
+<tr>
+<td><code>secrets</code></td>
+<td>Exposes credentials in Secrets Manager / SSM</td>
+</tr>
+<tr>
+<td><code>permissions</code></td>
+<td>Lists effective IAM permissions per principal</td>
+</tr>
+<tr>
+<td><code>instances</code></td>
+<td>EC2 with IPs and attached instance-profile roles</td>
+</tr>
+<tr>
+<td><code>access-keys</code></td>
+<td>Active access keys (potential credential targets)</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-validation-criteria">Validation Criteria</h2>
+<ul>
+<li><input disabled="" type="checkbox"> CloudFox installed and runs <code>cloudfox aws --help</code></li>
+<li><input disabled="" type="checkbox"> Cloud credentials confirmed via <code>sts get-caller-identity</code> / <code>az account show</code></li>
+<li><input disabled="" type="checkbox"> <code>all-checks</code> completed and output directory populated</li>
+<li><input disabled="" type="checkbox"> Internet-reachable endpoints and instances identified</li>
+<li><input disabled="" type="checkbox"> IAM principals, permissions, and role-trusts enumerated</li>
+<li><input disabled="" type="checkbox"> Exposed secrets located and documented</li>
+<li><input disabled="" type="checkbox"> Azure enumeration run (if Azure in scope)</li>
+<li><input disabled="" type="checkbox"> Loot files triaged for pivot opportunities</li>
+<li><input disabled="" type="checkbox"> Findings exported to a structured directory for reporting</li>
+<li><input disabled="" type="checkbox"> Enumeration confirmed to stay within authorized scope</li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/cloud-security">Cloud security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>enumerating-cloud-with-cloudfox</code></li>
+<li>MITRE ATT&amp;CK: T1526</li>
+<li>NIST CSF: ID.AM-03</li>
+<li>Tools: <a href="/wiki/security-tools#t-cloudfox-github">CloudFox GitHub</a>, <a href="/wiki/security-tools#t-cloudfox-docs-wiki">CloudFox docs/wiki</a>, <a href="/wiki/security-tools#t-bishop-fox-cloudfox-blog">Bishop Fox CloudFox blog</a>, <a href="/wiki/security-tools#t-aws-cli-reference">AWS CLI reference</a>, <a href="/wiki/security-tools#t-pacu">Pacu</a></li>
+<li><a href="/skills/enumerating-cloud-with-cloudfox/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/exploiting-aws-with-pacu">Exploiting AWS with Pacu</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/building-incident-response-dashboard">Building Incident Response Dashboard</a></li><li><a href="/wiki/guides/performing-aws-account-enumeration-with-scout-suite">Performing AWS Account Enumeration with ScoutSuite</a></li><li><a href="/wiki/guides/auditing-kubernetes-rbac-privilege-escalation">Auditing Kubernetes RBAC Privilege Escalation</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/conducting-internal-reconnaissance-with-bloodhound-ce">Conducting Internal Reconnaissance with BloodHound CE</a> <span class="badge">Authorized testing</span></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

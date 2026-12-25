@@ -1,0 +1,281 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Detecting Misconfigured Azure Storage | risks.dev</title>
+<meta name="description" content="Audit Azure Storage accounts for public blob containers, missing encryption, overly permissive SAS tokens, disabled logging, and network access...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/detecting-misconfigured-azure-storage">
+<meta property="og:title" content="Detecting Misconfigured Azure Storage | risks.dev">
+<meta property="og:description" content="Audit Azure Storage accounts for public blob containers, missing encryption, overly permissive SAS tokens, disabled logging, and network access...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/detecting-misconfigured-azure-storage">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/cloud-security">Cloud security</a></nav>
+<h1>Detecting Misconfigured Azure Storage</h1>
+<p class="lead">Audit Azure Storage accounts for public blob containers, missing encryption, overly permissive SAS tokens, disabled logging, and network access violations using Azure CLI, PowerShell, and Microsoft Defender for Storage. Use for storage security audits across subscriptions, responding to Defender for Storage anonymous-access alerts, verifying compliance controls, or setting security baselines when onboarding a subscription.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 18, 2026: added approval warnings, and moved the replacement for public access ahead of turning it off.</p>
+</blockquote>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When performing a security audit of Azure Storage accounts across subscriptions</li>
+<li>When responding to Microsoft Defender for Storage alerts about anonymous access or data exfiltration</li>
+<li>When compliance requires verification of encryption, network restrictions, and access logging</li>
+<li>When investigating potential data exposure through publicly accessible blob containers</li>
+<li>When onboarding Azure subscriptions and establishing storage security baselines</li>
+</ul>
+<p><strong>Do not use</strong> for Azure SQL or Cosmos DB security auditing (use dedicated database security tools), for real-time threat detection on storage operations (use Defender for Storage), or for Azure Files or Data Lake Gen2 specific auditing without adapting the checks.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Azure CLI installed and authenticated (<code>az login</code>) with Reader and Storage Account Contributor roles</li>
+<li>Az PowerShell module installed for advanced queries (<code>Install-Module Az.Storage</code>)</li>
+<li>Microsoft Defender for Storage enabled for threat detection</li>
+<li>Access to Azure Resource Graph for cross-subscription queries</li>
+<li>ScoutSuite or Prowler Azure provider for automated assessment</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-enumerate-all-storage-accounts-and-basic-configuration">Step 1: Enumerate All Storage Accounts and Basic Configuration</h3>
+<p>List all storage accounts across subscriptions and assess their baseline security settings.</p>
+<pre tabindex="0"><code># List all storage accounts across all subscriptions
+az storage account list \
+  --query &quot;[].{Name:name, ResourceGroup:resourceGroup, Location:location, Kind:kind, Sku:sku.name, HttpsOnly:enableHttpsTrafficOnly, MinTLS:minimumTlsVersion, PublicAccess:allowBlobPublicAccess}&quot; \
+  -o table
+
+# Use Resource Graph for cross-subscription enumeration
+az graph query -q &quot;
+  Resources
+  | where type == 'microsoft.storage/storageaccounts'
+  | project name, resourceGroup, subscriptionId, location,
+    properties.allowBlobPublicAccess,
+    properties.enableHttpsTrafficOnly,
+    properties.minimumTlsVersion,
+    properties.networkAcls.defaultAction
+&quot; -o table</code></pre>
+<h3 id="s-step-2-detect-publicly-accessible-blob-containers">Step 2: Detect Publicly Accessible Blob Containers</h3>
+<p>Identify storage accounts and containers allowing anonymous public access to blob data.</p>
+<pre tabindex="0"><code># Check each storage account for public blob access setting
+for account in $(az storage account list --query &quot;[].name&quot; -o tsv); do
+  public=$(az storage account show --name &quot;$account&quot; --query &quot;allowBlobPublicAccess&quot; -o tsv)
+  echo &quot;$account: allowBlobPublicAccess=$public&quot;
+done
+
+# List containers with public access level set
+for account in $(az storage account list --query &quot;[?allowBlobPublicAccess==true].name&quot; -o tsv); do
+  key=$(az storage account keys list --account-name &quot;$account&quot; --query &quot;[0].value&quot; -o tsv)
+  echo &quot;=== $account ===&quot;
+  az storage container list \
+    --account-name &quot;$account&quot; \
+    --account-key &quot;$key&quot; \
+    --query &quot;[?properties.publicAccess!='off' &amp;&amp; properties.publicAccess!=null].{Container:name, PublicAccess:properties.publicAccess}&quot; \
+    -o table 2&gt;/dev/null
+done
+
+# Test anonymous access to discovered public containers
+curl -s &quot;https://ACCOUNT.blob.core.windows.net/CONTAINER?restype=container&amp;comp=list&quot; | head -50</code></pre>
+<h3 id="s-step-3-audit-network-access-and-firewall-rules">Step 3: Audit Network Access and Firewall Rules</h3>
+<p>Check for storage accounts accessible from all networks versus those restricted to specific VNets or IP ranges.</p>
+<pre tabindex="0"><code># Find storage accounts with default network action set to Allow (open to all networks)
+az storage account list \
+  --query &quot;[?networkRuleSet.defaultAction=='Allow'].{Name:name, DefaultAction:networkRuleSet.defaultAction, VNetRules:networkRuleSet.virtualNetworkRules}&quot; \
+  -o table
+
+# Detailed network rule audit
+for account in $(az storage account list --query &quot;[].name&quot; -o tsv); do
+  echo &quot;=== $account ===&quot;
+  az storage account show --name &quot;$account&quot; \
+    --query &quot;{DefaultAction:networkRuleSet.defaultAction, IPRules:networkRuleSet.ipRules[*].ipAddressOrRange, VNetRules:networkRuleSet.virtualNetworkRules[*].virtualNetworkResourceId, Bypass:networkRuleSet.bypass}&quot; \
+    -o json
+done
+
+# Find storage accounts with private endpoints
+az network private-endpoint list \
+  --query &quot;[?privateLinkServiceConnections[0].groupIds[0]=='blob'].{Name:name, Storage:privateLinkServiceConnections[0].privateLinkServiceId}&quot; \
+  -o table</code></pre>
+<h3 id="s-step-4-verify-encryption-settings-and-key-management">Step 4: Verify Encryption Settings and Key Management</h3>
+<p>Ensure all storage accounts use encryption at rest with appropriate key management (Microsoft-managed or customer-managed keys).</p>
+<pre tabindex="0"><code># Check encryption configuration for all storage accounts
+for account in $(az storage account list --query &quot;[].name&quot; -o tsv); do
+  echo &quot;=== $account ===&quot;
+  az storage account show --name &quot;$account&quot; \
+    --query &quot;{Encryption:encryption.services, KeySource:encryption.keySource, KeyVaultUri:encryption.keyVaultProperties.keyVaultUri, InfraEncryption:encryption.requireInfrastructureEncryption}&quot; \
+    -o json
+done
+
+# Find accounts without infrastructure encryption (double encryption)
+az storage account list \
+  --query &quot;[?encryption.requireInfrastructureEncryption!=true].{Name:name, KeySource:encryption.keySource}&quot; \
+  -o table
+
+# Check for accounts using TLS version below 1.2
+az storage account list \
+  --query &quot;[?minimumTlsVersion!='TLS1_2'].{Name:name, TLS:minimumTlsVersion}&quot; \
+  -o table</code></pre>
+<h3 id="s-step-5-audit-shared-access-signatures-and-access-keys">Step 5: Audit Shared Access Signatures and Access Keys</h3>
+<p>Identify overly permissive SAS tokens and check for access key usage patterns.</p>
+<pre tabindex="0"><code># Check when storage account keys were last rotated
+for account in $(az storage account list --query &quot;[].name&quot; -o tsv); do
+  echo &quot;=== $account ===&quot;
+  az storage account keys list \
+    --account-name &quot;$account&quot; \
+    --query &quot;[].{KeyName:keyName, CreationTime:creationTime}&quot; \
+    -o table
+done
+
+# Check if storage account allows shared key access (should be disabled for AAD-only)
+az storage account list \
+  --query &quot;[].{Name:name, AllowSharedKeyAccess:allowSharedKeyAccess}&quot; \
+  -o table
+
+# Review stored access policies on containers (SAS governance)
+for account in $(az storage account list --query &quot;[].name&quot; -o tsv); do
+  key=$(az storage account keys list --account-name &quot;$account&quot; --query &quot;[0].value&quot; -o tsv 2&gt;/dev/null)
+  for container in $(az storage container list --account-name &quot;$account&quot; --account-key &quot;$key&quot; --query &quot;[].name&quot; -o tsv 2&gt;/dev/null); do
+    policies=$(az storage container policy list --container-name &quot;$container&quot; --account-name &quot;$account&quot; --account-key &quot;$key&quot; 2&gt;/dev/null)
+    [ -n &quot;$policies&quot; ] &amp;&amp; echo &quot;$account/$container: $policies&quot;
+  done
+done</code></pre>
+<h3 id="s-step-6-check-diagnostic-logging-and-monitoring">Step 6: Check Diagnostic Logging and Monitoring</h3>
+<p>Verify that storage analytics logging and Azure Monitor diagnostic settings are enabled.</p>
+<pre tabindex="0"><code># Check diagnostic settings for storage accounts
+for account in $(az storage account list --query &quot;[].name&quot; -o tsv); do
+  rg=$(az storage account show --name &quot;$account&quot; --query &quot;resourceGroup&quot; -o tsv)
+  echo &quot;=== $account ===&quot;
+  az monitor diagnostic-settings list \
+    --resource &quot;/subscriptions/$(az account show --query id -o tsv)/resourceGroups/$rg/providers/Microsoft.Storage/storageAccounts/$account&quot; \
+    --query &quot;[].{Name:name, Logs:logs[*].category, Metrics:metrics[*].category}&quot; \
+    -o json 2&gt;/dev/null || echo &quot;  No diagnostic settings configured&quot;
+done
+
+# Check blob service logging properties
+for account in $(az storage account list --query &quot;[].name&quot; -o tsv); do
+  key=$(az storage account keys list --account-name &quot;$account&quot; --query &quot;[0].value&quot; -o tsv 2&gt;/dev/null)
+  az storage logging show \
+    --account-name &quot;$account&quot; \
+    --account-key &quot;$key&quot; \
+    --services b 2&gt;/dev/null
+done</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Blob Public Access</td>
+<td>Storage account setting that allows anonymous read access to blob containers and their contents without authentication</td>
+</tr>
+<tr>
+<td>Shared Access Signature</td>
+<td>Time-limited URI with embedded authentication tokens granting delegated access to Azure Storage resources with specific permissions</td>
+</tr>
+<tr>
+<td>Network ACL Default Action</td>
+<td>Storage firewall setting that determines whether traffic is allowed or denied by default, with exceptions for specified IPs and VNets</td>
+</tr>
+<tr>
+<td>Customer-Managed Key</td>
+<td>Encryption key stored in Azure Key Vault that the customer controls for storage encryption instead of Microsoft-managed keys</td>
+</tr>
+<tr>
+<td>Stored Access Policy</td>
+<td>Named policy on a container that defines SAS permissions, start/expiry times, and can be revoked independently of individual SAS tokens</td>
+</tr>
+<tr>
+<td>Defender for Storage</td>
+<td>Microsoft Defender plan providing threat detection for anomalous storage access patterns, malware uploads, and data exfiltration</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>Azure CLI</strong>: Primary tool for querying storage account configuration, containers, and access policies</li>
+<li><strong>Azure Resource Graph</strong>: Cross-subscription query engine for efficient enumeration of storage security settings at scale</li>
+<li><strong>Microsoft Defender for Storage</strong>: Threat detection service identifying anomalous access patterns and potential data exfiltration</li>
+<li><strong>Prowler Azure</strong>: Open-source tool with automated storage security checks aligned to CIS Azure Foundations</li>
+<li><strong>ScoutSuite</strong>: Multi-cloud auditing tool with Azure storage-specific checks for public access, encryption, and networking</li>
+</ul>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<h3 id="s-scenario-detecting-a-storage-account-exposed-by-a-developer-misconfiguration">Scenario: Detecting a Storage Account Exposed by a Developer Misconfiguration</h3>
+<p><strong>Context</strong>: A developer creates a storage account for a web application and enables blob public access to serve static files. They accidentally store API keys and database connection strings in a publicly accessible container.</p>
+<p><strong>Approach</strong>:</p>
+<ol>
+<li>Run <code>az storage account list</code> filtering for <code>allowBlobPublicAccess=true</code></li>
+<li>Enumerate containers with public access level set to <code>blob</code> or <code>container</code></li>
+<li>List contents of public containers to identify sensitive files</li>
+<li>Check Defender for Storage alerts for anomalous access from unexpected IPs</li>
+<li>If any content is meant to be public, set up Azure CDN or Front Door for it and check that it works</li>
+<li><strong>Get approval first:</strong> name the storage account and the apps that use it, and wait for a clear yes. Then set <code>allowBlobPublicAccess</code> to <code>false</code>. If secrets are exposed right now, ask for an urgent decision instead of waiting for step 5</li>
+<li>Rotate any exposed credentials found in public containers</li>
+<li>With approval, enable network ACLs restricting access to the application VNet</li>
+</ol>
+<p><strong>Pitfalls</strong>: Disabling blob public access immediately breaks applications serving content publicly. Coordinate with the development team and implement Azure CDN before disabling public access. SAS tokens generated before a key rotation remain valid until expiry unless the underlying storage key is regenerated.</p>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>Azure Storage Security Audit Report
+======================================
+Subscription: Production (SUB-ID)
+Assessment Date: 2026-02-23
+Storage Accounts Audited: 24
+
+CRITICAL FINDINGS:
+[STOR-001] Public Blob Access Enabled
+  Account: webapp-static-prod
+  Container: uploads (PublicAccess: blob)
+  Risk: Anonymous users can read all blobs in the container
+  Contents: 1,247 files including .env and config.json
+  Remediation: Disable allowBlobPublicAccess, use Azure CDN with SAS
+
+[STOR-002] Storage Account Open to All Networks
+  Account: data-lake-analytics
+  Default Action: Allow (no network restrictions)
+  Risk: Accessible from any network including the internet
+  Remediation: Set default action to Deny, add VNet rules
+
+SUMMARY:
+  Public blob access enabled:           3 / 24
+  Open to all networks:                 8 / 24
+  Missing infrastructure encryption:   12 / 24
+  TLS version below 1.2:                2 / 24
+  No diagnostic logging:               10 / 24
+  Shared key access enabled:           18 / 24
+  Keys not rotated in 90+ days:        14 / 24</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/cloud-security">Cloud security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>detecting-misconfigured-azure-storage</code></li>
+<li>MITRE ATT&amp;CK: T1078.004, T1530, T1537, T1580, T1610</li>
+<li>NIST CSF: PR.IR-01, ID.AM-08, GV.SC-06, DE.CM-01</li>
+<li>Tools: <a href="/wiki/security-tools#t-azure-cli">Azure CLI</a>, <a href="/wiki/security-tools#t-azure-resource-graph">Azure Resource Graph</a>, <a href="/wiki/security-tools#t-microsoft-defender-for-storage">Microsoft Defender for Storage</a>, <a href="/wiki/security-tools#t-prowler-azure">Prowler Azure</a>, <a href="/wiki/security-tools#t-scoutsuite">ScoutSuite</a></li>
+<li><a href="/skills/detecting-misconfigured-azure-storage/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/detecting-azure-storage-account-misconfigurations">Detecting Azure Storage Account Misconfigurations</a></li><li><a href="/wiki/guides/auditing-aws-s3-bucket-permissions">Auditing AWS S3 Bucket Permissions</a></li><li><a href="/wiki/guides/implementing-cloud-dlp-for-data-protection">Implementing Cloud DLP for Data Protection</a></li><li><a href="/wiki/guides/conducting-gdpr-compliance-assessment">Conducting GDPR Compliance Assessment</a></li><li><a href="/wiki/guides/implementing-disk-encryption-with-bitlocker">Implementing Disk Encryption with BitLocker</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

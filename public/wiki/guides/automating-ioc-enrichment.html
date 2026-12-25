@@ -1,0 +1,239 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Automating IOC Enrichment | risks.dev</title>
+<meta name="description" content="Automates the enrichment of raw indicators of compromise with multi-source threat intelligence context using SOAR platforms, Python pipelines, or TIP...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/automating-ioc-enrichment">
+<meta property="og:title" content="Automating IOC Enrichment | risks.dev">
+<meta property="og:description" content="Automates the enrichment of raw indicators of compromise with multi-source threat intelligence context using SOAR platforms, Python pipelines, or TIP...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/automating-ioc-enrichment">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/threat-intelligence">Threat intelligence</a></nav>
+<h1>Automating IOC Enrichment</h1>
+<p class="lead">Automates the enrichment of raw indicators of compromise with multi-source threat intelligence context using SOAR platforms, Python pipelines, or TIP playbooks to reduce analyst triage time and standardize enrichment outputs. Use when building automated enrichment workflows integrated with SIEM alerts, email submission pipelines, or bulk IOC processing from threat feeds. Activates for requests involving SOAR enrichment, Cortex XSOAR, Splunk SOAR, TheHive, Python enrichment pipelines, or automated IOC processing.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-pitfalls">Common Pitfalls</a></li></ul></details>
+<h2 id="s-when-to-use">When to Use</h2>
+<p>Use this skill when:</p>
+<ul>
+<li>Building a SOAR playbook that automatically enriches SIEM alerts with threat intelligence context before routing to analysts</li>
+<li>Creating a Python pipeline for bulk IOC enrichment from phishing email submissions</li>
+<li>Reducing analyst mean time to triage (MTTT) by pre-populating alert context with VT, Shodan, and MISP data</li>
+</ul>
+<p><strong>Do not use</strong> this skill for fully automated blocking decisions without human review — enrichment automation should inform decisions, not execute blocks autonomously for high-impact actions.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>SOAR platform (Cortex XSOAR, Splunk SOAR, Tines, or n8n) or Python 3.9+ environment</li>
+<li>API keys: VirusTotal, AbuseIPDB, Shodan, and at minimum one TIP (MISP or OpenCTI)</li>
+<li>SIEM integration endpoint for alert consumption</li>
+<li>Rate limit budgets documented per API (VT: 4/min free, 500/min enterprise)</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-design-enrichment-pipeline-architecture">Step 1: Design Enrichment Pipeline Architecture</h3>
+<p>Define the enrichment flow for each IOC type:</p>
+<pre tabindex="0"><code>SIEM Alert → Extract IOCs → Classify Type → Route to enrichment functions
+  IP Address → AbuseIPDB + Shodan + VirusTotal IP + MISP
+  Domain → VirusTotal Domain + PassiveTotal + Shodan + MISP
+  URL → URLScan.io + VirusTotal URL + Google Safe Browse
+  File Hash → VirusTotal Files + MalwareBazaar + MISP
+→ Aggregate results → Calculate confidence score → Update alert → Notify analyst</code></pre>
+<h3 id="s-step-2-implement-python-enrichment-functions">Step 2: Implement Python Enrichment Functions</h3>
+<pre tabindex="0"><code>import requests
+import time
+from dataclasses import dataclass, field
+from typing import Optional
+
+RATE_LIMIT_DELAY = 0.25  # 4 requests/second for VT free tier
+
+@dataclass
+class EnrichmentResult:
+    ioc_value: str
+    ioc_type: str
+    vt_malicious: int = 0
+    vt_total: int = 0
+    abuse_confidence: int = 0
+    shodan_ports: list = field(default_factory=list)
+    misp_events: list = field(default_factory=list)
+    confidence_score: int = 0
+
+def enrich_ip(ip: str, vt_key: str, abuse_key: str, shodan_key: str) -&gt; EnrichmentResult:
+    result = EnrichmentResult(ip, &quot;ip&quot;)
+
+    # VirusTotal IP lookup
+    vt_resp = requests.get(
+        f&quot;https://www.virustotal.com/api/v3/ip_addresses/{ip}&quot;,
+        headers={&quot;x-apikey&quot;: vt_key}
+    )
+    if vt_resp.status_code == 200:
+        stats = vt_resp.json()[&quot;data&quot;][&quot;attributes&quot;][&quot;last_analysis_stats&quot;]
+        result.vt_malicious = stats.get(&quot;malicious&quot;, 0)
+        result.vt_total = sum(stats.values())
+
+    time.sleep(RATE_LIMIT_DELAY)
+
+    # AbuseIPDB
+    abuse_resp = requests.get(
+        &quot;https://api.abuseipdb.com/api/v2/check&quot;,
+        headers={&quot;Key&quot;: abuse_key, &quot;Accept&quot;: &quot;application/json&quot;},
+        params={&quot;ipAddress&quot;: ip, &quot;maxAgeInDays&quot;: 90}
+    )
+    if abuse_resp.status_code == 200:
+        result.abuse_confidence = abuse_resp.json()[&quot;data&quot;][&quot;abuseConfidenceScore&quot;]
+
+    # Calculate composite confidence score
+    result.confidence_score = min(
+        (result.vt_malicious / max(result.vt_total, 1)) * 60 +
+        (result.abuse_confidence / 100) * 40, 100
+    )
+
+    return result
+
+def enrich_hash(sha256: str, vt_key: str) -&gt; EnrichmentResult:
+    result = EnrichmentResult(sha256, &quot;sha256&quot;)
+    vt_resp = requests.get(
+        f&quot;https://www.virustotal.com/api/v3/files/{sha256}&quot;,
+        headers={&quot;x-apikey&quot;: vt_key}
+    )
+    if vt_resp.status_code == 200:
+        stats = vt_resp.json()[&quot;data&quot;][&quot;attributes&quot;][&quot;last_analysis_stats&quot;]
+        result.vt_malicious = stats.get(&quot;malicious&quot;, 0)
+        result.vt_total = sum(stats.values())
+        result.confidence_score = int((result.vt_malicious / max(result.vt_total, 1)) * 100)
+    return result</code></pre>
+<h3 id="s-step-3-build-soar-playbook-cortex-xsoar">Step 3: Build SOAR Playbook (Cortex XSOAR)</h3>
+<p>In Cortex XSOAR, create an enrichment playbook:</p>
+<ol>
+<li><strong>Trigger</strong>: Alert created in SIEM (via webhook or polling)</li>
+<li><strong>Extract IOCs</strong>: Use &quot;Extract Indicators&quot; task with regex patterns for IP, domain, URL, hash</li>
+<li><strong>Parallel enrichment</strong>: Fan-out to multiple enrichment tasks simultaneously</li>
+<li><strong>VT Enrichment</strong>: Call <code>!vt-file-scan</code> or <code>!vt-ip-scan</code> commands</li>
+<li><strong>AbuseIPDB check</strong>: Call <code>!abuseipdb-check-ip</code> command</li>
+<li><strong>MISP Lookup</strong>: Call <code>!misp-search</code> for cross-referencing</li>
+<li><strong>Score aggregation</strong>: Python transform task computing composite score</li>
+<li><strong>Conditional routing</strong>: If score ≥70 → High Priority queue; if 40–69 → Medium; &lt;40 → Auto-close with note</li>
+<li><strong>Alert enrichment</strong>: Write enrichment results to alert context for analyst view</li>
+</ol>
+<h3 id="s-step-4-handle-rate-limiting-and-failures">Step 4: Handle Rate Limiting and Failures</h3>
+<pre tabindex="0"><code>import time
+from functools import wraps
+
+def rate_limited(max_per_second):
+    min_interval = 1.0 / max_per_second
+    def decorator(func):
+        last_called = [0.0]
+        @wraps(func)
+        def wrapper(*args, **kwargs):
+            elapsed = time.time() - last_called[0]
+            wait = min_interval - elapsed
+            if wait &gt; 0:
+                time.sleep(wait)
+            result = func(*args, **kwargs)
+            last_called[0] = time.time()
+            return result
+        return wrapper
+    return decorator
+
+def retry_on_429(max_retries=3):
+    def decorator(func):
+        @wraps(func)
+        def wrapper(*args, **kwargs):
+            for attempt in range(max_retries):
+                response = func(*args, **kwargs)
+                if response.status_code == 429:
+                    retry_after = int(response.headers.get(&quot;Retry-After&quot;, 60))
+                    time.sleep(retry_after)
+                else:
+                    return response
+        return wrapper
+    return decorator</code></pre>
+<h3 id="s-step-5-metrics-and-tuning">Step 5: Metrics and Tuning</h3>
+<p>Track pipeline performance weekly:</p>
+<ul>
+<li><strong>Enrichment latency</strong>: Target &lt;30 seconds from alert trigger to enriched output</li>
+<li><strong>API success rate</strong>: Target &gt;99% (identify rate limit or outage events)</li>
+<li><strong>True positive rate</strong>: Track analyst overrides of automated confidence scores</li>
+<li><strong>Cost</strong>: Track API call volume against budget (VT Enterprise: $X per 1M lookups)</li>
+</ul>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>SOAR</strong></td>
+<td>Security Orchestration, Automation, and Response — platform for automating security workflows and integrating disparate tools</td>
+</tr>
+<tr>
+<td><strong>Enrichment Playbook</strong></td>
+<td>Automated workflow sequence that adds contextual intelligence to raw security events</td>
+</tr>
+<tr>
+<td><strong>Rate Limiting</strong></td>
+<td>API provider restrictions on request frequency (e.g., VT free: 4 requests/minute); pipelines must respect these limits</td>
+</tr>
+<tr>
+<td><strong>Composite Confidence Score</strong></td>
+<td>Single score aggregating signals from multiple enrichment sources using weighted formula</td>
+</tr>
+<tr>
+<td><strong>Fan-out Pattern</strong></td>
+<td>Parallel execution of multiple enrichment queries simultaneously to minimize total enrichment latency</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>Cortex XSOAR (Palo Alto)</strong>: Enterprise SOAR with 700+ marketplace integrations including VT, MISP, Shodan, and AbuseIPDB</li>
+<li><strong>Splunk SOAR (Phantom)</strong>: SOAR platform with Python-based playbooks; native Splunk SIEM integration</li>
+<li><strong>Tines</strong>: No-code SOAR platform with webhook-driven automation; cost-effective for smaller teams</li>
+<li><strong>TheHive + Cortex</strong>: Open-source IR/enrichment platform with observable enrichment via Cortex analyzers</li>
+</ul>
+<h2 id="s-common-pitfalls">Common Pitfalls</h2>
+<ul>
+<li><strong>Blocking on enrichment latency</strong>: If enrichment takes &gt;5 minutes, analysts start working unenriched alerts, defeating the purpose. Set timeout limits and provide partial results.</li>
+<li><strong>No caching</strong>: Querying the same IOC 50 times generates unnecessary API costs. Cache enrichment results for 24 hours by default.</li>
+<li><strong>Ignoring API failures silently</strong>: Failed enrichment calls should be logged and trigger fallback logic, not silently produce empty results that appear as clean IOCs.</li>
+<li><strong>Automating blocks on enrichment score alone</strong>: Composite scores contain false positives; require human confirmation for blocking decisions against shared infrastructure.</li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/threat-intelligence">Threat intelligence</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>automating-ioc-enrichment</code></li>
+<li>MITRE ATT&amp;CK: T1071.001, T1583.001, T1588.001, T1590.005, T1596</li>
+<li>NIST CSF: ID.RA-01, ID.RA-05, DE.CM-01, DE.AE-02</li>
+<li>Tools: <a href="/wiki/security-tools#t-cortex-xsoar-palo-alto">Cortex XSOAR (Palo Alto)</a>, <a href="/wiki/security-tools#t-splunk-soar-phantom">Splunk SOAR (Phantom)</a>, <a href="/wiki/security-tools#t-tines">Tines</a>, <a href="/wiki/security-tools#t-thehive-cortex">TheHive + Cortex</a></li>
+<li><a href="/skills/automating-ioc-enrichment/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/implementing-soar-automation-with-phantom">Implementing SOAR Automation with Phantom</a></li><li><a href="/wiki/guides/performing-ioc-enrichment-automation">Performing IOC Enrichment Automation</a></li><li><a href="/wiki/guides/building-ioc-enrichment-pipeline-with-opencti">Building IOC Enrichment Pipeline with OpenCTI</a></li><li><a href="/wiki/guides/analyzing-indicators-of-compromise">Analyzing Indicators of Compromise</a></li><li><a href="/wiki/guides/implementing-soar-playbook-with-palo-alto-xsoar">Implementing SOAR Playbook with Palo Alto XSOAR</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

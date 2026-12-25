@@ -1,0 +1,251 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Implementing Code Signing for Artifacts | risks.dev</title>
+<meta name="description" content="Implements code signing for build artifacts (binaries, packages, containers) using GPG, Sigstore, and platform-specific signing tools, establishing...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/implementing-code-signing-for-artifacts">
+<meta property="og:title" content="Implementing Code Signing for Artifacts | risks.dev">
+<meta property="og:description" content="Implements code signing for build artifacts (binaries, packages, containers) using GPG, Sigstore, and platform-specific signing tools, establishing...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/implementing-code-signing-for-artifacts">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/devsecops">DevSecOps</a></nav>
+<h1>Implementing Code Signing for Artifacts</h1>
+<p class="lead">Implements code signing for build artifacts (binaries, packages, containers) using GPG, Sigstore, and platform-specific signing tools, establishing trust chains and verifying signatures in deployment pipelines. Use when establishing artifact integrity checks against supply-chain tampering, proving authenticity to customers, building zero-trust pipelines that reject unsigned artifacts, or meeting SLSA Level 2+ provenance requirements.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When establishing artifact integrity verification to prevent supply chain tampering</li>
+<li>When compliance requires cryptographic proof that build artifacts are authentic and unmodified</li>
+<li>When distributing software to customers who need to verify publisher identity</li>
+<li>When implementing zero-trust deployment pipelines that reject unsigned artifacts</li>
+<li>When meeting SLSA Level 2+ requirements for provenance and integrity</li>
+</ul>
+<p><strong>Do not use</strong> for encrypting artifacts (signing provides integrity, not confidentiality), for container image signing specifically (use cosign), or for source code authentication (use commit signing).</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>GPG key pair for traditional signing or Sigstore account for keyless signing</li>
+<li>Code signing certificate from a Certificate Authority for public distribution</li>
+<li>CI/CD pipeline with access to signing keys or identity provider</li>
+<li>Verification infrastructure in deployment pipelines</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-generate-and-manage-signing-keys">Step 1: Generate and Manage Signing Keys</h3>
+<pre tabindex="0"><code># Generate GPG key for artifact signing
+gpg --full-generate-key --batch &lt;&lt;EOF
+Key-Type: eddsa
+Key-Curve: ed25519
+Subkey-Type: eddsa
+Subkey-Curve: ed25519
+Name-Real: CI Build System
+Name-Email: ci-signing@company.com
+Expire-Date: 1y
+%no-protection
+EOF
+
+# Export public key for distribution
+gpg --armor --export ci-signing@company.com &gt; signing-key.pub
+
+# Export private key for CI/CD (store in secrets manager)
+gpg --armor --export-secret-keys ci-signing@company.com &gt; signing-key.priv</code></pre>
+<h3 id="s-step-2-sign-build-artifacts-in-ci-cd">Step 2: Sign Build Artifacts in CI/CD</h3>
+<pre tabindex="0"><code># .github/workflows/build-sign.yml
+name: Build and Sign
+
+on:
+  push:
+    tags: ['v*']
+
+jobs:
+  build-sign:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write  # For Sigstore keyless signing
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build artifacts
+        run: |
+          make build
+          sha256sum dist/* &gt; dist/checksums.sha256
+
+      - name: Import GPG Key
+        run: |
+          echo &quot;${{ secrets.GPG_PRIVATE_KEY }}&quot; | gpg --batch --import
+          gpg --list-secret-keys
+
+      - name: Sign artifacts
+        run: |
+          for file in dist/*; do
+            gpg --detach-sign --armor --local-user ci-signing@company.com &quot;$file&quot;
+          done
+
+      - name: Install cosign for keyless signing
+        uses: sigstore/cosign-installer@v3
+
+      - name: Keyless sign with Sigstore
+        run: |
+          for file in dist/*.tar.gz; do
+            cosign sign-blob &quot;$file&quot; \
+              --output-signature &quot;${file}.sig&quot; \
+              --output-certificate &quot;${file}.cert&quot; \
+              --yes
+          done
+
+      - name: Create Release with signed artifacts
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/*
+            dist/*.asc
+            dist/*.sig
+            dist/*.cert</code></pre>
+<h3 id="s-step-3-verify-signatures-in-deployment-pipeline">Step 3: Verify Signatures in Deployment Pipeline</h3>
+<pre tabindex="0"><code># Verify GPG signature
+gpg --import signing-key.pub
+gpg --verify artifact.tar.gz.asc artifact.tar.gz
+
+# Verify Sigstore keyless signature
+cosign verify-blob artifact.tar.gz \
+  --signature artifact.tar.gz.sig \
+  --certificate artifact.tar.gz.cert \
+  --certificate-identity ci-signing@company.com \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+
+# Verify checksums
+sha256sum --check checksums.sha256</code></pre>
+<h3 id="s-step-4-sign-npm-packages-with-provenance">Step 4: Sign npm Packages with Provenance</h3>
+<pre tabindex="0"><code>{
+  &quot;scripts&quot;: {
+    &quot;prepublishOnly&quot;: &quot;npm run build &amp;&amp; npm run test&quot;
+  },
+  &quot;publishConfig&quot;: {
+    &quot;provenance&quot;: true
+  }
+}</code></pre>
+<pre tabindex="0"><code># Publish npm package with provenance attestation
+npm publish --provenance</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Code Signing</td>
+<td>Cryptographic process of signing software artifacts to verify publisher identity and artifact integrity</td>
+</tr>
+<tr>
+<td>Detached Signature</td>
+<td>Signature stored in a separate file from the artifact, allowing independent distribution</td>
+</tr>
+<tr>
+<td>Keyless Signing</td>
+<td>Sigstore&#39;s approach using short-lived certificates tied to OIDC identities instead of long-lived keys</td>
+</tr>
+<tr>
+<td>Provenance</td>
+<td>Metadata describing how, where, and by whom an artifact was built</td>
+</tr>
+<tr>
+<td>Transparency Log</td>
+<td>Append-only log (Rekor) that records all signing events for public auditability</td>
+</tr>
+<tr>
+<td>Trust Chain</td>
+<td>Hierarchical chain from root CA to signing certificate establishing trust in the signer&#39;s identity</td>
+</tr>
+<tr>
+<td>SLSA</td>
+<td>Supply-chain Levels for Software Artifacts — framework defining levels of supply chain security</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>GPG/PGP</strong>: Traditional asymmetric cryptography tool for signing and verifying artifacts</li>
+<li><strong>Sigstore (cosign)</strong>: Modern keyless signing infrastructure using OIDC identity and transparency logs</li>
+<li><strong>Rekor</strong>: Sigstore&#39;s transparency log recording all signing events immutably</li>
+<li><strong>Fulcio</strong>: Sigstore&#39;s certificate authority issuing short-lived certificates bound to OIDC identities</li>
+<li><strong>notation</strong>: Microsoft&#39;s artifact signing tool for OCI registries (Project Notary v2)</li>
+</ul>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<h3 id="s-scenario-establishing-signed-release-pipeline">Scenario: Establishing Signed Release Pipeline</h3>
+<p><strong>Context</strong>: An open-source project needs to sign release artifacts so users can verify authenticity and detect tampering.</p>
+<p><strong>Approach</strong>:</p>
+<ol>
+<li>Use Sigstore keyless signing in GitHub Actions (no key management overhead)</li>
+<li>Sign all release binaries with <code>cosign sign-blob</code> using OIDC identity</li>
+<li>Generate and sign checksums file for bulk verification</li>
+<li>Upload signatures, certificates, and checksums alongside release artifacts</li>
+<li>Document verification instructions in the project README</li>
+<li>Add verification step to the Homebrew formula or apt repository</li>
+</ol>
+<p><strong>Pitfalls</strong>: GPG key compromise requires revoking and re-signing all artifacts. Sigstore keyless signing avoids this by using ephemeral keys. Long-lived signing keys in CI/CD secrets are a supply chain risk if the CI system is compromised.</p>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>Artifact Signing Report
+========================
+Pipeline: Build and Sign v2.3.0
+Date: 2026-02-23
+Signing Method: Sigstore Keyless + GPG
+
+SIGNED ARTIFACTS:
+  app-v2.3.0-linux-amd64.tar.gz
+    GPG:      PASS (ci-signing@company.com, EdDSA/Ed25519)
+    Sigstore: PASS (Rekor entry: 24658135, Fulcio cert issued)
+    SHA256:   a1b2c3d4...
+
+  app-v2.3.0-darwin-arm64.tar.gz
+    GPG:      PASS
+    Sigstore: PASS (Rekor entry: 24658136)
+    SHA256:   e5f6g7h8...
+
+  checksums.sha256
+    GPG:      PASS (detached signature)
+
+TRANSPARENCY LOG:
+  Entries recorded: 3
+  Log index range: 24658135-24658137
+  Verification: https://search.sigstore.dev</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/devsecops">DevSecOps</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>implementing-code-signing-for-artifacts</code></li>
+<li>MITRE ATT&amp;CK: T1195, T1554, T1059.004, T1610, T1611</li>
+<li>NIST CSF: PR.PS-01, GV.SC-07, ID.IM-04, PR.PS-04</li>
+<li>Tools: <a href="/wiki/security-tools#t-gpg-pgp">GPG/PGP</a>, <a href="/wiki/security-tools#t-sigstore-cosign">Sigstore (cosign)</a>, <a href="/wiki/security-tools#t-rekor">Rekor</a>, <a href="/wiki/security-tools#t-fulcio">Fulcio</a>, <a href="/wiki/security-tools#t-notation">notation</a></li>
+<li><a href="/skills/implementing-code-signing-for-artifacts/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/verifying-build-provenance-with-slsa-sigstore">Verifying Build Provenance with SLSA and Sigstore</a></li><li><a href="/wiki/guides/securing-github-actions-workflows">Securing GitHub Actions Workflows</a></li><li><a href="/wiki/guides/implementing-infrastructure-as-code-security-scanning">Implementing Infrastructure as Code Security Scanning</a></li><li><a href="/wiki/guides/implementing-policy-as-code-with-open-policy-agent">Implementing Policy as Code with Open Policy Agent</a></li><li><a href="/wiki/guides/implementing-secret-scanning-with-gitleaks">Implementing Secret Scanning with Gitleaks</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

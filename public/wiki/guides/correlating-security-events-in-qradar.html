@@ -1,0 +1,287 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Correlating Security Events in QRadar | risks.dev</title>
+<meta name="description" content="Correlates security events in IBM QRadar SIEM using AQL (Ariel Query Language), custom rules, building blocks, and offense management to detect...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/correlating-security-events-in-qradar">
+<meta property="og:title" content="Correlating Security Events in QRadar | risks.dev">
+<meta property="og:description" content="Correlates security events in IBM QRadar SIEM using AQL (Ariel Query Language), custom rules, building blocks, and offense management to detect...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/correlating-security-events-in-qradar">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/soc-operations">SOC operations</a></nav>
+<h1>Correlating Security Events in QRadar</h1>
+<p class="lead">Correlates security events in IBM QRadar SIEM using AQL (Ariel Query Language), custom rules, building blocks, and offense management to detect multi-stage attacks across network, endpoint, and application log sources. Use when SOC analysts need to investigate QRadar offenses, build correlation rules, or tune detection logic for reducing false positives.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 20, 2026: corrected QRadar searches that only covered the last 5 minutes or used tables and functions that don&#39;t exist.</p>
+</blockquote>
+<h2 id="s-when-to-use">When to Use</h2>
+<p>Use this skill when:</p>
+<ul>
+<li>SOC analysts need to investigate QRadar offenses and correlate events across multiple log sources</li>
+<li>Detection engineers build custom correlation rules to identify multi-stage attacks</li>
+<li>Alert tuning is required to reduce false positive offenses and improve signal quality</li>
+<li>The team migrates from basic event monitoring to behavior-based correlation</li>
+</ul>
+<p><strong>Do not use</strong> for log source onboarding or parsing — that requires QRadar administrator access and DSM editor knowledge.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>IBM QRadar SIEM 7.5+ with offense management enabled</li>
+<li>AQL knowledge for ad-hoc event and flow queries</li>
+<li>Log sources normalized with proper QID mappings (Windows, firewall, proxy, endpoint)</li>
+<li>User role with offense management, rule creation, and AQL search permissions</li>
+<li>Reference sets/maps configured for whitelist and watchlist management</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-investigate-an-offense-with-aql">Step 1: Investigate an Offense with AQL</h3>
+<p>Open an offense in QRadar and query contributing events using AQL (Ariel Query Language):</p>
+<pre tabindex="0"><code>SELECT DATEFORMAT(startTime, 'yyyy-MM-dd HH:mm:ss') AS event_time,
+       sourceIP, destinationIP, username,
+       LOGSOURCENAME(logSourceId) AS log_source,
+       QIDNAME(qid) AS event_name,
+       category, magnitude
+FROM events
+WHERE INOFFENSE(12345)
+ORDER BY startTime ASC
+LIMIT 500
+LAST 24 HOURS</code></pre>
+<p>Pivot on the source IP to find all activity:</p>
+<pre tabindex="0"><code>SELECT DATEFORMAT(startTime, 'yyyy-MM-dd HH:mm:ss') AS event_time,
+       destinationIP, destinationPort, username,
+       QIDNAME(qid) AS event_name,
+       eventCount, category
+FROM events
+WHERE sourceIP = '192.168.1.105'
+ORDER BY startTime ASC
+LIMIT 1000
+LAST 24 HOURS</code></pre>
+<h3 id="s-step-2-build-a-custom-correlation-rule">Step 2: Build a Custom Correlation Rule</h3>
+<p>Create a multi-condition rule detecting brute force followed by successful login:</p>
+<p><strong>Rule 1 — Brute Force Detection (Building Block):</strong></p>
+<pre tabindex="0"><code>Rule Type: Event
+Rule Name: BB: Multiple Failed Logins from Same Source
+Tests:
+  - When the event(s) were detected by one or more of [Local]
+  - AND when the event QID is one of [Authentication Failure (5000001)]
+  - AND when at least 10 events are seen with the same Source IP
+    in 5 minutes
+Rule Action: Dispatch new event (Category: Authentication, QID: Custom_BruteForce)</code></pre>
+<p><strong>Rule 2 — Brute Force Succeeded (Correlation Rule):</strong></p>
+<pre tabindex="0"><code>Rule Type: Offense
+Rule Name: COR: Brute Force with Subsequent Successful Login
+Tests:
+  - When an event matches the building block BB: Multiple Failed Logins from Same Source
+  - AND when an event with QID [Authentication Success (5000000)] is detected
+    from the same Source IP within 10 minutes
+  - AND the Destination IP is the same for both events
+Rule Action: Create offense, set severity to High, set relevance to 8</code></pre>
+<h3 id="s-step-3-use-aql-for-cross-source-correlation">Step 3: Use AQL for Cross-Source Correlation</h3>
+<p>Correlate authentication failures with network flows to detect lateral movement:</p>
+<pre tabindex="0"><code>-- 1. Find sources with more than 20 failed logins
+SELECT sourceIP, COUNT(*) AS failures
+FROM events
+WHERE QIDNAME(qid) = 'Authentication Failure'
+GROUP BY sourceIP
+HAVING failures &gt; 20
+ORDER BY failures DESC
+LAST 1 HOURS
+
+-- 2. For each one, see where it connected (run as a separate search)
+SELECT destinationIP, destinationPort,
+       SUM(sourceBytes) AS bytes_out,
+       SUM(destinationBytes) AS bytes_in,
+       COUNT(*) AS flow_count
+FROM flows
+WHERE sourceIP = '192.168.1.105'
+GROUP BY destinationIP, destinationPort
+ORDER BY flow_count DESC
+LAST 1 HOURS</code></pre>
+<p>Detect data exfiltration by correlating DNS queries with large outbound flows:</p>
+<pre tabindex="0"><code>-- 1. Find hosts sending many DNS queries to servers that aren't yours
+SELECT sourceIP, COUNT(*) AS dns_events
+FROM events
+WHERE QIDNAME(qid) ILIKE '%DNS%'
+  AND NOT REFERENCESETCONTAINS('Internal_DNS_Servers', destinationIP)
+GROUP BY sourceIP
+HAVING dns_events &gt; 500
+ORDER BY dns_events DESC
+LAST 24 HOURS
+
+-- 2. Find large outbound transfers, and look for the same hosts (run as a separate search)
+SELECT sourceIP, destinationIP,
+       SUM(sourceBytes) AS total_bytes_out,
+       COUNT(*) AS flow_count
+FROM flows
+WHERE NOT (destinationPort = 80 OR destinationPort = 443 OR destinationPort = 53)
+GROUP BY sourceIP, destinationIP
+HAVING total_bytes_out &gt; 104857600
+ORDER BY total_bytes_out DESC
+LAST 24 HOURS</code></pre>
+<h3 id="s-step-4-configure-reference-sets-for-context-enrichment">Step 4: Configure Reference Sets for Context Enrichment</h3>
+<p>Create reference sets for dynamic whitelists and watchlists:</p>
+<pre tabindex="0"><code># Create reference set via QRadar API
+curl -X POST &quot;https://qradar.example.com/api/reference_data/sets&quot; \
+  -H &quot;SEC: YOUR_API_TOKEN&quot; \
+  -H &quot;Content-Type: application/json&quot; \
+  -d '{
+    &quot;name&quot;: &quot;Known_Pen_Test_IPs&quot;,
+    &quot;element_type&quot;: &quot;IP&quot;,
+    &quot;timeout_type&quot;: &quot;LAST_SEEN&quot;,
+    &quot;time_to_live&quot;: &quot;30 days&quot;
+  }'
+
+# Add entries
+curl -X POST &quot;https://qradar.example.com/api/reference_data/sets/Known_Pen_Test_IPs&quot; \
+  -H &quot;SEC: YOUR_API_TOKEN&quot; \
+  -d &quot;value=10.0.5.100&quot;</code></pre>
+<p>Use reference sets in rule conditions to exclude known benign activity:</p>
+<pre tabindex="0"><code>Test: AND when the Source IP is NOT contained in any of [Known_Pen_Test_IPs]
+Test: AND when the Destination IP is contained in any of [Critical_Asset_IPs]</code></pre>
+<h3 id="s-step-5-tune-offense-generation">Step 5: Tune Offense Generation</h3>
+<p>Reduce false positives by adding building block filters:</p>
+<pre tabindex="0"><code>-- Find what generates the most events in an offense that was closed as a false positive
+SELECT QIDNAME(qid) AS event_name,
+       LOGSOURCENAME(logSourceId) AS log_source,
+       COUNT(*) AS event_count,
+       UNIQUECOUNT(sourceIP) AS unique_sources
+FROM events
+WHERE INOFFENSE(12345)
+GROUP BY qid, logSourceId
+ORDER BY event_count DESC
+LIMIT 20
+LAST 720 HOURS</code></pre>
+<p>Apply tuning:</p>
+<ul>
+<li>Add high-frequency false positive sources to reference set exclusions</li>
+<li>Increase event thresholds on noisy rules (e.g., 10 failed logins -&gt; 25 for service accounts)</li>
+<li>Set offense coalescing to group related events under a single offense</li>
+</ul>
+<h3 id="s-step-6-build-custom-dashboard-for-correlation-monitoring">Step 6: Build Custom Dashboard for Correlation Monitoring</h3>
+<p>Create a QRadar Pulse dashboard with key correlation metrics:</p>
+<p>AQL only searches events and flows, so get offenses from the QRadar API:</p>
+<pre tabindex="0"><code># Active offenses by type
+curl -s -G &quot;https://qradar.example.com/api/siem/offenses&quot; \
+  -H &quot;SEC: YOUR_API_TOKEN&quot; \
+  --data-urlencode &quot;filter=status=OPEN&quot; \
+  | jq 'group_by(.offense_type) | map({offense_type: .[0].offense_type, count: length, avg_magnitude: (map(.magnitude) | add / length)})'
+
+# Mean time to close offenses, in minutes
+curl -s -G &quot;https://qradar.example.com/api/siem/offenses&quot; \
+  -H &quot;SEC: YOUR_API_TOKEN&quot; \
+  --data-urlencode &quot;filter=status=CLOSED&quot; \
+  | jq 'map((.close_time - .start_time) / 60000) | if length &gt; 0 then add / length else 0 end'</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>AQL</strong></td>
+<td>Ariel Query Language — QRadar&#39;s SQL-like query language for searching events and flows</td>
+</tr>
+<tr>
+<td><strong>Offense</strong></td>
+<td>QRadar&#39;s correlated incident grouping multiple events/flows under a single investigation unit</td>
+</tr>
+<tr>
+<td><strong>Building Block</strong></td>
+<td>Reusable rule component that categorizes events without generating offenses, used as input to correlation rules</td>
+</tr>
+<tr>
+<td><strong>Magnitude</strong></td>
+<td>QRadar&#39;s calculated offense severity combining relevance, severity, and credibility scores (1-10)</td>
+</tr>
+<tr>
+<td><strong>Reference Set</strong></td>
+<td>Dynamic lookup table in QRadar for whitelists, watchlists, and enrichment data used in rules</td>
+</tr>
+<tr>
+<td><strong>QID</strong></td>
+<td>QRadar Identifier — unique numeric ID mapping vendor-specific events to normalized categories</td>
+</tr>
+<tr>
+<td><strong>Coalescing</strong></td>
+<td>QRadar&#39;s mechanism for grouping related events into a single offense to reduce analyst workload</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>IBM QRadar SIEM</strong>: Enterprise SIEM platform with event correlation, offense management, and AQL query engine</li>
+<li><strong>QRadar Pulse</strong>: Dashboard framework for building custom visualizations of offense and event metrics</li>
+<li><strong>QRadar API</strong>: RESTful API for automating reference set management, offense operations, and rule deployment</li>
+<li><strong>QRadar Use Case Manager</strong>: App for mapping detection rules to MITRE ATT&amp;CK framework coverage</li>
+<li><strong>QRadar Assistant</strong>: AI-powered analysis tool helping analysts investigate offenses with natural language</li>
+</ul>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<ul>
+<li><strong>Brute Force to Compromise</strong>: Correlate failed auth events with subsequent successful login from same source</li>
+<li><strong>Lateral Movement Chain</strong>: Track authentication events across multiple internal hosts from a single source</li>
+<li><strong>C2 Beaconing</strong>: Correlate periodic DNS queries with low-entropy payloads to unusual domains</li>
+<li><strong>Privilege Escalation</strong>: Correlate user account changes (group additions) with prior suspicious authentication</li>
+<li><strong>Data Exfiltration</strong>: Correlate large outbound flow volumes with prior internal reconnaissance activity</li>
+</ul>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>QRADAR OFFENSE INVESTIGATION — Offense #12345
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+Offense Type:   Brute Force with Subsequent Access
+Magnitude:      8/10 (Severity: 8, Relevance: 9, Credibility: 7)
+Created:        2024-03-15 14:23:07 UTC
+Contributing:   247 events from 3 log sources
+
+Correlation Chain:
+  14:10-14:22  — 234 Authentication Failures (EventCode 4625) from 192.168.1.105 to DC-01
+  14:23:07     — Authentication Success (EventCode 4624) from 192.168.1.105 to DC-01 (user: admin)
+  14:25:33     — New Process: cmd.exe spawned by admin on DC-01
+  14:26:01     — Net.exe user /add detected on DC-01
+
+Sources Correlated:
+  Windows Security Logs (DC-01)
+  Sysmon (DC-01)
+  Firewall (Palo Alto PA-5260)
+
+Disposition:    TRUE POSITIVE — Escalated to Incident Response
+Ticket:         IR-2024-0432</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/soc-operations">SOC operations</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>correlating-security-events-in-qradar</code></li>
+<li>MITRE ATT&amp;CK: T1078, T1110.003, T1021, T1071.001, T1041</li>
+<li>NIST CSF: DE.CM-01, DE.AE-02, RS.MA-01, DE.AE-06</li>
+<li>Tools: <a href="/wiki/security-tools#t-ibm-qradar-siem">IBM QRadar SIEM</a>, <a href="/wiki/security-tools#t-qradar-pulse">QRadar Pulse</a>, <a href="/wiki/security-tools#t-qradar-api">QRadar API</a>, <a href="/wiki/security-tools#t-qradar-use-case-manager">QRadar Use Case Manager</a>, <a href="/wiki/security-tools#t-qradar-assistant">QRadar Assistant</a></li>
+<li><a href="/skills/correlating-security-events-in-qradar/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/performing-false-positive-reduction-in-siem">Performing False Positive Reduction in SIEM</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/building-threat-feed-aggregation-with-misp">Building Threat Feed Aggregation with MISP</a></li><li><a href="/wiki/guides/correlating-threat-campaigns">Correlating Threat Campaigns</a></li><li><a href="/wiki/guides/building-detection-rules-with-sigma">Building Detection Rules with Sigma</a></li><li><a href="/wiki/guides/building-detection-rule-with-splunk-spl">Building Detection Rules with Splunk SPL</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

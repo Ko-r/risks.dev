@@ -1,0 +1,281 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Building IOC Enrichment Pipeline with OpenCTI | risks.dev</title>
+<meta name="description" content="Build an automated IOC enrichment pipeline on OpenCTI (STIX 2.1 native threat intel platform) using its internal enrichment connectors to pull context...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/building-ioc-enrichment-pipeline-with-opencti">
+<meta property="og:title" content="Building IOC Enrichment Pipeline with OpenCTI | risks.dev">
+<meta property="og:description" content="Build an automated IOC enrichment pipeline on OpenCTI (STIX 2.1 native threat intel platform) using its internal enrichment connectors to pull context...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/building-ioc-enrichment-pipeline-with-opencti">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/threat-intelligence">Threat intelligence</a></nav>
+<h1>Building IOC Enrichment Pipeline with OpenCTI</h1>
+<p class="lead">Build an automated IOC enrichment pipeline on OpenCTI (STIX 2.1 native threat intel platform) using its internal enrichment connectors to pull context from VirusTotal, Shodan, AbuseIPDB, and GreyNoise, correlate indicators with known actors/campaigns, and score them for analyst prioritization. Use when deploying OpenCTI or automating enrichment and confidence scoring of newly ingested indicators.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-workflow">Workflow</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 19, 2026: closed an unfinished code block.</p>
+</blockquote>
+<h2 id="s-overview">Overview</h2>
+<p>OpenCTI is an open-source platform for managing cyber threat intelligence knowledge, built on STIX 2.1 as its native data model. This skill covers building an automated IOC enrichment pipeline using OpenCTI&#39;s connector ecosystem to enrich indicators with context from VirusTotal, Shodan, AbuseIPDB, GreyNoise, and other sources. The pipeline automatically enriches newly ingested indicators, correlates them with known threat actors and campaigns, and scores them for analyst prioritization.</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When deploying or configuring building ioc enrichment pipeline with opencti capabilities in your environment</li>
+<li>When establishing security controls aligned to compliance requirements</li>
+<li>When building or improving security architecture for this domain</li>
+<li>When conducting security assessments that require this implementation</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Docker and Docker Compose for OpenCTI deployment</li>
+<li>Python 3.9+ with <code>pycti</code> library</li>
+<li>API keys for enrichment services: VirusTotal, Shodan, AbuseIPDB, GreyNoise</li>
+<li>Understanding of STIX 2.1 data model and relationships</li>
+<li>ElasticSearch or OpenSearch for OpenCTI backend</li>
+<li>RabbitMQ or Redis for connector messaging</li>
+</ul>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<h3 id="s-opencti-architecture">OpenCTI Architecture</h3>
+<p>OpenCTI uses a GraphQL API frontend backed by ElasticSearch for storage and Redis/RabbitMQ for connector communication. Data is natively stored as STIX 2.1 objects with relationships. Connectors are categorized as: External Import (feed ingestion), Internal Import (file parsing), Internal Enrichment (context addition), and Stream (real-time export).</p>
+<h3 id="s-enrichment-connector-model">Enrichment Connector Model</h3>
+<p>Internal enrichment connectors are triggered automatically when new observables are created or manually by analysts. Each connector receives STIX objects, queries external services, and returns STIX 2.1 bundles that augment the original observable with additional context, labels, and relationships.</p>
+<h3 id="s-confidence-scoring">Confidence Scoring</h3>
+<p>OpenCTI uses a 0-100 confidence scale for indicators. Enrichment connectors can update confidence scores based on external validation: VirusTotal detection ratios, Shodan exposure data, AbuseIPDB report counts, and GreyNoise classification results.</p>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-deploy-opencti-with-docker-compose">Step 1: Deploy OpenCTI with Docker Compose</h3>
+<pre tabindex="0"><code># docker-compose.yml (key services)
+version: '3'
+services:
+  opencti:
+    image: opencti/platform:6.4.4
+    environment:
+      - APP__PORT=8080
+      - APP__ADMIN__EMAIL=admin@opencti.io
+      - APP__ADMIN__PASSWORD=ChangeMeNow
+      - APP__ADMIN__TOKEN=your-admin-token-uuid
+      - ELASTICSEARCH__URL=http://elasticsearch:9200
+      - MINIO__ENDPOINT=minio
+      - RABBITMQ__HOSTNAME=rabbitmq
+    ports:
+      - &quot;8080:8080&quot;
+    depends_on:
+      - elasticsearch
+      - minio
+      - rabbitmq
+      - redis
+
+  connector-virustotal:
+    image: opencti/connector-virustotal:6.4.4
+    environment:
+      - OPENCTI_URL=http://opencti:8080
+      - OPENCTI_TOKEN=your-admin-token-uuid
+      - CONNECTOR_ID=connector-virustotal-id
+      - CONNECTOR_NAME=VirusTotal
+      - CONNECTOR_SCOPE=StixFile,Artifact,IPv4-Addr,Domain-Name,Url
+      - CONNECTOR_AUTO=true
+      - VIRUSTOTAL_TOKEN=your-vt-api-key
+      - VIRUSTOTAL_MAX_TLP=TLP:AMBER
+
+  connector-shodan:
+    image: opencti/connector-shodan:6.4.4
+    environment:
+      - OPENCTI_URL=http://opencti:8080
+      - OPENCTI_TOKEN=your-admin-token-uuid
+      - CONNECTOR_ID=connector-shodan-id
+      - CONNECTOR_NAME=Shodan
+      - CONNECTOR_SCOPE=IPv4-Addr
+      - CONNECTOR_AUTO=true
+      - SHODAN_TOKEN=your-shodan-api-key
+      - SHODAN_MAX_TLP=TLP:AMBER
+
+  connector-abuseipdb:
+    image: opencti/connector-abuseipdb:6.4.4
+    environment:
+      - OPENCTI_URL=http://opencti:8080
+      - OPENCTI_TOKEN=your-admin-token-uuid
+      - CONNECTOR_ID=connector-abuseipdb-id
+      - CONNECTOR_NAME=AbuseIPDB
+      - CONNECTOR_SCOPE=IPv4-Addr
+      - CONNECTOR_AUTO=true
+      - ABUSEIPDB_API_KEY=your-abuseipdb-key</code></pre>
+<h3 id="s-step-2-build-custom-enrichment-connector">Step 2: Build Custom Enrichment Connector</h3>
+<pre tabindex="0"><code>import os
+from pycti import OpenCTIConnectorHelper, get_config_variable
+from stix2 import (
+    Bundle, Indicator, Note, Relationship,
+    IPv4Address, DomainName
+)
+import requests
+
+
+class CustomEnrichmentConnector:
+    def __init__(self):
+        config = {
+            &quot;opencti&quot;: {
+                &quot;url&quot;: os.environ.get(&quot;OPENCTI_URL&quot;),
+                &quot;token&quot;: os.environ.get(&quot;OPENCTI_TOKEN&quot;),
+            },
+            &quot;connector&quot;: {
+                &quot;id&quot;: os.environ.get(&quot;CONNECTOR_ID&quot;),
+                &quot;name&quot;: &quot;CustomEnrichment&quot;,
+                &quot;scope&quot;: &quot;IPv4-Addr,Domain-Name,Url&quot;,
+                &quot;auto&quot;: True,
+                &quot;type&quot;: &quot;INTERNAL_ENRICHMENT&quot;,
+            },
+        }
+        self.helper = OpenCTIConnectorHelper(config)
+        self.helper.listen(self._process_message)
+
+    def _process_message(self, data):
+        entity_id = data[&quot;entity_id&quot;]
+        stix_object = self.helper.api.stix_cyber_observable.read(id=entity_id)
+
+        if not stix_object:
+            return &quot;Observable not found&quot;
+
+        observable_type = stix_object[&quot;entity_type&quot;]
+        observable_value = stix_object.get(&quot;value&quot;, &quot;&quot;)
+
+        enrichment_results = []
+
+        if observable_type == &quot;IPv4-Addr&quot;:
+            enrichment_results = self._enrich_ip(observable_value, entity_id)
+        elif observable_type == &quot;Domain-Name&quot;:
+            enrichment_results = self._enrich_domain(observable_value, entity_id)
+
+        if enrichment_results:
+            bundle = Bundle(objects=enrichment_results, allow_custom=True)
+            self.helper.send_stix2_bundle(bundle.serialize())
+
+        return &quot;Enrichment completed&quot;
+
+    def _enrich_ip(self, ip_address, entity_id):
+        &quot;&quot;&quot;Enrich IP address with GreyNoise, AbuseIPDB context.&quot;&quot;&quot;
+        objects = []
+
+        # GreyNoise Community API
+        try:
+            gn_response = requests.get(
+                f&quot;https://api.greynoise.io/v3/community/{ip_address}&quot;,
+                headers={&quot;key&quot;: os.environ.get(&quot;GREYNOISE_API_KEY&quot;)},
+                timeout=30,
+            )
+            if gn_response.status_code == 200:
+                gn_data = gn_response.json()
+                classification = gn_data.get(&quot;classification&quot;, &quot;unknown&quot;)
+                noise = gn_data.get(&quot;noise&quot;, False)
+                riot = gn_data.get(&quot;riot&quot;, False)
+
+                note_content = (
+                    f&quot;## GreyNoise Enrichment\n&quot;
+                    f&quot;- Classification: {classification}\n&quot;
+                    f&quot;- Internet Noise: {noise}\n&quot;
+                    f&quot;- RIOT (Benign Service): {riot}\n&quot;
+                    f&quot;- Name: {gn_data.get('name', 'N/A')}\n&quot;
+                    f&quot;- Last Seen: {gn_data.get('last_seen', 'N/A')}&quot;
+                )
+
+                note = Note(
+                    content=note_content,
+                    object_refs=[entity_id],
+                    abstract=f&quot;GreyNoise: {classification}&quot;,
+                    allow_custom=True,
+                )
+                objects.append(note)
+
+                # Add labels based on classification
+                if classification == &quot;malicious&quot;:
+                    self.helper.api.stix_cyber_observable.add_label(
+                        id=entity_id, label_name=&quot;greynoise:malicious&quot;
+                    )
+                elif riot:
+                    self.helper.api.stix_cyber_observable.add_label(
+                        id=entity_id, label_name=&quot;greynoise:benign-service&quot;
+                    )
+
+        except Exception as e:
+            self.helper.log_error(f&quot;GreyNoise enrichment failed: {e}&quot;)
+
+        return objects
+
+    def _enrich_domain(self, domain, entity_id):
+        &quot;&quot;&quot;Enrich domain with WHOIS and DNS context.&quot;&quot;&quot;
+        objects = []
+
+        try:
+            # Use SecurityTrails API for domain enrichment
+            st_response = requests.get(
+                f&quot;https://api.securitytrails.com/v1/domain/{domain}&quot;,
+                headers={&quot;APIKEY&quot;: os.environ.get(&quot;SECURITYTRAILS_API_KEY&quot;)},
+                timeout=30,
+            )
+            if st_response.status_code == 200:
+                st_data = st_response.json()
+                current_dns = st_data.get(&quot;current_dns&quot;, {})
+
+                a_records = [
+                    r.get(&quot;ip&quot;) for r in current_dns.get(&quot;a&quot;, {}).get(&quot;values&quot;, [])
+                ]
+
+                note_content = (
+                    f&quot;## SecurityTrails Enrichment\n&quot;
+                    f&quot;- A Records: {', '.join(a_records)}\n&quot;
+                    f&quot;- Alexa Rank: {st_data.get('alexa_rank', 'N/A')}\n&quot;
+                    f&quot;- Hostname: {st_data.get('hostname', 'N/A')}&quot;
+                )
+
+                note = Note(
+                    content=note_content,
+                    object_refs=[entity_id],
+                    abstract=f&quot;SecurityTrails: {domain}&quot;,
+                    allow_custom=True,
+                )
+                objects.append(note)
+
+        except Exception as e:
+            self.helper.log_error(f&quot;SecurityTrails enrichment failed: {e}&quot;)
+
+        return objects
+
+
+if __name__ == &quot;__main__&quot;:
+    connector = CustomEnrichmentConnector()</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/threat-intelligence">Threat intelligence</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>building-ioc-enrichment-pipeline-with-opencti</code></li>
+<li>MITRE ATT&amp;CK: T1071.001, T1583.001, T1105, T1590.005, T1588.001</li>
+<li>NIST CSF: ID.RA-01, ID.RA-05, DE.CM-01, DE.AE-02</li>
+<li><a href="/skills/building-ioc-enrichment-pipeline-with-opencti/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/automating-ioc-enrichment">Automating IOC Enrichment</a></li><li><a href="/wiki/guides/building-threat-intelligence-platform">Building Threat Intelligence Platform</a></li><li><a href="/wiki/guides/performing-ioc-enrichment-automation">Performing IOC Enrichment Automation</a></li><li><a href="/wiki/guides/modeling-threats-with-opencti">Modeling Threats with OpenCTI</a></li><li><a href="/wiki/guides/analyzing-indicators-of-compromise">Analyzing Indicators of Compromise</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

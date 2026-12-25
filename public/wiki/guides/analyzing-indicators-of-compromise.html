@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Analyzing Indicators of Compromise | risks.dev</title>
+<meta name="description" content="Analyzes indicators of compromise (IOCs) including IP addresses, domains, file hashes, URLs, and email artifacts to determine maliciousness confidence,...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/analyzing-indicators-of-compromise">
+<meta property="og:title" content="Analyzing Indicators of Compromise | risks.dev">
+<meta property="og:description" content="Analyzes indicators of compromise (IOCs) including IP addresses, domains, file hashes, URLs, and email artifacts to determine maliciousness confidence,...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/analyzing-indicators-of-compromise">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/threat-intelligence">Threat intelligence</a></nav>
+<h1>Analyzing Indicators of Compromise</h1>
+<p class="lead">Analyzes indicators of compromise (IOCs) including IP addresses, domains, file hashes, URLs, and email artifacts to determine maliciousness confidence, campaign attribution, and blocking priority. Use when triaging IOCs from phishing emails, security alerts, or external threat feeds; enriching raw IOCs with multi-source intelligence; or making block/monitor/whitelist decisions. Activates for requests involving VirusTotal, AbuseIPDB, MalwareBazaar, MISP, or IOC enrichment pipelines.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-pitfalls">Common Pitfalls</a></li></ul></details>
+<h2 id="s-when-to-use">When to Use</h2>
+<p>Use this skill when:</p>
+<ul>
+<li>A phishing email or alert generates IOCs (URLs, IP addresses, file hashes) requiring rapid triage</li>
+<li>Automated feeds deliver bulk IOCs that need confidence scoring before ingestion into blocking controls</li>
+<li>An incident investigation requires contextual enrichment of observed network artifacts</li>
+</ul>
+<p><strong>Do not use</strong> this skill in isolation for high-stakes blocking decisions — always combine automated enrichment with analyst judgment, especially for shared infrastructure (CDNs, cloud providers).</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>VirusTotal API key (free or Enterprise) for multi-AV and sandbox lookup</li>
+<li>AbuseIPDB API key for IP reputation checks</li>
+<li>MISP instance or TIP for cross-referencing against known campaigns</li>
+<li>Python with <code>requests</code> and <code>vt-py</code> libraries, or SOAR platform with pre-built connectors</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-normalize-and-classify-ioc-types">Step 1: Normalize and Classify IOC Types</h3>
+<p>Before enriching, classify each IOC:</p>
+<ul>
+<li><strong>IPv4/IPv6 address</strong>: Check if RFC 1918 private (skip external enrichment), validate format</li>
+<li><strong>Domain/FQDN</strong>: Defang for safe handling (<code>evil[.]com</code>), extract registered domain via tldextract</li>
+<li><strong>URL</strong>: Extract domain + path separately; check for redirectors</li>
+<li><strong>File hash</strong>: Identify hash type (MD5/SHA-1/SHA-256); prefer SHA-256 for uniqueness</li>
+<li><strong>Email address</strong>: Split into domain (check MX/DMARC) and local part for pattern analysis</li>
+</ul>
+<p>Defang IOCs in documentation (replace <code>.</code> with <code>[.]</code> and <code>://</code> with <code>[://]</code>) to prevent accidental clicks.</p>
+<h3 id="s-step-2-multi-source-enrichment">Step 2: Multi-Source Enrichment</h3>
+<p><strong>VirusTotal (file hash, URL, IP, domain)</strong>:</p>
+<pre tabindex="0"><code>import vt
+
+client = vt.Client(&quot;YOUR_VT_API_KEY&quot;)
+
+# File hash lookup
+file_obj = client.get_object(f&quot;/files/{sha256_hash}&quot;)
+detections = file_obj.last_analysis_stats
+print(f&quot;Malicious: {detections['malicious']}/{sum(detections.values())}&quot;)
+
+# Domain analysis
+domain_obj = client.get_object(f&quot;/domains/{domain}&quot;)
+print(domain_obj.last_analysis_stats)
+print(domain_obj.reputation)
+client.close()</code></pre>
+<p><strong>AbuseIPDB (IP addresses)</strong>:</p>
+<pre tabindex="0"><code>import requests
+
+response = requests.get(
+    &quot;https://api.abuseipdb.com/api/v2/check&quot;,
+    headers={&quot;Key&quot;: &quot;YOUR_KEY&quot;, &quot;Accept&quot;: &quot;application/json&quot;},
+    params={&quot;ipAddress&quot;: &quot;1.2.3.4&quot;, &quot;maxAgeInDays&quot;: 90}
+)
+data = response.json()[&quot;data&quot;]
+print(f&quot;Confidence: {data['abuseConfidenceScore']}%, Reports: {data['totalReports']}&quot;)</code></pre>
+<p><strong>MalwareBazaar (file hashes)</strong>:</p>
+<pre tabindex="0"><code>response = requests.post(
+    &quot;https://mb-api.abuse.ch/api/v1/&quot;,
+    data={&quot;query&quot;: &quot;get_info&quot;, &quot;hash&quot;: sha256_hash}
+)
+result = response.json()
+if result[&quot;query_status&quot;] == &quot;ok&quot;:
+    print(result[&quot;data&quot;][0][&quot;tags&quot;], result[&quot;data&quot;][0][&quot;signature&quot;])</code></pre>
+<h3 id="s-step-3-contextualize-with-campaign-attribution">Step 3: Contextualize with Campaign Attribution</h3>
+<p>Query MISP for existing events matching the IOC:</p>
+<pre tabindex="0"><code>from pymisp import PyMISP
+
+misp = PyMISP(&quot;https://misp.example.com&quot;, &quot;API_KEY&quot;)
+results = misp.search(value=&quot;evil-domain.com&quot;, type_attribute=&quot;domain&quot;)
+for event in results:
+    print(event[&quot;Event&quot;][&quot;info&quot;], event[&quot;Event&quot;][&quot;threat_level_id&quot;])</code></pre>
+<p>Check Shodan for IP context (hosting provider, open ports, banners) to identify if the IP belongs to bulletproof hosting or a legitimate cloud provider (false positive risk).</p>
+<h3 id="s-step-4-assign-confidence-score-and-disposition">Step 4: Assign Confidence Score and Disposition</h3>
+<p>Apply a tiered decision framework:</p>
+<ul>
+<li><strong>Block (High Confidence ≥ 70%)</strong>: ≥15 AV detections on VT, AbuseIPDB score ≥70, matches known malware family or campaign</li>
+<li><strong>Monitor/Alert (Medium 40–69%)</strong>: 5–14 AV detections, moderate AbuseIPDB score, no campaign attribution</li>
+<li><strong>Whitelist/Investigate (Low &lt;40%)</strong>: ≤4 AV detections, no abuse reports, legitimate service (Google, Cloudflare CDN IPs)</li>
+<li><strong>False Positive</strong>: Legitimate business service incorrectly flagged; document and exclude from future alerts</li>
+</ul>
+<h3 id="s-step-5-document-and-distribute">Step 5: Document and Distribute</h3>
+<p>Record findings in TIP/MISP with:</p>
+<ul>
+<li>All enrichment data collected (timestamps, source, score)</li>
+<li>Disposition decision and rationale</li>
+<li>Blocking actions taken (firewall, proxy, DNS sinkhole)</li>
+<li>Related incident ticket number</li>
+</ul>
+<p>Export to STIX indicator object with confidence field set appropriately.</p>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>IOC</strong></td>
+<td>Indicator of Compromise — observable network or host artifact indicating potential compromise</td>
+</tr>
+<tr>
+<td><strong>Enrichment</strong></td>
+<td>Process of adding contextual data to a raw IOC from multiple intelligence sources</td>
+</tr>
+<tr>
+<td><strong>Defanging</strong></td>
+<td>Modifying IOCs (replacing <code>.</code> with <code>[.]</code>) to prevent accidental activation in documentation</td>
+</tr>
+<tr>
+<td><strong>False Positive Rate</strong></td>
+<td>Percentage of benign artifacts incorrectly flagged as malicious; critical for tuning block thresholds</td>
+</tr>
+<tr>
+<td><strong>Sinkhole</strong></td>
+<td>DNS server redirecting malicious domain lookups to a benign IP for detection without blocking traffic entirely</td>
+</tr>
+<tr>
+<td><strong>TTL</strong></td>
+<td>Time-to-live for an IOC in blocking controls; IP indicators should expire after 30 days, domains after 90 days</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>VirusTotal</strong>: Multi-engine malware scanner and threat intelligence platform with 70+ AV engines, sandbox reports, and community comments</li>
+<li><strong>AbuseIPDB</strong>: Community-maintained IP reputation database with 90-day abuse report history</li>
+<li><strong>MalwareBazaar (abuse.ch)</strong>: Free malware hash repository with YARA rule associations and malware family tagging</li>
+<li><strong>URLScan.io</strong>: Free URL analysis service that captures screenshots, DOM, and network requests for phishing URL triage</li>
+<li><strong>Shodan</strong>: Internet-wide scan data providing hosting provider, open ports, and banner information for IP enrichment</li>
+</ul>
+<h2 id="s-common-pitfalls">Common Pitfalls</h2>
+<ul>
+<li><strong>Blocking shared infrastructure</strong>: CDN IPs (Cloudflare 104.21.x.x, AWS CloudFront) may legitimately host malicious content but blocking the IP disrupts thousands of legitimate sites.</li>
+<li><strong>VT score obsession</strong>: Low VT detection count does not mean benign — zero-day malware and custom APT tools often score 0 initially. Check sandbox behavior, MISP, and passive DNS.</li>
+<li><strong>Missing defanging</strong>: Pasting live IOCs in emails or Confluence docs can trigger automated URL scanners or phishing tools.</li>
+<li><strong>No expiration policy</strong>: IOCs without TTLs accumulate in blocklists indefinitely, generating false positives as infrastructure is repurposed by legitimate users.</li>
+<li><strong>Over-relying on single source</strong>: VirusTotal aggregates AV opinions — all may be wrong or lag behind emerging malware. Use 3+ independent sources for high-stakes decisions.</li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/threat-intelligence">Threat intelligence</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>analyzing-indicators-of-compromise</code></li>
+<li>MITRE ATT&amp;CK: T1071, T1105, T1041, T1567</li>
+<li>NIST CSF: ID.RA-01, ID.RA-05, DE.CM-01, DE.AE-02</li>
+<li>Tools: <a href="/wiki/security-tools#t-virustotal">VirusTotal</a>, <a href="/wiki/security-tools#t-abuseipdb">AbuseIPDB</a>, <a href="/wiki/security-tools#t-malwarebazaar-abuse-ch">MalwareBazaar (abuse.ch)</a>, <a href="/wiki/security-tools#t-urlscan-io">URLScan.io</a>, <a href="/wiki/security-tools#t-shodan">Shodan</a></li>
+<li><a href="/skills/analyzing-indicators-of-compromise/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/performing-ioc-enrichment-automation">Performing IOC Enrichment Automation</a></li><li><a href="/wiki/guides/automating-ioc-enrichment">Automating IOC Enrichment</a></li><li><a href="/wiki/guides/building-ioc-enrichment-pipeline-with-opencti">Building IOC Enrichment Pipeline with OpenCTI</a></li><li><a href="/wiki/guides/analyzing-threat-intelligence-feeds">Analyzing Threat Intelligence Feeds</a></li><li><a href="/wiki/guides/performing-malware-hash-enrichment-with-virustotal">Performing Malware Hash Enrichment with VirusTotal</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

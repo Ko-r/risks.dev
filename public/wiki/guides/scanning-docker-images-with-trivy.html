@@ -1,0 +1,274 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Scanning Docker Images with Trivy | risks.dev</title>
+<meta name="description" content="Scans a Docker image with Trivy for vulnerabilities in OS packages and language dependencies, misconfiguration, exposed secrets, and licence...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/scanning-docker-images-with-trivy">
+<meta property="og:title" content="Scanning Docker Images with Trivy | risks.dev">
+<meta property="og:description" content="Scans a Docker image with Trivy for vulnerabilities in OS packages and language dependencies, misconfiguration, exposed secrets, and licence...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/scanning-docker-images-with-trivy">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/container-security">Container security</a></nav>
+<h1>Scanning Docker Images with Trivy</h1>
+<p class="lead">Scans a Docker image with Trivy for vulnerabilities in OS packages and language dependencies, misconfiguration, exposed secrets, and licence violations, emitting SARIF, CycloneDX, or SPDX output. Use when scanning or gating a specific image, wiring an image scan into CI/CD, or checking an image during an incident investigation. Keywords: Trivy, image scan, --severity, --exit-code, SARIF, ignore file, .trivyignore. Do not use for cluster-wide scanning or non-image targets - use performing-container-security-scanning-with-trivy; when the toolchain is Grype use scanning-container-images-with-grype.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-core-concepts">Core Concepts</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-validation-commands">Validation Commands</a></li><li><a href="#s-references">References</a></li></ul></details>
+<h2 id="s-overview">Overview</h2>
+<p>Trivy is a comprehensive open-source vulnerability scanner by Aqua Security that detects vulnerabilities in OS packages, language-specific dependencies, misconfigurations, secrets, and license violations within container images. It integrates into CI/CD pipelines and supports multiple output formats including SARIF, CycloneDX, and SPDX.</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When conducting security assessments that involve scanning docker images with trivy</li>
+<li>When following incident response procedures for related security events</li>
+<li>When performing scheduled security testing or auditing activities</li>
+<li>When validating security controls through hands-on testing</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Docker Engine 20.10+</li>
+<li>Trivy v0.50+ installed</li>
+<li>Internet access for vulnerability database updates</li>
+<li>Container registry credentials (for private registries)</li>
+</ul>
+<h2 id="s-core-concepts">Core Concepts</h2>
+<h3 id="s-scanner-types">Scanner Types</h3>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Scanner</th>
+<th>Flag</th>
+<th>Detects</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Vulnerability</td>
+<td><code>--scanners vuln</code></td>
+<td>CVEs in OS packages and libraries</td>
+</tr>
+<tr>
+<td>Misconfiguration</td>
+<td><code>--scanners misconfig</code></td>
+<td>Dockerfile/K8s manifest misconfigs</td>
+</tr>
+<tr>
+<td>Secret</td>
+<td><code>--scanners secret</code></td>
+<td>Hardcoded passwords, API keys, tokens</td>
+</tr>
+<tr>
+<td>License</td>
+<td><code>--scanners license</code></td>
+<td>Software license compliance issues</td>
+</tr>
+</tbody></table></div>
+<h3 id="s-severity-levels">Severity Levels</h3>
+<ul>
+<li><strong>CRITICAL</strong>: CVSS 9.0-10.0 - Immediate action required</li>
+<li><strong>HIGH</strong>: CVSS 7.0-8.9 - Fix before production deployment</li>
+<li><strong>MEDIUM</strong>: CVSS 4.0-6.9 - Plan remediation</li>
+<li><strong>LOW</strong>: CVSS 0.1-3.9 - Accept or fix opportunistically</li>
+<li><strong>UNKNOWN</strong>: Unscored - Evaluate manually</li>
+</ul>
+<h3 id="s-vulnerability-database">Vulnerability Database</h3>
+<p>Trivy uses multiple vulnerability databases:</p>
+<ul>
+<li>NVD (National Vulnerability Database)</li>
+<li>Red Hat Security Data</li>
+<li>Alpine SecDB</li>
+<li>Debian Security Tracker</li>
+<li>Ubuntu CVE Tracker</li>
+<li>Amazon Linux Security Center</li>
+<li>GitHub Advisory Database</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-install-trivy">Step 1: Install Trivy</h3>
+<pre tabindex="0"><code># Linux (apt)
+sudo apt-get install wget apt-transport-https gnupg lsb-release
+wget -qO - https://aquasecurity.github.io/trivy-repo/deb/public.key | gpg --dearmor | sudo tee /usr/share/keyrings/trivy.gpg &gt; /dev/null
+echo &quot;deb [signed-by=/usr/share/keyrings/trivy.gpg] https://aquasecurity.github.io/trivy-repo/deb $(lsb_release -sc) main&quot; | sudo tee -a /etc/apt/sources.list.d/trivy.list
+sudo apt-get update &amp;&amp; sudo apt-get install trivy
+
+# macOS
+brew install trivy
+
+# Docker
+docker pull aquasecurity/trivy:latest</code></pre>
+<h3 id="s-step-2-basic-image-scanning">Step 2: Basic Image Scanning</h3>
+<pre tabindex="0"><code># Scan a public image
+trivy image python:3.12-slim
+
+# Scan with severity filter
+trivy image --severity CRITICAL,HIGH nginx:latest
+
+# Ignore unfixed vulnerabilities
+trivy image --ignore-unfixed alpine:3.19
+
+# Scan local image
+docker build -t myapp:latest .
+trivy image myapp:latest
+
+# Scan from tar archive
+docker save myapp:latest -o myapp.tar
+trivy image --input myapp.tar</code></pre>
+<h3 id="s-step-3-advanced-scanning-options">Step 3: Advanced Scanning Options</h3>
+<pre tabindex="0"><code># All scanners (vuln + misconfig + secret + license)
+trivy image --scanners vuln,misconfig,secret,license myapp:latest
+
+# Generate SBOM in CycloneDX format
+trivy image --format cyclonedx --output sbom.cdx.json myapp:latest
+
+# Generate SBOM in SPDX format
+trivy image --format spdx-json --output sbom.spdx.json myapp:latest
+
+# JSON output for programmatic processing
+trivy image --format json --output results.json myapp:latest
+
+# SARIF output for GitHub Security tab
+trivy image --format sarif --output results.sarif myapp:latest
+
+# Template-based output
+trivy image --format template --template &quot;@contrib/html.tpl&quot; --output report.html myapp:latest
+
+# Scan specific layers only
+trivy image --list-all-pkgs myapp:latest</code></pre>
+<h3 id="s-step-4-scanning-kubernetes-manifests">Step 4: Scanning Kubernetes Manifests</h3>
+<pre tabindex="0"><code># Scan Dockerfile for misconfigurations
+trivy config Dockerfile
+
+# Scan Kubernetes manifests
+trivy config k8s-deployment.yaml
+
+# Scan Helm charts
+trivy config ./helm-chart/
+
+# Scan Terraform files
+trivy config ./terraform/</code></pre>
+<h3 id="s-step-5-ci-cd-integration">Step 5: CI/CD Integration</h3>
+<pre tabindex="0"><code># GitHub Actions
+name: Trivy Container Scan
+on: push
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build image
+        run: docker build -t myapp:${{ github.sha }} .
+
+      - name: Run Trivy vulnerability scanner
+        uses: aquasecurity/trivy-action@master
+        with:
+          image-ref: myapp:${{ github.sha }}
+          format: sarif
+          output: trivy-results.sarif
+          severity: CRITICAL,HIGH
+          exit-code: 1
+
+      - name: Upload Trivy scan results
+        uses: github/codeql-action/upload-sarif@v3
+        if: always()
+        with:
+          sarif_file: trivy-results.sarif
+
+      - name: Generate SBOM
+        uses: aquasecurity/trivy-action@master
+        with:
+          image-ref: myapp:${{ github.sha }}
+          format: cyclonedx
+          output: sbom.cdx.json</code></pre>
+<pre tabindex="0"><code># GitLab CI
+trivy-scan:
+  stage: security
+  image:
+    name: aquasecurity/trivy:latest
+    entrypoint: [&quot;&quot;]
+  script:
+    - trivy image --exit-code 1 --severity CRITICAL,HIGH
+        --format json --output gl-container-scanning-report.json
+        $CI_REGISTRY_IMAGE:$CI_COMMIT_SHA
+  artifacts:
+    reports:
+      container_scanning: gl-container-scanning-report.json</code></pre>
+<h3 id="s-step-6-policy-enforcement-with-trivyignore">Step 6: Policy Enforcement with .trivyignore</h3>
+<pre tabindex="0"><code># .trivyignore - Ignore specific CVEs with expiry
+# Accepted risk: low-impact vulnerability in dev dependency
+CVE-2023-12345 exp:2025-06-01
+
+# False positive: not exploitable in our configuration
+CVE-2024-67890
+
+# Vendor will not fix
+CVE-2023-11111</code></pre>
+<h3 id="s-step-7-scan-private-registry-images">Step 7: Scan Private Registry Images</h3>
+<pre tabindex="0"><code># Docker Hub (uses ~/.docker/config.json)
+trivy image myregistry.azurecr.io/myapp:latest
+
+# ECR
+aws ecr get-login-password --region us-east-1 | docker login --username AWS --password-stdin &lt;account&gt;.dkr.ecr.us-east-1.amazonaws.com
+trivy image &lt;account&gt;.dkr.ecr.us-east-1.amazonaws.com/myapp:latest
+
+# GCR
+trivy image gcr.io/my-project/myapp:latest
+
+# With explicit credentials
+TRIVY_USERNAME=user TRIVY_PASSWORD=pass trivy image registry.example.com/myapp:latest</code></pre>
+<h2 id="s-validation-commands">Validation Commands</h2>
+<pre tabindex="0"><code># Verify Trivy installation
+trivy version
+
+# Update vulnerability database
+trivy image --download-db-only
+
+# Quick scan with table output
+trivy image --severity CRITICAL python:3.12
+
+# Verify no CRITICAL vulnerabilities
+trivy image --exit-code 1 --severity CRITICAL myapp:latest
+echo &quot;Exit code: $?&quot;  # 0 = no vulns, 1 = vulns found</code></pre>
+<h2 id="s-references">References</h2>
+<ul>
+<li><a href="https://trivy.dev/docs/" rel="nofollow noopener">Trivy Documentation</a></li>
+<li><a href="https://github.com/aquasecurity/trivy" rel="nofollow noopener">Trivy GitHub Repository</a></li>
+<li><a href="https://github.com/aquasecurity/trivy-action" rel="nofollow noopener">Trivy GitHub Action</a></li>
+<li><a href="https://www.aquasec.com/products/trivy/" rel="nofollow noopener">Aqua Security - Trivy Scanner Guide</a></li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/container-security">Container security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>scanning-docker-images-with-trivy</code></li>
+<li>MITRE ATT&amp;CK: T1610, T1611, T1609, T1525, T1190</li>
+<li>NIST CSF: PR.PS-01, PR.IR-01, ID.AM-08, DE.CM-01</li>
+<li><a href="/skills/scanning-docker-images-with-trivy/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/detecting-container-escape-attempts">Detecting Container Escape Attempts</a></li><li><a href="/wiki/guides/hardening-docker-containers-for-production">Hardening Docker Containers for Production</a></li><li><a href="/wiki/guides/performing-docker-bench-security-assessment">Performing Docker Bench Security Assessment</a></li><li><a href="/wiki/guides/securing-container-registry-with-harbor">Securing Container Registry with Harbor</a></li><li><a href="/wiki/guides/performing-container-security-scanning-with-trivy">Performing Container Security Scanning with Trivy</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

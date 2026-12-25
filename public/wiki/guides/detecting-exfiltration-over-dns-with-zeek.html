@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Detecting Exfiltration over DNS with Zeek | risks.dev</title>
+<meta name="description" content="Detect DNS-based data exfiltration by analyzing Zeek dns.log for high-entropy subdomains, oversized TXT/NULL records, and anomalous query volume or...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/detecting-exfiltration-over-dns-with-zeek">
+<meta property="og:title" content="Detecting Exfiltration over DNS with Zeek | risks.dev">
+<meta property="og:description" content="Detect DNS-based data exfiltration by analyzing Zeek dns.log for high-entropy subdomains, oversized TXT/NULL records, and anomalous query volume or...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/detecting-exfiltration-over-dns-with-zeek">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/network-security">Network security</a></nav>
+<h1>Detecting Exfiltration over DNS with Zeek</h1>
+<p class="lead">Detect DNS-based data exfiltration by analyzing Zeek dns.log for high-entropy subdomains, oversized TXT/NULL records, and anomalous query volume or patterns. Use when investigating suspected DNS tunneling, covert C2 over DNS, or data exfiltration hidden in DNS queries against network traffic captured by Zeek.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-steps">Steps</a></li><li><a href="#s-expected-output">Expected Output</a></li></ul></details>
+<h2 id="s-overview">Overview</h2>
+<p>DNS tunneling and exfiltration is a technique used by attackers to bypass firewalls and DLP controls by encoding stolen data into DNS query subdomains. Legitimate DNS queries have predictable entropy and length patterns, while exfiltration queries contain encoded data with high Shannon entropy, unusually long subdomain labels, and high volumes of unique subdomains per parent domain.</p>
+<p>This skill analyzes Zeek dns.log files (TSV format) to detect exfiltration indicators. The agent computes Shannon entropy for each subdomain component, identifies queries exceeding the 63-character DNS label limit, counts unique subdomains per parent domain, and flags domains that exceed configurable thresholds. These techniques detect tools like dnscat2, iodine, dns2tcp, and custom DNS tunneling implementations.</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When investigating security incidents that require detecting exfiltration over dns with zeek</li>
+<li>When building detection rules or threat hunting queries for this domain</li>
+<li>When SOC analysts need structured procedures for this analysis type</li>
+<li>When validating security monitoring coverage for related attack techniques</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Python 3.9 or later with math and collections modules (stdlib)</li>
+<li>Zeek dns.log files in TSV format with standard field headers</li>
+<li>Network capture data processed by Zeek 5.0+ or later</li>
+<li>Understanding of DNS protocol structure and query types</li>
+</ul>
+<h2 id="s-steps">Steps</h2>
+<ol>
+<li><p><strong>Parse Zeek dns.log headers</strong>: Read the TSV file, extract the <code>#fields</code> header line to identify column positions for <code>ts</code>, <code>id.orig_h</code>, <code>query</code>, <code>qtype_name</code>, <code>rcode_name</code>, and <code>answers</code>.</p>
+</li>
+<li><p><strong>Extract and decompose queries</strong>: For each DNS query, split the FQDN into subdomain labels and parent domain. Skip queries to known safe domains and internal zones.</p>
+</li>
+<li><p><strong>Compute Shannon entropy</strong>: Calculate the information entropy of each subdomain label. Legitimate subdomains typically have entropy below 3.5, while encoded/encrypted data produces entropy above 4.0.</p>
+</li>
+<li><p><strong>Detect long labels</strong>: Flag DNS labels exceeding 52 characters (approaching the 63-character maximum). Long labels are a strong indicator of data tunneling.</p>
+</li>
+<li><p><strong>Count unique subdomains per domain</strong>: Track how many distinct subdomains each parent domain receives. Domains with more than 50 unique subdomains within the log window are suspicious.</p>
+</li>
+<li><p><strong>Identify query volume anomalies</strong>: Calculate queries-per-minute per source IP per domain. Exfiltration tools generate sustained high-volume query streams that differ from normal browsing.</p>
+</li>
+<li><p><strong>Score and rank domains</strong>: Combine entropy, label length, uniqueness count, and query volume into a composite risk score. Rank domains by score and output the top suspicious domains.</p>
+</li>
+<li><p><strong>Generate detection report</strong>: Produce a JSON report with flagged domains, their evidence indicators, originating source IPs, and recommended response actions.</p>
+</li>
+</ol>
+<h2 id="s-expected-output">Expected Output</h2>
+<pre tabindex="0"><code>{
+  &quot;analysis_summary&quot;: {
+    &quot;total_queries_analyzed&quot;: 145832,
+    &quot;unique_domains&quot;: 3421,
+    &quot;flagged_domains&quot;: 3,
+    &quot;entropy_threshold&quot;: 3.5
+  },
+  &quot;flagged_domains&quot;: [
+    {
+      &quot;domain&quot;: &quot;data.evil-c2.com&quot;,
+      &quot;unique_subdomains&quot;: 892,
+      &quot;avg_entropy&quot;: 4.72,
+      &quot;max_label_length&quot;: 61,
+      &quot;source_ips&quot;: [&quot;10.0.1.45&quot;],
+      &quot;risk_score&quot;: 9.4,
+      &quot;indicators&quot;: [&quot;high_entropy&quot;, &quot;long_labels&quot;, &quot;high_subdomain_count&quot;]
+    }
+  ]
+}</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/network-security">Network security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>detecting-exfiltration-over-dns-with-zeek</code></li>
+<li>MITRE ATT&amp;CK: T1046, T1040, T1557, T1071, T1048</li>
+<li>NIST CSF: PR.IR-01, DE.CM-01, ID.AM-03, PR.DS-02</li>
+<li><a href="/skills/detecting-exfiltration-over-dns-with-zeek/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/detecting-dns-exfiltration-with-dns-query-analysis">Detecting DNS Exfiltration with DNS Query Analysis</a></li><li><a href="/wiki/guides/detecting-network-anomalies-with-zeek">Detecting Network Anomalies with Zeek</a></li><li><a href="/wiki/guides/detecting-lateral-movement-with-zeek">Detecting Lateral Movement with Zeek</a></li><li><a href="/wiki/guides/performing-network-traffic-analysis-with-zeek">Performing Network Traffic Analysis with Zeek</a></li><li><a href="/wiki/guides/detecting-beaconing-patterns-with-zeek">Detecting Beaconing Patterns with Zeek</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

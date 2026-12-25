@@ -1,0 +1,259 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Performing Dynamic Analysis of Android App | risks.dev</title>
+<meta name="description" content="Performs runtime dynamic analysis of Android applications using Frida, Objection, and Android Debug Bridge to observe application behavior during...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/performing-dynamic-analysis-of-android-app">
+<meta property="og:title" content="Performing Dynamic Analysis of Android App | risks.dev">
+<meta property="og:description" content="Performs runtime dynamic analysis of Android applications using Frida, Objection, and Android Debug Bridge to observe application behavior during...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/performing-dynamic-analysis-of-android-app">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/mobile-security">Mobile security</a></nav>
+<h1>Performing Dynamic Analysis of Android App</h1>
+<p class="lead">Performs runtime dynamic analysis of Android applications using Frida, Objection, and Android Debug Bridge to observe application behavior during execution, intercept function calls, modify runtime values, and identify vulnerabilities that static analysis misses. Use when testing Android apps for runtime security flaws, hooking sensitive methods, bypassing client-side protections, or analyzing obfuscated applications. Activates for requests involving Android dynamic analysis, runtime hooking, Frida Android instrumentation, or live app behavior analysis.</p>
+<p class="notice"><strong>Authorized testing only.</strong> This guide covers attack or security testing techniques. Use it only on systems you own or have written permission to test.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-pitfalls">Common Pitfalls</a></li></ul></details>
+<h2 id="s-when-to-use">When to Use</h2>
+<p>Use this skill when:</p>
+<ul>
+<li>Static analysis results need runtime validation on an actual Android device</li>
+<li>The target app uses obfuscation (DexGuard, custom packers) that prevents effective static analysis</li>
+<li>Testing requires observing actual API calls, decrypted data, or runtime-generated values</li>
+<li>Assessing root detection, tamper detection, or anti-debugging implementations</li>
+</ul>
+<p><strong>Do not use</strong> this skill on production environments without authorization -- dynamic instrumentation can alter app behavior and trigger security alerts.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Rooted Android device or emulator (Genymotion, Android Studio AVD with writable system)</li>
+<li>Frida server installed on device matching the architecture (arm64, x86_64)</li>
+<li>Python 3.10+ with <code>frida-tools</code> and <code>objection</code> packages</li>
+<li>ADB configured and device connected</li>
+<li>Target APK installed on device</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-setup-frida-server-on-android-device">Step 1: Setup Frida Server on Android Device</h3>
+<pre tabindex="0"><code># Check device architecture
+adb shell getprop ro.product.cpu.abi
+# Output: arm64-v8a
+
+# Download matching Frida server from GitHub releases
+# https://github.com/frida/frida/releases
+# Push to device
+adb push frida-server-16.x.x-android-arm64 /data/local/tmp/frida-server
+adb shell chmod 755 /data/local/tmp/frida-server
+adb shell /data/local/tmp/frida-server &amp;
+
+# Verify Frida connection
+frida-ps -U</code></pre>
+<h3 id="s-step-2-enumerate-application-attack-surface">Step 2: Enumerate Application Attack Surface</h3>
+<pre tabindex="0"><code># List all packages
+frida-ps -U -a
+
+# Attach Objection for high-level exploration
+objection --gadget com.target.app explore
+
+# List activities, services, receivers
+android hooking list activities
+android hooking list services
+android hooking list receivers
+
+# List loaded classes
+android hooking list classes
+android hooking search classes com.target.app</code></pre>
+<h3 id="s-step-3-hook-sensitive-methods">Step 3: Hook Sensitive Methods</h3>
+<pre tabindex="0"><code># Hook all methods of a class
+android hooking watch class com.target.app.auth.LoginManager
+
+# Hook specific method with argument dumping
+android hooking watch class_method com.target.app.auth.LoginManager.authenticate --dump-args --dump-return
+
+# Hook crypto operations
+android hooking watch class javax.crypto.Cipher --dump-args
+android hooking watch class java.security.MessageDigest --dump-args
+
+# Hook network calls
+android hooking watch class okhttp3.OkHttpClient --dump-args
+android hooking watch class java.net.URL --dump-args</code></pre>
+<h3 id="s-step-4-write-custom-frida-scripts-for-deep-analysis">Step 4: Write Custom Frida Scripts for Deep Analysis</h3>
+<pre tabindex="0"><code>// hook_crypto.js - Intercept encryption/decryption operations
+Java.perform(function() {
+    var Cipher = Java.use(&quot;javax.crypto.Cipher&quot;);
+
+    Cipher.doFinal.overload(&quot;[B&quot;).implementation = function(input) {
+        var mode = this.getAlgorithm();
+        console.log(&quot;[Cipher] Algorithm: &quot; + mode);
+        console.log(&quot;[Cipher] Input: &quot; + bytesToHex(input));
+
+        var result = this.doFinal(input);
+        console.log(&quot;[Cipher] Output: &quot; + bytesToHex(result));
+        return result;
+    };
+
+    function bytesToHex(bytes) {
+        var hex = [];
+        for (var i = 0; i &lt; bytes.length; i++) {
+            hex.push((&quot;0&quot; + (bytes[i] &amp; 0xFF).toString(16)).slice(-2));
+        }
+        return hex.join(&quot;&quot;);
+    }
+});</code></pre>
+<pre tabindex="0"><code># Execute custom Frida script
+frida -U -f com.target.app -l hook_crypto.js --no-pause</code></pre>
+<h3 id="s-step-5-bypass-root-detection">Step 5: Bypass Root Detection</h3>
+<pre tabindex="0"><code>// root_bypass.js - Common root detection bypass
+Java.perform(function() {
+    // Bypass RootBeer library
+    var RootBeer = Java.use(&quot;com.scottyab.rootbeer.RootBeer&quot;);
+    RootBeer.isRooted.implementation = function() {
+        console.log(&quot;[RootBeer] isRooted() bypassed&quot;);
+        return false;
+    };
+
+    // Bypass generic file-based root checks
+    var File = Java.use(&quot;java.io.File&quot;);
+    var originalExists = File.exists;
+    File.exists.implementation = function() {
+        var path = this.getAbsolutePath();
+        var rootPaths = [&quot;/system/app/Superuser.apk&quot;, &quot;/system/xbin/su&quot;,
+                         &quot;/sbin/su&quot;, &quot;/system/bin/su&quot;, &quot;/data/local/bin/su&quot;];
+        if (rootPaths.indexOf(path) &gt;= 0) {
+            console.log(&quot;[Root] Blocked check for: &quot; + path);
+            return false;
+        }
+        return originalExists.call(this);
+    };
+
+    // Bypass SafetyNet/Play Integrity
+    try {
+        var SafetyNet = Java.use(&quot;com.google.android.gms.safetynet.SafetyNetApi&quot;);
+        console.log(&quot;[SafetyNet] Class found - may need additional bypass&quot;);
+    } catch(e) {}
+});</code></pre>
+<h3 id="s-step-6-analyze-network-communication-at-runtime">Step 6: Analyze Network Communication at Runtime</h3>
+<pre tabindex="0"><code>// network_monitor.js - Monitor all HTTP requests
+Java.perform(function() {
+    // Hook OkHttp3
+    try {
+        var OkHttpClient = Java.use(&quot;okhttp3.OkHttpClient&quot;);
+        var Interceptor = Java.use(&quot;okhttp3.Interceptor&quot;);
+        var Chain = Java.use(&quot;okhttp3.Interceptor$Chain&quot;);
+
+        console.log(&quot;[OkHttp] Monitoring network requests...&quot;);
+
+        var Request = Java.use(&quot;okhttp3.Request&quot;);
+        Request.url.implementation = function() {
+            var url = this.url();
+            console.log(&quot;[OkHttp] URL: &quot; + url.toString());
+            return url;
+        };
+    } catch(e) {
+        console.log(&quot;[OkHttp] Not found, trying HttpURLConnection&quot;);
+    }
+
+    // Hook HttpURLConnection
+    var URL = Java.use(&quot;java.net.URL&quot;);
+    URL.openConnection.overload().implementation = function() {
+        console.log(&quot;[URL] Opening: &quot; + this.toString());
+        return this.openConnection();
+    };
+});</code></pre>
+<h3 id="s-step-7-extract-decrypted-data-and-secrets">Step 7: Extract Decrypted Data and Secrets</h3>
+<pre tabindex="0"><code># Using Objection for quick extraction
+objection --gadget com.target.app explore
+
+# Dump Android Keystore entries
+android keystore list
+android keystore dump
+
+# Search heap for sensitive objects
+android heap search instances com.target.app.model.User
+android heap evaluate &lt;handle&gt; &quot;JSON.stringify(clazz)&quot;
+
+# Memory string search
+memory search &quot;password&quot; --string
+memory search &quot;api_key&quot; --string</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>Dynamic Instrumentation</strong></td>
+<td>Modifying application behavior at runtime by injecting code into the running process</td>
+</tr>
+<tr>
+<td><strong>Method Hooking</strong></td>
+<td>Replacing or wrapping function implementations to intercept arguments and return values</td>
+</tr>
+<tr>
+<td><strong>Frida Server</strong></td>
+<td>Daemon running on the target device that receives instrumentation commands from the host</td>
+</tr>
+<tr>
+<td><strong>Dalvik/ART Runtime</strong></td>
+<td>Android runtime environments; Frida hooks at the ART level for Java/Kotlin methods</td>
+</tr>
+<tr>
+<td><strong>Heap Inspection</strong></td>
+<td>Examining live objects in the application&#39;s memory heap to extract runtime data</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>Frida</strong>: Dynamic instrumentation toolkit for injecting JavaScript into native Android processes</li>
+<li><strong>Objection</strong>: Higher-level Frida wrapper with pre-built Android and iOS security testing commands</li>
+<li><strong>frida-trace</strong>: Automated method tracing utility for quick reconnaissance of app behavior</li>
+<li><strong>Drozer</strong>: Android security assessment framework for testing IPC and exported components</li>
+<li><strong>Android Studio Profiler</strong>: Runtime monitoring for CPU, memory, and network activity</li>
+</ul>
+<h2 id="s-common-pitfalls">Common Pitfalls</h2>
+<ul>
+<li><strong>Frida version mismatch</strong>: The Frida server on the device must match the frida-tools version on the host. Version mismatches cause connection failures.</li>
+<li><strong>Anti-Frida detection</strong>: Some apps detect Frida by checking for the Frida server process, scanning memory for Frida signatures, or monitoring <code>/proc/self/maps</code>. Use Frida Gadget injection or custom server builds.</li>
+<li><strong>Obfuscated class names</strong>: When ProGuard/R8 is applied, class and method names are shortened (e.g., <code>a.b.c.d()</code>). Use <code>android hooking search classes</code> to discover actual runtime names.</li>
+<li><strong>Multi-DEX apps</strong>: Large apps split across multiple DEX files may not have all classes loaded at startup. Hook class loaders or use <code>Java.enumerateLoadedClasses()</code> after app is fully initialized.</li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/mobile-security">Mobile security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>performing-dynamic-analysis-of-android-app</code></li>
+<li>MITRE ATT&amp;CK: T1059, T1056, T1036, T1078, T1027</li>
+<li>NIST CSF: PR.PS-01, PR.AA-05, ID.RA-01, DE.CM-09</li>
+<li>Tools: <a href="/wiki/security-tools#t-frida">Frida</a>, <a href="/wiki/security-tools#t-objection">Objection</a>, <a href="/wiki/security-tools#t-frida-trace">frida-trace</a>, <a href="/wiki/security-tools#t-drozer">Drozer</a>, <a href="/wiki/security-tools#t-android-studio-profiler">Android Studio Profiler</a></li>
+<li><a href="/skills/performing-dynamic-analysis-of-android-app/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/analyzing-ios-app-security-with-objection">Analyzing iOS App Security with Objection</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/reverse-engineering-ios-app-with-frida">Reverse Engineering iOS App with Frida</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/performing-mobile-app-certificate-pinning-bypass">Performing Mobile App Certificate Pinning Bypass</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/analyzing-malware-behavior-with-cuckoo-sandbox">Analyzing Malware Behavior with Cuckoo Sandbox</a></li><li><a href="/wiki/guides/performing-dynamic-analysis-with-any-run">Performing Dynamic Analysis with ANY.RUN</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

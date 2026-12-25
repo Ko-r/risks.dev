@@ -1,0 +1,416 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Implementing Network Segmentation with Firewall Zones | risks.dev</title>
+<meta name="description" content="Designs and implements network segmentation using firewall security zones, VLANs, inter-zone ACLs, and workload-level microsegmentation to restrict...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/implementing-network-segmentation-with-firewall-zones">
+<meta property="og:title" content="Implementing Network Segmentation with Firewall Zones | risks.dev">
+<meta property="og:description" content="Designs and implements network segmentation using firewall security zones, VLANs, inter-zone ACLs, and workload-level microsegmentation to restrict...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/implementing-network-segmentation-with-firewall-zones">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/network-security">Network security</a></nav>
+<h1>Implementing Network Segmentation with Firewall Zones</h1>
+<p class="lead">Designs and implements network segmentation using firewall security zones, VLANs, inter-zone ACLs, and workload-level microsegmentation to restrict east-west lateral movement and enforce least-privilege access. Use when architecting security zones, writing inter-zone firewall policies, or meeting PCI DSS/HIPAA/NIST 800-53/zero-trust segmentation requirements for dynamic or traditional network environments.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-core-concepts">Core Concepts</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-best-practices">Best Practices</a></li><li><a href="#s-references">References</a></li></ul></details>
+<h2 id="s-overview">Overview</h2>
+<p>Network segmentation divides a flat network into isolated security zones with firewall-enforced boundaries to contain breaches, restrict lateral movement, and enforce least-privilege access between workloads. Segmentation is a foundational control required by PCI DSS, HIPAA, NIST 800-53, and zero trust architectures. Modern segmentation combines traditional VLAN-based approaches with microsegmentation at the workload level for granular east-west traffic control. This skill covers designing zone architectures, configuring inter-zone firewall policies, implementing VLAN segmentation on switches, and deploying microsegmentation for dynamic environments.</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When deploying or configuring implementing network segmentation with firewall zones capabilities in your environment</li>
+<li>When establishing security controls aligned to compliance requirements</li>
+<li>When building or improving security architecture for this domain</li>
+<li>When conducting security assessments that require this implementation</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Network topology documentation with asset inventory</li>
+<li>Firewall supporting zone-based policies (Palo Alto, Fortinet, Cisco Firepower)</li>
+<li>Managed switches with VLAN support (802.1Q trunking)</li>
+<li>Traffic flow documentation or NetFlow data for baseline analysis</li>
+<li>Compliance requirements (PCI DSS scope, HIPAA ePHI boundaries)</li>
+</ul>
+<h2 id="s-core-concepts">Core Concepts</h2>
+<h3 id="s-zone-architecture-tiers">Zone Architecture Tiers</h3>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Zone</th>
+<th>Trust Level</th>
+<th>Examples</th>
+<th>Access Policy</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>Internet</strong></td>
+<td>None</td>
+<td>Public internet</td>
+<td>Default deny inbound</td>
+</tr>
+<tr>
+<td><strong>DMZ</strong></td>
+<td>Low</td>
+<td>Web servers, mail relays, DNS</td>
+<td>Limited inbound, restricted outbound</td>
+</tr>
+<tr>
+<td><strong>Guest</strong></td>
+<td>Low</td>
+<td>Guest WiFi, visitor network</td>
+<td>Internet only, no internal access</td>
+</tr>
+<tr>
+<td><strong>Corporate</strong></td>
+<td>Medium</td>
+<td>Employee workstations, printers</td>
+<td>Controlled access to internal resources</td>
+</tr>
+<tr>
+<td><strong>Server/Data Center</strong></td>
+<td>High</td>
+<td>Application servers, databases</td>
+<td>Strict ACLs, limited admin access</td>
+</tr>
+<tr>
+<td><strong>PCI CDE</strong></td>
+<td>Critical</td>
+<td>Payment systems, card data</td>
+<td>PCI DSS compliant isolation</td>
+</tr>
+<tr>
+<td><strong>Management</strong></td>
+<td>Critical</td>
+<td>Network devices, hypervisors, IPMI</td>
+<td>Highly restricted, jump box only</td>
+</tr>
+<tr>
+<td><strong>OT/SCADA</strong></td>
+<td>Critical</td>
+<td>Industrial control systems</td>
+<td>Air-gapped or strictly firewalled</td>
+</tr>
+</tbody></table></div>
+<h3 id="s-segmentation-approaches">Segmentation Approaches</h3>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Approach</th>
+<th>Scope</th>
+<th>Granularity</th>
+<th>Use Case</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>VLAN Segmentation</strong></td>
+<td>Layer 2</td>
+<td>Subnet-level</td>
+<td>Department separation, guest isolation</td>
+</tr>
+<tr>
+<td><strong>Firewall Zones</strong></td>
+<td>Layer 3-7</td>
+<td>Zone-to-zone</td>
+<td>Inter-zone policy enforcement</td>
+</tr>
+<tr>
+<td><strong>ACLs on Routers</strong></td>
+<td>Layer 3-4</td>
+<td>Subnet/port</td>
+<td>Quick filtering at routing boundaries</td>
+</tr>
+<tr>
+<td><strong>Microsegmentation</strong></td>
+<td>Layer 3-7</td>
+<td>Workload-level</td>
+<td>Zero trust, container environments</td>
+</tr>
+<tr>
+<td><strong>SGT/TrustSec</strong></td>
+<td>Layer 2-7</td>
+<td>Tag-based</td>
+<td>Identity-based segmentation</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-map-traffic-flows-and-define-zones">Step 1: Map Traffic Flows and Define Zones</h3>
+<p>Before implementing segmentation, capture baseline traffic:</p>
+<pre tabindex="0"><code># Capture NetFlow data to understand existing traffic patterns
+nfdump -R /var/cache/nfdump/ -s srcip/bytes -n 50
+
+# Identify east-west traffic between subnets
+nfdump -R /var/cache/nfdump/ -s record/bytes \
+  'src net 10.0.0.0/8 and dst net 10.0.0.0/8' -n 100
+
+# Map application dependencies
+# Document which servers need to communicate with which other servers</code></pre>
+<h3 id="s-step-2-configure-vlans-on-switches">Step 2: Configure VLANs on Switches</h3>
+<pre tabindex="0"><code>! Core switch VLAN configuration
+vlan 10
+ name Management
+vlan 20
+ name Corporate-Users
+vlan 30
+ name Servers
+vlan 40
+ name PCI-CDE
+vlan 50
+ name Guest
+vlan 60
+ name DMZ
+vlan 99
+ name Native-Unused
+
+! Trunk port to firewall
+interface GigabitEthernet1/0/1
+ description Trunk-to-Firewall
+ switchport trunk encapsulation dot1q
+ switchport mode trunk
+ switchport trunk allowed vlan 10,20,30,40,50,60
+ switchport trunk native vlan 99
+ switchport nonegotiate
+
+! Access port for corporate users
+interface range GigabitEthernet1/0/2-24
+ switchport mode access
+ switchport access vlan 20
+ spanning-tree portfast
+
+! Access port for servers
+interface range GigabitEthernet1/0/25-36
+ switchport mode access
+ switchport access vlan 30
+
+! Prevent VLAN hopping
+interface range GigabitEthernet1/0/37-48
+ switchport mode access
+ switchport access vlan 99
+ shutdown</code></pre>
+<h3 id="s-step-3-configure-firewall-zone-policies">Step 3: Configure Firewall Zone Policies</h3>
+<p><strong>Palo Alto zone-based policy:</strong></p>
+<pre tabindex="0"><code># Define zones on firewall sub-interfaces
+set network interface ethernet ethernet1/1 layer3 units ethernet1/1.10 tag 10 ip 10.0.10.1/24
+set network interface ethernet ethernet1/1 layer3 units ethernet1/1.20 tag 20 ip 10.0.20.1/24
+set network interface ethernet ethernet1/1 layer3 units ethernet1/1.30 tag 30 ip 10.0.30.1/24
+set network interface ethernet ethernet1/1 layer3 units ethernet1/1.40 tag 40 ip 10.0.40.1/24
+
+set zone Management network layer3 ethernet1/1.10
+set zone Corporate network layer3 ethernet1/1.20
+set zone Servers network layer3 ethernet1/1.30
+set zone PCI-CDE network layer3 ethernet1/1.40
+
+# Inter-zone policies (deny by default, explicitly allow)
+
+# Corporate -&gt; Servers (only specific apps)
+set rulebase security rules Corp-to-Servers from Corporate to Servers
+set rulebase security rules Corp-to-Servers application [ web-browsing ssl dns smtp ]
+set rulebase security rules Corp-to-Servers action allow
+set rulebase security rules Corp-to-Servers profile-setting group Standard-Profiles
+
+# Corporate -&gt; PCI (DENY)
+set rulebase security rules Corp-to-PCI from Corporate to PCI-CDE
+set rulebase security rules Corp-to-PCI action deny log-end yes
+
+# Servers -&gt; PCI (only payment processing)
+set rulebase security rules Servers-to-PCI from Servers to PCI-CDE
+set rulebase security rules Servers-to-PCI source [ 10.0.30.10 ]
+set rulebase security rules Servers-to-PCI destination [ 10.0.40.10 ]
+set rulebase security rules Servers-to-PCI application [ ssl ]
+set rulebase security rules Servers-to-PCI service service-https
+set rulebase security rules Servers-to-PCI action allow
+
+# Management -&gt; All (admin access via jump box)
+set rulebase security rules Mgmt-Admin from Management to [ Servers PCI-CDE ]
+set rulebase security rules Mgmt-Admin source [ 10.0.10.50 ]
+set rulebase security rules Mgmt-Admin application [ ssh rdp ]
+set rulebase security rules Mgmt-Admin source-user [ admin-group ]
+set rulebase security rules Mgmt-Admin action allow
+
+# Intra-zone deny (prevent lateral movement within zone)
+set rulebase security rules Deny-Intrazone from Corporate to Corporate
+set rulebase security rules Deny-Intrazone action deny log-end yes
+
+# Default deny all
+set rulebase security rules Deny-All from any to any
+set rulebase security rules Deny-All action deny log-end yes</code></pre>
+<h3 id="s-step-4-implement-inter-vlan-routing-acls">Step 4: Implement Inter-VLAN Routing ACLs</h3>
+<p>For additional layer 3 filtering on the router/L3 switch:</p>
+<pre tabindex="0"><code>! ACL: Corporate can only reach specific server ports
+ip access-list extended CORP-TO-SERVERS
+ permit tcp 10.0.20.0 0.0.0.255 10.0.30.0 0.0.0.255 eq 80
+ permit tcp 10.0.20.0 0.0.0.255 10.0.30.0 0.0.0.255 eq 443
+ permit tcp 10.0.20.0 0.0.0.255 10.0.30.0 0.0.0.255 eq 25
+ permit udp 10.0.20.0 0.0.0.255 10.0.30.10 0.0.0.0 eq 53
+ deny ip 10.0.20.0 0.0.0.255 10.0.30.0 0.0.0.255 log
+
+! ACL: PCI CDE isolation
+ip access-list extended PCI-ISOLATION
+ permit tcp host 10.0.30.10 host 10.0.40.10 eq 443
+ permit tcp 10.0.10.50 0.0.0.0 10.0.40.0 0.0.0.255 eq 22
+ deny ip any 10.0.40.0 0.0.0.255 log
+
+! Apply ACLs to VLAN interfaces
+interface Vlan20
+ ip address 10.0.20.1 255.255.255.0
+ ip access-group CORP-TO-SERVERS out
+
+interface Vlan40
+ ip address 10.0.40.1 255.255.255.0
+ ip access-group PCI-ISOLATION in</code></pre>
+<h3 id="s-step-5-validate-segmentation">Step 5: Validate Segmentation</h3>
+<pre tabindex="0"><code>#!/usr/bin/env python3
+&quot;&quot;&quot;Network segmentation validation - tests connectivity between zones.&quot;&quot;&quot;
+
+import subprocess
+import sys
+import json
+from datetime import datetime
+
+
+class SegmentationValidator:
+    &quot;&quot;&quot;Test network segmentation controls between zones.&quot;&quot;&quot;
+
+    def __init__(self):
+        self.results = []
+
+    def test_connectivity(self, src_desc: str, dst_ip: str, port: int,
+                          protocol: str = &quot;tcp&quot;, expected: str = &quot;blocked&quot;):
+        &quot;&quot;&quot;Test if connectivity exists between source and destination.&quot;&quot;&quot;
+        try:
+            if protocol == &quot;tcp&quot;:
+                cmd = [&quot;nc&quot;, &quot;-z&quot;, &quot;-w&quot;, &quot;3&quot;, dst_ip, str(port)]
+            elif protocol == &quot;udp&quot;:
+                cmd = [&quot;nc&quot;, &quot;-z&quot;, &quot;-u&quot;, &quot;-w&quot;, &quot;3&quot;, dst_ip, str(port)]
+            elif protocol == &quot;icmp&quot;:
+                cmd = [&quot;ping&quot;, &quot;-c&quot;, &quot;1&quot;, &quot;-W&quot;, &quot;3&quot;, dst_ip]
+            else:
+                return
+
+            result = subprocess.run(cmd, capture_output=True, timeout=5)
+            actual = &quot;open&quot; if result.returncode == 0 else &quot;blocked&quot;
+
+        except subprocess.TimeoutExpired:
+            actual = &quot;blocked&quot;
+        except FileNotFoundError:
+            actual = &quot;error&quot;
+
+        status = &quot;PASS&quot; if actual == expected else &quot;FAIL&quot;
+
+        self.results.append({
+            &quot;source&quot;: src_desc,
+            &quot;destination&quot;: f&quot;{dst_ip}:{port}/{protocol}&quot;,
+            &quot;expected&quot;: expected,
+            &quot;actual&quot;: actual,
+            &quot;status&quot;: status,
+        })
+
+        symbol = &quot;[+]&quot; if status == &quot;PASS&quot; else &quot;[!]&quot;
+        print(f&quot;  {symbol} {src_desc} -&gt; {dst_ip}:{port}/{protocol} &quot;
+              f&quot;| Expected: {expected} | Actual: {actual} | {status}&quot;)
+
+    def run_validation(self):
+        &quot;&quot;&quot;Run segmentation validation tests.&quot;&quot;&quot;
+        print(f&quot;\n{'='*70}&quot;)
+        print(&quot;NETWORK SEGMENTATION VALIDATION&quot;)
+        print(f&quot;{'='*70}&quot;)
+        print(f&quot;Date: {datetime.now().isoformat()}\n&quot;)
+
+        # Tests that SHOULD be blocked
+        print(&quot;[*] Testing controls that should BLOCK traffic:&quot;)
+        self.test_connectivity(&quot;Corporate&quot;, &quot;10.0.40.10&quot;, 443, &quot;tcp&quot;, &quot;blocked&quot;)
+        self.test_connectivity(&quot;Corporate&quot;, &quot;10.0.40.10&quot;, 22, &quot;tcp&quot;, &quot;blocked&quot;)
+        self.test_connectivity(&quot;Guest&quot;, &quot;10.0.30.10&quot;, 80, &quot;tcp&quot;, &quot;blocked&quot;)
+        self.test_connectivity(&quot;Guest&quot;, &quot;10.0.20.1&quot;, 0, &quot;icmp&quot;, &quot;blocked&quot;)
+
+        # Tests that SHOULD be allowed
+        print(&quot;\n[*] Testing controls that should ALLOW traffic:&quot;)
+        self.test_connectivity(&quot;Corporate&quot;, &quot;10.0.30.10&quot;, 443, &quot;tcp&quot;, &quot;open&quot;)
+        self.test_connectivity(&quot;Corporate&quot;, &quot;10.0.30.10&quot;, 80, &quot;tcp&quot;, &quot;open&quot;)
+        self.test_connectivity(&quot;Management&quot;, &quot;10.0.30.10&quot;, 22, &quot;tcp&quot;, &quot;open&quot;)
+
+        # Summary
+        passed = sum(1 for r in self.results if r[&quot;status&quot;] == &quot;PASS&quot;)
+        failed = sum(1 for r in self.results if r[&quot;status&quot;] == &quot;FAIL&quot;)
+        print(f&quot;\n{'='*70}&quot;)
+        print(f&quot;Results: {passed} PASSED, {failed} FAILED out of {len(self.results)} tests&quot;)
+
+        if failed &gt; 0:
+            print(f&quot;\n[!] FAILED TESTS:&quot;)
+            for r in self.results:
+                if r[&quot;status&quot;] == &quot;FAIL&quot;:
+                    print(f&quot;  - {r['source']} -&gt; {r['destination']}: &quot;
+                          f&quot;expected {r['expected']}, got {r['actual']}&quot;)
+
+        # Save report
+        report = {
+            &quot;date&quot;: datetime.now().isoformat(),
+            &quot;total_tests&quot;: len(self.results),
+            &quot;passed&quot;: passed,
+            &quot;failed&quot;: failed,
+            &quot;results&quot;: self.results,
+        }
+        report_path = f&quot;segmentation_test_{datetime.now().strftime('%Y%m%d')}.json&quot;
+        with open(report_path, 'w') as f:
+            json.dump(report, f, indent=2)
+        print(f&quot;\nReport saved to: {report_path}&quot;)
+
+
+if __name__ == &quot;__main__&quot;:
+    validator = SegmentationValidator()
+    validator.run_validation()</code></pre>
+<h2 id="s-best-practices">Best Practices</h2>
+<ul>
+<li><strong>Default Deny</strong> - Start with deny-all inter-zone rules and explicitly allow required traffic</li>
+<li><strong>Document Flows</strong> - Map all legitimate traffic flows before implementing restrictions</li>
+<li><strong>Segment by Sensitivity</strong> - Group assets by data classification and compliance scope</li>
+<li><strong>Intra-Zone Control</strong> - Block lateral movement within zones, not just between zones</li>
+<li><strong>Limit Management Access</strong> - Restrict management plane to a dedicated zone with jump boxes</li>
+<li><strong>Regular Validation</strong> - Test segmentation controls quarterly with automated tools</li>
+<li><strong>Monitor Denied Traffic</strong> - Log and review denied inter-zone traffic for policy refinement</li>
+<li><strong>PCI Scope Reduction</strong> - Use segmentation to minimize PCI DSS Cardholder Data Environment scope</li>
+</ul>
+<h2 id="s-references">References</h2>
+<ul>
+<li><a href="https://www.cisa.gov/sites/default/files/2025-07/ZT-Microsegmentation-Guidance-Part-One_508c.pdf" rel="nofollow noopener">CISA Zero Trust Microsegmentation Guidance</a></li>
+<li><a href="https://csrc.nist.gov/publications/detail/sp/800-125b/final" rel="nofollow noopener">NIST SP 800-125B - Secure Virtual Network Configuration</a></li>
+<li><a href="https://www.pcisecuritystandards.org/" rel="nofollow noopener">PCI DSS v4.0 - Network Segmentation</a></li>
+<li><a href="https://faddom.com/10-network-segmentation-best-practices-to-know-in-2025/" rel="nofollow noopener">Faddom Network Segmentation Best Practices 2025</a></li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/network-security">Network security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>implementing-network-segmentation-with-firewall-zones</code></li>
+<li>MITRE ATT&amp;CK: T1046, T1040, T1557, T1071, T1021</li>
+<li>NIST CSF: PR.IR-01, DE.CM-01, ID.AM-03, PR.DS-02</li>
+<li><a href="/skills/implementing-network-segmentation-with-firewall-zones/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/implementing-microsegmentation-with-guardicore">Implementing Microsegmentation with Guardicore</a></li><li><a href="/wiki/guides/deploying-tailscale-for-zero-trust-vpn">Deploying Tailscale for Zero Trust VPN</a></li><li><a href="/wiki/guides/implementing-pci-dss-compliance-controls">Implementing PCI DSS Compliance Controls</a></li><li><a href="/wiki/guides/configuring-network-segmentation-with-vlans">Configuring Network Segmentation with VLANs</a></li><li><a href="/wiki/guides/implementing-network-segmentation-for-ot">Implementing Network Segmentation for OT</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

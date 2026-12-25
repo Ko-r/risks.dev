@@ -1,0 +1,361 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Detecting Anomalies in Industrial Control Systems | risks.dev</title>
+<meta name="description" content="Deploys anomaly detection for OT/ICS environments using machine learning on OT network baselines, physics-based process models, and Modbus/DNP3/OPC UA...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/detecting-anomalies-in-industrial-control-systems">
+<meta property="og:title" content="Detecting Anomalies in Industrial Control Systems | risks.dev">
+<meta property="og:description" content="Deploys anomaly detection for OT/ICS environments using machine learning on OT network baselines, physics-based process models, and Modbus/DNP3/OPC UA...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/detecting-anomalies-in-industrial-control-systems">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/ot-ics-security">OT and ICS security</a></nav>
+<h1>Detecting Anomalies in Industrial Control Systems</h1>
+<p class="lead">Deploys anomaly detection for OT/ICS environments using machine learning on OT network baselines, physics-based process models, and Modbus/DNP3/OPC UA traffic analysis to flag deviations, rogue devices, and mismatches against historian data. Use for continuous OT monitoring, baselining deterministic SCADA polling, or investigating alerts from Nozomi Guardian/Dragos needing deeper protocol analysis.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When deploying continuous monitoring for OT environments that lack intrusion detection</li>
+<li>When building behavior-based detection to complement signature-based IDS in OT networks</li>
+<li>When establishing baselines for deterministic SCADA communications to detect deviations</li>
+<li>When integrating machine learning anomaly detection with OT security monitoring platforms</li>
+<li>When investigating alerts from Nozomi Guardian or Dragos Platform that require deeper analysis</li>
+</ul>
+<p><strong>Do not use</strong> for signature-based detection of known exploits (see detecting-attacks-on-scada-systems), for IT network anomaly detection without OT protocols, or as a replacement for process safety systems (SIS).</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Passive network monitoring sensors on OT network SPAN/TAP ports</li>
+<li>Minimum 2-4 weeks of baseline traffic capture during normal operations</li>
+<li>Python 3.9+ with scikit-learn, numpy, pandas for ML model training</li>
+<li>Process historian access for physical process correlation data</li>
+<li>Understanding of normal operational patterns including shift changes, batch processes, and maintenance windows</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-build-multi-dimensional-baseline-model">Step 1: Build Multi-Dimensional Baseline Model</h3>
+<p>Capture and model the deterministic behavior of ICS communications across multiple dimensions: timing, protocol behavior, and network topology.</p>
+<pre tabindex="0"><code>#!/usr/bin/env python3
+&quot;&quot;&quot;ICS Anomaly Detection System.
+
+Builds multi-dimensional baselines from OT network traffic and
+detects anomalies using statistical and machine learning methods.
+Designed for deterministic SCADA communication patterns.
+&quot;&quot;&quot;
+
+import json
+import sys
+import time
+import warnings
+from collections import defaultdict
+from datetime import datetime, timedelta
+from dataclasses import dataclass, field
+
+import numpy as np
+import pandas as pd
+from sklearn.ensemble import IsolationForest
+from sklearn.preprocessing import StandardScaler
+
+warnings.filterwarnings(&quot;ignore&quot;)
+
+
+@dataclass
+class CommunicationProfile:
+    &quot;&quot;&quot;Profile for a single master-slave communication pair.&quot;&quot;&quot;
+    src_ip: str
+    dst_ip: str
+    protocol: str
+    port: int
+    avg_interval_ms: float = 0.0
+    std_interval_ms: float = 0.0
+    avg_payload_size: float = 0.0
+    function_codes: dict = field(default_factory=dict)
+    packets_per_minute: float = 0.0
+    first_seen: str = &quot;&quot;
+    last_seen: str = &quot;&quot;
+
+
+class ICSAnomalyDetector:
+    &quot;&quot;&quot;Multi-dimensional anomaly detection for ICS environments.&quot;&quot;&quot;
+
+    def __init__(self):
+        self.profiles = {}
+        self.topology_baseline = set()
+        self.timing_model = None
+        self.isolation_forest = None
+        self.scaler = StandardScaler()
+        self.anomalies = []
+        self.training_data = []
+
+    def build_baseline_from_pcap(self, pcap_data):
+        &quot;&quot;&quot;Build baselines from parsed pcap data (list of flow records).&quot;&quot;&quot;
+        print(&quot;[*] Building ICS communication baselines...&quot;)
+
+        for flow in pcap_data:
+            key = f&quot;{flow['src']}-&gt;{flow['dst']}:{flow['port']}&quot;
+
+            if key not in self.profiles:
+                self.profiles[key] = CommunicationProfile(
+                    src_ip=flow[&quot;src&quot;],
+                    dst_ip=flow[&quot;dst&quot;],
+                    protocol=flow.get(&quot;protocol&quot;, &quot;TCP&quot;),
+                    port=flow[&quot;port&quot;],
+                    first_seen=flow.get(&quot;timestamp&quot;, &quot;&quot;),
+                )
+
+            profile = self.profiles[key]
+            profile.last_seen = flow.get(&quot;timestamp&quot;, &quot;&quot;)
+
+            # Track function codes for industrial protocols
+            fc = flow.get(&quot;function_code&quot;)
+            if fc is not None:
+                profile.function_codes[fc] = profile.function_codes.get(fc, 0) + 1
+
+            # Add to topology baseline
+            self.topology_baseline.add((flow[&quot;src&quot;], flow[&quot;dst&quot;], flow[&quot;port&quot;]))
+
+        # Calculate interval statistics
+        self._calculate_timing_stats(pcap_data)
+
+        print(f&quot;  Communication pairs: {len(self.profiles)}&quot;)
+        print(f&quot;  Topology entries: {len(self.topology_baseline)}&quot;)
+
+    def _calculate_timing_stats(self, flows):
+        &quot;&quot;&quot;Calculate packet timing statistics per communication pair.&quot;&quot;&quot;
+        timestamps = defaultdict(list)
+        for flow in flows:
+            key = f&quot;{flow['src']}-&gt;{flow['dst']}:{flow['port']}&quot;
+            ts = flow.get(&quot;timestamp_epoch&quot;)
+            if ts:
+                timestamps[key].append(ts)
+
+        for key, ts_list in timestamps.items():
+            if key in self.profiles and len(ts_list) &gt; 1:
+                ts_sorted = sorted(ts_list)
+                intervals = [
+                    (ts_sorted[i+1] - ts_sorted[i]) * 1000
+                    for i in range(len(ts_sorted) - 1)
+                ]
+                self.profiles[key].avg_interval_ms = np.mean(intervals)
+                self.profiles[key].std_interval_ms = np.std(intervals)
+                duration_min = (ts_sorted[-1] - ts_sorted[0]) / 60
+                if duration_min &gt; 0:
+                    self.profiles[key].packets_per_minute = len(ts_list) / duration_min
+
+    def train_isolation_forest(self, features_df):
+        &quot;&quot;&quot;Train Isolation Forest model on feature vectors from baseline traffic.&quot;&quot;&quot;
+        print(&quot;[*] Training Isolation Forest model...&quot;)
+
+        feature_cols = [
+            &quot;interval_ms&quot;, &quot;payload_size&quot;, &quot;packets_per_window&quot;,
+            &quot;unique_func_codes&quot;, &quot;new_connection_flag&quot;,
+        ]
+
+        available_cols = [c for c in feature_cols if c in features_df.columns]
+        X = features_df[available_cols].fillna(0).values
+
+        X_scaled = self.scaler.fit_transform(X)
+
+        self.isolation_forest = IsolationForest(
+            n_estimators=200,
+            contamination=0.01,  # Expect 1% anomaly rate in baseline
+            random_state=42,
+            n_jobs=-1,
+        )
+        self.isolation_forest.fit(X_scaled)
+
+        scores = self.isolation_forest.decision_function(X_scaled)
+        print(f&quot;  Model trained on {len(X)} samples&quot;)
+        print(f&quot;  Anomaly score range: [{scores.min():.4f}, {scores.max():.4f}]&quot;)
+        print(f&quot;  Threshold: {np.percentile(scores, 1):.4f}&quot;)
+
+    def detect_topology_anomaly(self, src_ip, dst_ip, port):
+        &quot;&quot;&quot;Detect new/unauthorized communication pairs.&quot;&quot;&quot;
+        if (src_ip, dst_ip, port) not in self.topology_baseline:
+            return {
+                &quot;type&quot;: &quot;NEW_COMMUNICATION_PAIR&quot;,
+                &quot;severity&quot;: &quot;high&quot;,
+                &quot;detail&quot;: f&quot;New connection: {src_ip} -&gt; {dst_ip}:{port} not in baseline&quot;,
+                &quot;recommendation&quot;: &quot;Verify if this is an authorized new device or configuration change&quot;,
+            }
+        return None
+
+    def detect_timing_anomaly(self, src_ip, dst_ip, port, interval_ms):
+        &quot;&quot;&quot;Detect polling interval deviations.&quot;&quot;&quot;
+        key = f&quot;{src_ip}-&gt;{dst_ip}:{port}&quot;
+        profile = self.profiles.get(key)
+
+        if profile and profile.std_interval_ms &gt; 0:
+            z_score = abs(interval_ms - profile.avg_interval_ms) / profile.std_interval_ms
+            if z_score &gt; 4.0:
+                return {
+                    &quot;type&quot;: &quot;TIMING_ANOMALY&quot;,
+                    &quot;severity&quot;: &quot;medium&quot;,
+                    &quot;detail&quot;: (
+                        f&quot;Interval {interval_ms:.1f}ms deviates from baseline &quot;
+                        f&quot;{profile.avg_interval_ms:.1f}ms (z-score: {z_score:.1f})&quot;
+                    ),
+                    &quot;recommendation&quot;: &quot;Check for network congestion, device malfunction, or MITM attack&quot;,
+                }
+        return None
+
+    def detect_function_code_anomaly(self, src_ip, dst_ip, port, func_code):
+        &quot;&quot;&quot;Detect unauthorized Modbus/DNP3 function codes.&quot;&quot;&quot;
+        key = f&quot;{src_ip}-&gt;{dst_ip}:{port}&quot;
+        profile = self.profiles.get(key)
+
+        if profile and func_code not in profile.function_codes:
+            severity = &quot;critical&quot; if func_code in {5, 6, 15, 16, 8} else &quot;high&quot;
+            return {
+                &quot;type&quot;: &quot;UNAUTHORIZED_FUNCTION_CODE&quot;,
+                &quot;severity&quot;: severity,
+                &quot;detail&quot;: (
+                    f&quot;Function code {func_code} from {src_ip} to {dst_ip}:{port} &quot;
+                    f&quot;not in baseline. Allowed: {list(profile.function_codes.keys())}&quot;
+                ),
+                &quot;recommendation&quot;: &quot;Investigate source - possible command injection attack&quot;,
+            }
+        return None
+
+    def analyze_flow(self, flow):
+        &quot;&quot;&quot;Analyze a single network flow against all detection models.&quot;&quot;&quot;
+        results = []
+
+        # Topology check
+        topo = self.detect_topology_anomaly(flow[&quot;src&quot;], flow[&quot;dst&quot;], flow[&quot;port&quot;])
+        if topo:
+            results.append(topo)
+
+        # Timing check
+        if &quot;interval_ms&quot; in flow:
+            timing = self.detect_timing_anomaly(
+                flow[&quot;src&quot;], flow[&quot;dst&quot;], flow[&quot;port&quot;], flow[&quot;interval_ms&quot;])
+            if timing:
+                results.append(timing)
+
+        # Function code check
+        if &quot;function_code&quot; in flow:
+            fc = self.detect_function_code_anomaly(
+                flow[&quot;src&quot;], flow[&quot;dst&quot;], flow[&quot;port&quot;], flow[&quot;function_code&quot;])
+            if fc:
+                results.append(fc)
+
+        self.anomalies.extend(results)
+        return results
+
+    def generate_report(self):
+        &quot;&quot;&quot;Generate anomaly detection report.&quot;&quot;&quot;
+        print(f&quot;\n{'='*60}&quot;)
+        print(f&quot;ICS ANOMALY DETECTION REPORT&quot;)
+        print(f&quot;{'='*60}&quot;)
+        print(f&quot;Baseline Profiles: {len(self.profiles)}&quot;)
+        print(f&quot;Anomalies Detected: {len(self.anomalies)}&quot;)
+
+        severity_counts = defaultdict(int)
+        for a in self.anomalies:
+            severity_counts[a[&quot;severity&quot;]] += 1
+
+        for sev in [&quot;critical&quot;, &quot;high&quot;, &quot;medium&quot;, &quot;low&quot;]:
+            if severity_counts[sev]:
+                print(f&quot;  {sev.upper()}: {severity_counts[sev]}&quot;)
+
+        for a in self.anomalies[:20]:
+            print(f&quot;\n  [{a['severity'].upper()}] {a['type']}&quot;)
+            print(f&quot;    {a['detail']}&quot;)
+
+
+if __name__ == &quot;__main__&quot;:
+    print(&quot;ICS Anomaly Detection System&quot;)
+    print(&quot;Load baseline data and call analyze_flow() for real-time detection&quot;)</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Deterministic Traffic</td>
+<td>ICS networks exhibit highly predictable communication patterns where the same master polls the same slaves at fixed intervals with identical function codes</td>
+</tr>
+<tr>
+<td>Isolation Forest</td>
+<td>Unsupervised machine learning algorithm that isolates anomalies by randomly partitioning feature space, effective for OT traffic with low anomaly rates</td>
+</tr>
+<tr>
+<td>Polling Interval</td>
+<td>Time between consecutive SCADA master requests to a slave device, typically fixed and configurable (100ms to 10s)</td>
+</tr>
+<tr>
+<td>Function Code Allowlist</td>
+<td>Set of permitted industrial protocol operations for each communication pair, enforced by anomaly detection rules</td>
+</tr>
+<tr>
+<td>Topology Baseline</td>
+<td>Complete map of all authorized device-to-device communication paths in the OT network</td>
+</tr>
+<tr>
+<td>Physics-Based Detection</td>
+<td>Using physical process models (thermodynamics, fluid dynamics) to detect attacks that manipulate the process while spoofing sensor data</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>Nozomi Networks Guardian</strong>: OT anomaly detection with AI-powered baseline learning and industrial protocol analysis</li>
+<li><strong>Dragos Platform</strong>: Threat detection using behavioral analytics and threat intelligence specific to ICS environments</li>
+<li><strong>Scikit-learn</strong>: Python ML library with Isolation Forest, One-Class SVM, and Local Outlier Factor for anomaly detection</li>
+<li><strong>Zeek with OT plugins</strong>: Network security monitor with Modbus, DNP3, and BACnet protocol analyzers for baseline building</li>
+</ul>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>ICS Anomaly Detection Report
+==============================
+Detection Period: YYYY-MM-DD to YYYY-MM-DD
+Baseline Size: [N] communication profiles
+
+ANOMALIES DETECTED: [N]
+  Critical: [N]  High: [N]  Medium: [N]  Low: [N]
+
+[SEVERITY] ANOMALY_TYPE
+  Source: [IP] -&gt; Target: [IP]:[Port]
+  Detail: [Description of deviation from baseline]
+  Baseline: [Expected behavior]
+  Observed: [Actual behavior]</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/ot-ics-security">OT and ICS security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>detecting-anomalies-in-industrial-control-systems</code></li>
+<li>MITRE ATT&amp;CK: T0836, T0831, T0832, T0814, T0801</li>
+<li>NIST CSF: PR.IR-01, DE.CM-01, ID.AM-05, GV.OC-02</li>
+<li>Tools: <a href="/wiki/security-tools#t-nozomi-networks-guardian">Nozomi Networks Guardian</a>, <a href="/wiki/security-tools#t-dragos-platform">Dragos Platform</a>, <a href="/wiki/security-tools#t-scikit-learn">Scikit-learn</a>, <a href="/wiki/security-tools#t-zeek-with-ot-plugins">Zeek with OT plugins</a></li>
+<li><a href="/skills/detecting-anomalies-in-industrial-control-systems/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/detecting-insider-threat-with-ueba">Detecting Insider Threat with UEBA</a></li><li><a href="/wiki/guides/detecting-business-email-compromise-with-ai">Detecting Business Email Compromise with AI</a></li><li><a href="/wiki/guides/implementing-epss-score-for-vulnerability-prioritization">Implementing EPSS Score for Vulnerability Prioritization</a></li><li><a href="/wiki/guides/detecting-attacks-on-scada-systems">Detecting Attacks on SCADA Systems</a></li><li><a href="/wiki/guides/detecting-modbus-protocol-anomalies">Detecting Modbus Protocol Anomalies</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

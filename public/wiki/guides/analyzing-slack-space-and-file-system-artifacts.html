@@ -1,0 +1,438 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Analyzing Slack Space and File System Artifacts | risks.dev</title>
+<meta name="description" content="Examine NTFS slack space, MFT entries, the USN Change Journal, and Alternate Data Streams (ADS) to recover hidden or residual data, reconstruct...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/analyzing-slack-space-and-file-system-artifacts">
+<meta property="og:title" content="Analyzing Slack Space and File System Artifacts | risks.dev">
+<meta property="og:description" content="Examine NTFS slack space, MFT entries, the USN Change Journal, and Alternate Data Streams (ADS) to recover hidden or residual data, reconstruct...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/analyzing-slack-space-and-file-system-artifacts">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/digital-forensics">Digital forensics</a></nav>
+<h1>Analyzing Slack Space and File System Artifacts</h1>
+<p class="lead">Examine NTFS slack space, MFT entries, the USN Change Journal, and Alternate Data Streams (ADS) to recover hidden or residual data, reconstruct deleted-file metadata, and reconstruct available file-system change activity from USN records. Use during deep forensic analysis of an NTFS image when standard file recovery is insufficient, such as hunting for data hidden in ADS.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 19, 2026: removed an install command for a package that the script doesn&#39;t use; corrected Windows folder paths whose last backslash broke the command, and rewrote the file table script, which called functions that don&#39;t exist.</p>
+</blockquote>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When searching for hidden or residual data in file system slack space</li>
+<li>For analyzing NTFS Master File Table (MFT) entries for deleted file metadata</li>
+<li>When reconstructing file operations from the USN Change Journal</li>
+<li>For detecting Alternate Data Streams (ADS) used to hide data or malware</li>
+<li>During deep forensic analysis requiring examination beyond standard file recovery</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Forensic disk image with NTFS file system</li>
+<li>The Sleuth Kit (TSK) tools: istat, icat, fls, blkls, blkstat</li>
+<li>MFTECmd (Eric Zimmerman) for MFT parsing</li>
+<li>MFTExplorer for interactive MFT analysis</li>
+<li>Understanding of NTFS structures (MFT, $UsnJrnl, $LogFile, ADS)</li>
+<li>Python with analyzeMFT or mft library for automated parsing</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-identify-and-extract-ntfs-file-system-artifacts">Step 1: Identify and Extract NTFS File System Artifacts</h3>
+<pre tabindex="0"><code># Determine partition layout
+mmls /cases/case-2024-001/images/evidence.dd
+
+# Extract key NTFS system files
+# $MFT - Master File Table
+icat -o 2048 /cases/case-2024-001/images/evidence.dd 0 &gt; /cases/case-2024-001/ntfs/MFT
+
+# $UsnJrnl:$J - USN Change Journal
+icat -o 2048 /cases/case-2024-001/images/evidence.dd 62-128 &gt; /cases/case-2024-001/ntfs/UsnJrnl_J
+
+# $LogFile - Transaction log
+icat -o 2048 /cases/case-2024-001/images/evidence.dd 2 &gt; /cases/case-2024-001/ntfs/LogFile
+
+# Extract all slack space from the volume
+blkls -s -o 2048 /cases/case-2024-001/images/evidence.dd &gt; /cases/case-2024-001/ntfs/slack_space.raw
+
+# Get file system information
+fsstat -o 2048 /cases/case-2024-001/images/evidence.dd | tee /cases/case-2024-001/ntfs/fs_info.txt</code></pre>
+<h3 id="s-step-2-analyze-the-master-file-table-mft">Step 2: Analyze the Master File Table (MFT)</h3>
+<pre tabindex="0"><code># Parse MFT with MFTECmd (Eric Zimmerman)
+MFTECmd.exe -f &quot;C:\cases\ntfs\MFT&quot; --csv &quot;C:\cases\analysis&quot; --csvf mft_analysis.csv
+
+# Parse with analyzeMFT (Python)
+pip install analyzeMFT
+
+analyzeMFT.py -f /cases/case-2024-001/ntfs/MFT \
+   -o /cases/case-2024-001/analysis/mft_analysis.csv \
+   -c
+
+# Custom MFT analysis with Python
+# Reads the CSV that MFTECmd made above. Copy it here as mftecmd.csv first.
+python3 &lt;&lt; 'PYEOF'
+import csv
+
+deleted_files = []
+suspicious_files = []
+
+with open('/cases/case-2024-001/analysis/mftecmd.csv', encoding='utf-8-sig', newline='') as f:
+    for row in csv.DictReader(f):
+        size = int(row['FileSize'] or 0)
+
+        # Flag deleted files for recovery
+        if row['InUse'] == 'False' and row['IsDirectory'] == 'False' and size &gt; 0:
+            deleted_files.append({
+                'filename': row['FileName'],
+                'size': size,
+                'modified': row['LastModified0x10'],
+                'entry_number': row['EntryNumber']
+            })
+
+        # Possible timestomping: $SI created before $FN created.
+        # Copied or unpacked files can look like this too, so check each one.
+        if row['SI&lt;FN'] == 'True':
+            suspicious_files.append({
+                'filename': row['FileName'],
+                'si_created': row['Created0x10'],
+                'fn_created': row['Created0x30']
+            })
+
+print(f&quot;=== DELETED FILES (recoverable metadata) ===&quot;)
+print(f&quot;Total: {len(deleted_files)}&quot;)
+for f in deleted_files[:20]:
+    print(f&quot;  [{f['modified']}] {f['filename']} ({f['size']} bytes)&quot;)
+
+print(f&quot;\n=== POTENTIAL TIMESTOMPING ===&quot;)
+print(f&quot;Total suspicious: {len(suspicious_files)}&quot;)
+for f in suspicious_files[:10]:
+    print(f&quot;  {f['filename']}: $SI={f['si_created']}, $FN={f['fn_created']}&quot;)
+PYEOF</code></pre>
+<h3 id="s-step-3-analyze-slack-space-for-hidden-data">Step 3: Analyze Slack Space for Hidden Data</h3>
+<pre tabindex="0"><code># Search slack space for strings
+strings -a /cases/case-2024-001/ntfs/slack_space.raw &gt; /cases/case-2024-001/analysis/slack_strings.txt
+
+# Search for specific patterns in slack space
+grep -iab &quot;password\|secret\|confidential\|credit.card\|ssn&quot; \
+   /cases/case-2024-001/ntfs/slack_space.raw &gt; /cases/case-2024-001/analysis/slack_keywords.txt
+
+# Analyze individual file slack
+python3 &lt;&lt; 'PYEOF'
+import struct
+
+# File slack consists of:
+# 1. RAM slack: bytes between file end and next sector boundary (filled with RAM content or zeros)
+# 2. Drive slack: remaining sectors in the cluster after the last file sector
+
+# Analyze slack for specific MFT entries
+# Using Sleuth Kit to get file slack for a specific file
+import subprocess
+
+# Get file details
+result = subprocess.run(
+    ['istat', '-o', '2048', '/cases/case-2024-001/images/evidence.dd', '14523'],
+    capture_output=True, text=True
+)
+print(result.stdout)
+
+# The output shows data runs - the last cluster may contain slack data
+# Calculate slack size: (allocated_size - file_size) bytes
+PYEOF
+
+# Search for file signatures in slack space (embedded files)
+foremost -t jpg,pdf,zip -i /cases/case-2024-001/ntfs/slack_space.raw \
+   -o /cases/case-2024-001/carved/slack_carved/
+
+# Use bulk_extractor to find structured data in slack
+bulk_extractor -o /cases/case-2024-001/analysis/bulk_extract/ \
+   /cases/case-2024-001/ntfs/slack_space.raw</code></pre>
+<h3 id="s-step-4-parse-the-usn-change-journal">Step 4: Parse the USN Change Journal</h3>
+<pre tabindex="0"><code># Parse USN Journal with MFTECmd
+MFTECmd.exe -f &quot;C:\cases\ntfs\UsnJrnl_J&quot; --csv &quot;C:\cases\analysis&quot; --csvf usn_journal.csv
+
+# Python USN Journal parsing (standard library only)
+
+python3 &lt;&lt; 'PYEOF'
+import struct
+import csv
+from datetime import datetime, timedelta
+
+def parse_usn_record(data, offset):
+    &quot;&quot;&quot;Parse a single USN_RECORD_V2.&quot;&quot;&quot;
+    if offset + 8 &gt; len(data):
+        return None, offset
+
+    record_len = struct.unpack_from('&lt;I', data, offset)[0]
+    if record_len &lt; 56 or record_len &gt; 65536 or offset + record_len &gt; len(data):
+        return None, offset + 8
+
+    major_ver = struct.unpack_from('&lt;H', data, offset + 4)[0]
+    if major_ver != 2:
+        return None, offset + record_len
+
+    mft_ref = struct.unpack_from('&lt;Q', data, offset + 8)[0] &amp; 0xFFFFFFFFFFFF
+    parent_ref = struct.unpack_from('&lt;Q', data, offset + 16)[0] &amp; 0xFFFFFFFFFFFF
+    usn = struct.unpack_from('&lt;Q', data, offset + 24)[0]
+    timestamp = struct.unpack_from('&lt;Q', data, offset + 32)[0]
+    reason = struct.unpack_from('&lt;I', data, offset + 40)[0]
+    source_info = struct.unpack_from('&lt;I', data, offset + 44)[0]
+    security_id = struct.unpack_from('&lt;I', data, offset + 48)[0]
+    file_attrs = struct.unpack_from('&lt;I', data, offset + 52)[0]
+    filename_len = struct.unpack_from('&lt;H', data, offset + 56)[0]
+    filename_off = struct.unpack_from('&lt;H', data, offset + 58)[0]
+
+    name = data[offset + filename_off:offset + filename_off + filename_len].decode('utf-16-le', errors='ignore')
+
+    # Convert Windows FILETIME to datetime
+    ts = datetime(1601, 1, 1) + timedelta(microseconds=timestamp // 10)
+
+    # Decode reason flags
+    reasons = []
+    reason_flags = {
+        0x01: 'DATA_OVERWRITE', 0x02: 'DATA_EXTEND', 0x04: 'DATA_TRUNCATION',
+        0x10: 'NAMED_DATA_OVERWRITE', 0x20: 'NAMED_DATA_EXTEND',
+        0x100: 'FILE_CREATE', 0x200: 'FILE_DELETE', 0x400: 'EA_CHANGE',
+        0x800: 'SECURITY_CHANGE', 0x1000: 'RENAME_OLD_NAME', 0x2000: 'RENAME_NEW_NAME',
+        0x4000: 'INDEXABLE_CHANGE', 0x8000: 'BASIC_INFO_CHANGE',
+        0x10000: 'HARD_LINK_CHANGE', 0x20000: 'COMPRESSION_CHANGE',
+        0x40000: 'ENCRYPTION_CHANGE', 0x80000: 'OBJECT_ID_CHANGE',
+        0x100000: 'REPARSE_POINT_CHANGE', 0x200000: 'STREAM_CHANGE',
+        0x80000000: 'CLOSE'
+    }
+    for flag, desc in reason_flags.items():
+        if reason &amp; flag:
+            reasons.append(desc)
+
+    record = {
+        'timestamp': ts.strftime('%Y-%m-%d %H:%M:%S'),
+        'filename': name,
+        'mft_entry': mft_ref,
+        'parent_entry': parent_ref,
+        'reasons': '|'.join(reasons),
+        'usn': usn
+    }
+
+    return record, offset + record_len
+
+# Parse the journal
+with open('/cases/case-2024-001/ntfs/UsnJrnl_J', 'rb') as f:
+    data = f.read()
+
+records = []
+offset = 0
+while offset &lt; len(data) - 8:
+    record, offset = parse_usn_record(data, offset)
+    if record:
+        records.append(record)
+    else:
+        offset += 8  # Skip zeros
+
+# Filter for deletion events
+deletions = [r for r in records if 'FILE_DELETE' in r['reasons']]
+creations = [r for r in records if 'FILE_CREATE' in r['reasons']]
+renames = [r for r in records if 'RENAME_NEW_NAME' in r['reasons']]
+
+print(f&quot;Total USN records: {len(records)}&quot;)
+print(f&quot;File creations: {len(creations)}&quot;)
+print(f&quot;File deletions: {len(deletions)}&quot;)
+print(f&quot;File renames: {len(renames)}&quot;)
+
+print(&quot;\n=== RECENT DELETIONS ===&quot;)
+for r in deletions[-20:]:
+    print(f&quot;  [{r['timestamp']}] DELETED: {r['filename']} (MFT#{r['mft_entry']})&quot;)
+
+# Write full journal to CSV
+with open('/cases/case-2024-001/analysis/usn_journal.csv', 'w', newline='') as f:
+    writer = csv.DictWriter(f, fieldnames=['timestamp', 'filename', 'mft_entry', 'parent_entry', 'reasons', 'usn'])
+    writer.writeheader()
+    writer.writerows(records)
+PYEOF</code></pre>
+<h3 id="s-step-5-detect-and-analyze-alternate-data-streams">Step 5: Detect and Analyze Alternate Data Streams</h3>
+<pre tabindex="0"><code># List all Alternate Data Streams in the image
+find /mnt/evidence -exec getfattr -d {} \; 2&gt;/dev/null | grep -i &quot;ads\|zone\|stream&quot;
+
+# Using Sleuth Kit to find ADS
+fls -r -o 2048 /cases/case-2024-001/images/evidence.dd | grep &quot;:&quot; | \
+   tee /cases/case-2024-001/analysis/ads_list.txt
+
+# Extract specific ADS content
+# Format: icat image inode:ads_name
+icat -o 2048 /cases/case-2024-001/images/evidence.dd 14523:hidden_stream \
+   &gt; /cases/case-2024-001/analysis/extracted_ads.bin
+
+# Check Zone.Identifier streams (download origin tracking)
+fls -r -o 2048 /cases/case-2024-001/images/evidence.dd | grep &quot;Zone.Identifier&quot; | \
+   while read line; do
+       inode=$(echo &quot;$line&quot; | awk '{print $2}' | tr -d ':')
+       echo &quot;=== $line ===&quot;
+       icat -o 2048 /cases/case-2024-001/images/evidence.dd &quot;${inode}:Zone.Identifier&quot; 2&gt;/dev/null
+       echo &quot;&quot;
+   done &gt; /cases/case-2024-001/analysis/zone_identifiers.txt
+
+# Zone.Identifier content reveals:
+# [ZoneTransfer]
+# ZoneId=3          (3 = Internet, indicating file was downloaded)
+# ReferrerUrl=https://malicious-site.com/payload.exe
+# HostUrl=https://cdn.malicious-site.com/payload.exe</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Concept</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>File slack</td>
+<td>Unused space between file end and cluster boundary containing residual data</td>
+</tr>
+<tr>
+<td>RAM slack</td>
+<td>Portion of slack from file end to sector boundary (historically filled with RAM)</td>
+</tr>
+<tr>
+<td>MFT ($MFT)</td>
+<td>Master File Table - NTFS metadata database with entries for every file</td>
+</tr>
+<tr>
+<td>USN Journal ($UsnJrnl)</td>
+<td>Change journal recording all file/directory modifications on NTFS</td>
+</tr>
+<tr>
+<td>Alternate Data Streams</td>
+<td>NTFS feature allowing multiple data streams per file (hidden storage)</td>
+</tr>
+<tr>
+<td>$STANDARD_INFORMATION</td>
+<td>MFT attribute with timestamps modifiable by user-mode applications</td>
+</tr>
+<tr>
+<td>$FILE_NAME</td>
+<td>MFT attribute with timestamps only modifiable by the kernel</td>
+</tr>
+<tr>
+<td>Timestomping</td>
+<td>Anti-forensic technique modifying file timestamps to avoid detection</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Tool</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>MFTECmd</td>
+<td>Eric Zimmerman MFT and USN Journal parser with CSV output</td>
+</tr>
+<tr>
+<td>MFTExplorer</td>
+<td>Interactive GUI tool for MFT analysis</td>
+</tr>
+<tr>
+<td>analyzeMFT</td>
+<td>Python MFT parser with CSV/JSON output</td>
+</tr>
+<tr>
+<td>The Sleuth Kit</td>
+<td>File system forensics toolkit (fls, icat, blkls, istat)</td>
+</tr>
+<tr>
+<td>bulk_extractor</td>
+<td>Feature extraction from raw data including slack space</td>
+</tr>
+<tr>
+<td>NTFS Log Tracker</td>
+<td>Tool for parsing $LogFile transaction records</td>
+</tr>
+<tr>
+<td>streams.exe</td>
+<td>Sysinternals tool for listing NTFS Alternate Data Streams</td>
+</tr>
+<tr>
+<td>Plaso</td>
+<td>Super-timeline tool parsing MFT and USN Journal</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<p><strong>Scenario 1: Anti-Forensics Detection via Timestomping</strong>
+Compare $STANDARD_INFORMATION timestamps with $FILE_NAME timestamps in MFT entries, flag files where $SI timestamps predate $FN timestamps (impossible in normal operation), identify timestomped files as evidence of deliberate manipulation, correlate with other timeline evidence.</p>
+<p><strong>Scenario 2: Hidden Data in Alternate Data Streams</strong>
+Scan for ADS attached to files beyond the standard Zone.Identifier, extract ADS content for analysis, check for hidden executables or documents stored in ADS, correlate ADS creation with user activity timeline, document findings for evidence.</p>
+<p><strong>Scenario 3: Deleted File Reconstruction from MFT</strong>
+Parse MFT for inactive (deleted) entries, extract filenames, sizes, and timestamps of deleted files, recover file content using icat if data clusters are not overwritten, build list of deleted evidence files, correlate with USN Journal delete events.</p>
+<p><strong>Scenario 4: File Activity Reconstruction from USN Journal</strong>
+Parse the USN Change Journal for the investigation period, identify file creation, modification, rename, and deletion events, reconstruct the sequence of file operations, detect evidence of data staging (create, copy, compress, delete pattern), identify anti-forensic file wiping.</p>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>File System Artifact Analysis:
+  Volume: NTFS (Partition 2, 465 GB)
+  Cluster Size: 4096 bytes
+
+  MFT Analysis:
+    Total Entries: 456,789
+    Active Files: 234,567
+    Deleted Entries: 12,345 (8,901 with recoverable metadata)
+    Timestomped Files: 23 (SI/FN mismatch detected)
+
+  USN Journal:
+    Records Parsed: 2,345,678
+    Date Range: 2024-01-01 to 2024-01-20
+    File Creations: 45,678
+    File Deletions: 23,456
+    File Renames: 12,345
+
+  Alternate Data Streams:
+    Total ADS Found: 1,234
+    Zone.Identifier: 890 (downloaded files)
+    Custom/Suspicious ADS: 5 (hidden data detected)
+
+  Slack Space:
+    Total Slack: 12.3 GB
+    Keyword Hits: 45 (passwords, credit cards)
+    Carved Files: 23 from slack space
+
+  Suspicious Findings:
+    - 23 files with timestomped timestamps
+    - 5 files with hidden ADS containing data
+    - USN shows mass deletion on 2024-01-18 (anti-forensics)
+    - Slack space contains residual email fragments
+
+  Reports: /cases/case-2024-001/analysis/</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/digital-forensics">Digital forensics</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>analyzing-slack-space-and-file-system-artifacts</code></li>
+<li>MITRE ATT&amp;CK: T1070.006, T1564.004, T1070.004, T1005, T1006</li>
+<li>NIST CSF: RS.AN-03, DE.AE-02, RS.MA-01</li>
+<li>Tools: <a href="/wiki/security-tools#t-mftecmd">MFTECmd</a>, <a href="/wiki/security-tools#t-mftexplorer">MFTExplorer</a>, <a href="/wiki/security-tools#t-analyzemft">analyzeMFT</a>, <a href="/wiki/security-tools#t-the-sleuth-kit">The Sleuth Kit</a>, <a href="/wiki/security-tools#t-bulk-extractor">bulk_extractor</a>, <a href="/wiki/security-tools#t-ntfs-log-tracker">NTFS Log Tracker</a>, <a href="/wiki/security-tools#t-streams-exe">streams.exe</a>, <a href="/wiki/security-tools#t-plaso">Plaso</a></li>
+<li><a href="/skills/analyzing-slack-space-and-file-system-artifacts/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/analyzing-mft-for-deleted-file-recovery">Analyzing MFT for Deleted File Recovery</a></li><li><a href="/wiki/guides/parsing-artifacts-with-eric-zimmerman-tools">Parsing Artifacts with Eric Zimmerman Tools</a></li><li><a href="/wiki/guides/acquiring-disk-image-with-dd-and-dcfldd">Acquiring Disk Image with dd and dcfldd</a></li><li><a href="/wiki/guides/analyzing-disk-image-with-autopsy">Analyzing Disk Image with Autopsy</a></li><li><a href="/wiki/guides/analyzing-docker-container-forensics">Analyzing Docker Container Forensics</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

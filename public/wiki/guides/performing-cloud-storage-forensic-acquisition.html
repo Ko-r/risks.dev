@@ -1,0 +1,371 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Performing Cloud Storage Forensic Acquisition | risks.dev</title>
+<meta name="description" content="Perform forensic acquisition of cloud storage services including Google Drive, OneDrive, Dropbox, and Box by pulling API-based remote data such as...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/performing-cloud-storage-forensic-acquisition">
+<meta property="og:title" content="Performing Cloud Storage Forensic Acquisition | risks.dev">
+<meta property="og:description" content="Perform forensic acquisition of cloud storage services including Google Drive, OneDrive, Dropbox, and Box by pulling API-based remote data such as...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/performing-cloud-storage-forensic-acquisition">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/digital-forensics">Digital forensics</a></nav>
+<h1>Performing Cloud Storage Forensic Acquisition</h1>
+<p class="lead">Perform forensic acquisition of cloud storage services including Google Drive, OneDrive, Dropbox, and Box by pulling API-based remote data such as revision history and audit logs, and collecting local sync-client artifacts including KAPE targets and OneDrive databases from endpoints. Use during incident response or e-discovery when evidence resides in cloud-synced storage and both cloud-side and endpoint-side artifacts must be preserved.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-acquisition-methods">Acquisition Methods</a></li><li><a href="#s-cloud-storage-artifacts-summary">Cloud Storage Artifacts Summary</a></li><li><a href="#s-references">References</a></li><li><a href="#s-example-output">Example Output</a></li></ul></details>
+<h2 id="s-overview">Overview</h2>
+<p>Cloud storage forensic acquisition involves collecting digital evidence from services like Google Drive, OneDrive, Dropbox, and Box through both API-based remote acquisition and local endpoint artifact analysis. Modern investigations must address the challenge that cloud-synced files may exist in multiple states: locally synchronized, cloud-only (on-demand), cached, and deleted. Endpoint devices that have synchronized with cloud storage contain a wealth of metadata about locally synced files, files present only in the cloud, and even deleted items recoverable from cache folders. API-based acquisition using service-specific APIs provides direct access to remote data with valid credentials and proper legal authorization.</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When conducting security assessments that involve performing cloud storage forensic acquisition</li>
+<li>When following incident response procedures for related security events</li>
+<li>When performing scheduled security testing or auditing activities</li>
+<li>When validating security controls through hands-on testing</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Legal authorization (warrant, consent, or corporate policy) for cloud data access</li>
+<li>Valid user credentials or administrative access tokens</li>
+<li>Magnet AXIOM Cloud, Cellebrite Cloud Analyzer, or equivalent tool</li>
+<li>KAPE with cloud storage target files</li>
+<li>Python 3.8+ with google-api-python-client, msal, dropbox SDK</li>
+<li>Network connectivity for API-based acquisition</li>
+</ul>
+<h2 id="s-acquisition-methods">Acquisition Methods</h2>
+<h3 id="s-method-1-api-based-remote-acquisition">Method 1: API-Based Remote Acquisition</h3>
+<h4 id="s-google-drive-api-acquisition">Google Drive API Acquisition</h4>
+<pre tabindex="0"><code>from google.oauth2.credentials import Credentials
+from googleapiclient.discovery import build
+from googleapiclient.http import MediaIoBaseDownload
+import io
+import os
+import json
+from datetime import datetime
+
+
+class GoogleDriveForensicAcquisition:
+    &quot;&quot;&quot;Forensically acquire files and metadata from Google Drive via API.&quot;&quot;&quot;
+
+    def __init__(self, credentials_path: str, output_dir: str):
+        self.creds = Credentials.from_authorized_user_file(credentials_path)
+        self.service = build(&quot;drive&quot;, &quot;v3&quot;, credentials=self.creds)
+        self.output_dir = output_dir
+        os.makedirs(output_dir, exist_ok=True)
+        self.acquisition_log = []
+
+    def list_all_files(self, include_trashed: bool = True) -&gt; list:
+        &quot;&quot;&quot;List all files including trashed items.&quot;&quot;&quot;
+        files = []
+        page_token = None
+        query = &quot;&quot; if include_trashed else &quot;trashed = false&quot;
+
+        while True:
+            results = self.service.files().list(
+                q=query,
+                pageSize=1000,
+                fields=&quot;nextPageToken, files(id, name, mimeType, size, &quot;
+                       &quot;createdTime, modifiedTime, trashed, trashedTime, &quot;
+                       &quot;owners, sharingUser, permissions, md5Checksum, &quot;
+                       &quot;parents, webViewLink, driveId)&quot;,
+                pageToken=page_token
+            ).execute()
+
+            files.extend(results.get(&quot;files&quot;, []))
+            page_token = results.get(&quot;nextPageToken&quot;)
+            if not page_token:
+                break
+
+        return files
+
+    def download_file(self, file_id: str, file_name: str, mime_type: str) -&gt; str:
+        &quot;&quot;&quot;Download a file from Google Drive preserving forensic integrity.&quot;&quot;&quot;
+        output_path = os.path.join(self.output_dir, file_name)
+
+        if mime_type.startswith(&quot;application/vnd.google-apps&quot;):
+            export_formats = {
+                &quot;application/vnd.google-apps.document&quot;: &quot;application/pdf&quot;,
+                &quot;application/vnd.google-apps.spreadsheet&quot;: &quot;application/vnd.openxmlformats-officedocument.spreadsheetml.sheet&quot;,
+                &quot;application/vnd.google-apps.presentation&quot;: &quot;application/pdf&quot;,
+            }
+            export_mime = export_formats.get(mime_type, &quot;application/pdf&quot;)
+            request = self.service.files().export_media(fileId=file_id, mimeType=export_mime)
+        else:
+            request = self.service.files().get_media(fileId=file_id)
+
+        with io.FileIO(output_path, &quot;wb&quot;) as fh:
+            downloader = MediaIoBaseDownload(fh, request)
+            done = False
+            while not done:
+                _, done = downloader.next_chunk()
+
+        self.acquisition_log.append({
+            &quot;timestamp&quot;: datetime.utcnow().isoformat(),
+            &quot;file_id&quot;: file_id,
+            &quot;file_name&quot;: file_name,
+            &quot;output_path&quot;: output_path,
+            &quot;action&quot;: &quot;downloaded&quot;
+        })
+        return output_path
+
+    def get_activity_log(self, file_id: str) -&gt; list:
+        &quot;&quot;&quot;Retrieve activity/revision history for a specific file.&quot;&quot;&quot;
+        revisions = self.service.revisions().list(
+            fileId=file_id,
+            fields=&quot;revisions(id, modifiedTime, lastModifyingUser, size, md5Checksum)&quot;
+        ).execute()
+        return revisions.get(&quot;revisions&quot;, [])
+
+    def export_acquisition_report(self) -&gt; str:
+        &quot;&quot;&quot;Export acquisition log for chain of custody documentation.&quot;&quot;&quot;
+        report_path = os.path.join(self.output_dir, &quot;acquisition_log.json&quot;)
+        with open(report_path, &quot;w&quot;) as f:
+            json.dump({
+                &quot;acquisition_start&quot;: self.acquisition_log[0][&quot;timestamp&quot;] if self.acquisition_log else None,
+                &quot;acquisition_end&quot;: datetime.utcnow().isoformat(),
+                &quot;total_files&quot;: len(self.acquisition_log),
+                &quot;entries&quot;: self.acquisition_log
+            }, f, indent=2)
+        return report_path</code></pre>
+<h4 id="s-onedrive-microsoft-365-api-acquisition">OneDrive / Microsoft 365 API Acquisition</h4>
+<pre tabindex="0"><code>import msal
+import requests
+import os
+import json
+from datetime import datetime
+
+
+class OneDriveForensicAcquisition:
+    &quot;&quot;&quot;Forensically acquire files and metadata from OneDrive via Microsoft Graph API.&quot;&quot;&quot;
+
+    def __init__(self, client_id: str, tenant_id: str, client_secret: str, output_dir: str):
+        self.output_dir = output_dir
+        os.makedirs(output_dir, exist_ok=True)
+
+        authority = f&quot;https://login.microsoftonline.com/{tenant_id}&quot;
+        self.app = msal.ConfidentialClientApplication(
+            client_id, authority=authority, client_credential=client_secret
+        )
+        token_result = self.app.acquire_token_for_client(
+            scopes=[&quot;https://graph.microsoft.com/.default&quot;]
+        )
+        self.access_token = token_result.get(&quot;access_token&quot;)
+        self.headers = {&quot;Authorization&quot;: f&quot;Bearer {self.access_token}&quot;}
+        self.base_url = &quot;https://graph.microsoft.com/v1.0&quot;
+
+    def list_user_files(self, user_id: str) -&gt; list:
+        &quot;&quot;&quot;List all files in user's OneDrive.&quot;&quot;&quot;
+        url = f&quot;{self.base_url}/users/{user_id}/drive/root/children&quot;
+        files = []
+        while url:
+            response = requests.get(url, headers=self.headers)
+            data = response.json()
+            files.extend(data.get(&quot;value&quot;, []))
+            url = data.get(&quot;@odata.nextLink&quot;)
+        return files
+
+    def download_file(self, user_id: str, item_id: str, filename: str) -&gt; str:
+        &quot;&quot;&quot;Download a file from OneDrive.&quot;&quot;&quot;
+        url = f&quot;{self.base_url}/users/{user_id}/drive/items/{item_id}/content&quot;
+        response = requests.get(url, headers=self.headers, stream=True)
+        output_path = os.path.join(self.output_dir, filename)
+        with open(output_path, &quot;wb&quot;) as f:
+            for chunk in response.iter_content(chunk_size=8192):
+                f.write(chunk)
+        return output_path
+
+    def get_deleted_items(self, user_id: str) -&gt; list:
+        &quot;&quot;&quot;Retrieve items from OneDrive recycle bin.&quot;&quot;&quot;
+        url = f&quot;{self.base_url}/users/{user_id}/drive/special/recyclebin/children&quot;
+        response = requests.get(url, headers=self.headers)
+        return response.json().get(&quot;value&quot;, [])</code></pre>
+<h3 id="s-method-2-local-endpoint-artifact-collection">Method 2: Local Endpoint Artifact Collection</h3>
+<h4 id="s-kape-targets-for-cloud-storage">KAPE Targets for Cloud Storage</h4>
+<pre tabindex="0"><code># Collect all cloud storage artifacts using KAPE
+kape.exe --tsource C: --tdest C:\Output\CloudArtifacts --target GoogleDrive,OneDrive,Dropbox,Box
+
+# OneDrive artifacts
+# %USERPROFILE%\AppData\Local\Microsoft\OneDrive\logs\
+# %USERPROFILE%\AppData\Local\Microsoft\OneDrive\settings\
+# %USERPROFILE%\OneDrive\
+
+# Google Drive artifacts
+# %USERPROFILE%\AppData\Local\Google\DriveFS\
+# Contains metadata SQLite databases and cached files
+
+# Dropbox artifacts
+# %USERPROFILE%\AppData\Local\Dropbox\
+# %USERPROFILE%\Dropbox\.dropbox.cache\
+# Contains filecache.dbx (encrypted SQLite), host.dbx, config.dbx</code></pre>
+<h4 id="s-onedrive-local-database-analysis">OneDrive Local Database Analysis</h4>
+<pre tabindex="0"><code>import sqlite3
+import os
+
+def analyze_onedrive_sync_engine(db_path: str) -&gt; list:
+    &quot;&quot;&quot;Analyze OneDrive SyncEngineDatabase for file metadata.&quot;&quot;&quot;
+    conn = sqlite3.connect(db_path)
+    cursor = conn.cursor()
+
+    # Query for all tracked files including cloud-only items
+    cursor.execute(&quot;&quot;&quot;
+        SELECT fileName, fileSize, lastChange,
+               resourceID, parentResourceID, eTag
+        FROM od_ClientFile_Records
+        ORDER BY lastChange DESC
+    &quot;&quot;&quot;)
+
+    files = []
+    for row in cursor.fetchall():
+        files.append({
+            &quot;filename&quot;: row[0],
+            &quot;size&quot;: row[1],
+            &quot;last_change&quot;: row[2],
+            &quot;resource_id&quot;: row[3],
+            &quot;parent_id&quot;: row[4],
+            &quot;etag&quot;: row[5]
+        })
+
+    conn.close()
+    return files</code></pre>
+<h2 id="s-cloud-storage-artifacts-summary">Cloud Storage Artifacts Summary</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Service</th>
+<th>Local Database</th>
+<th>Cache Location</th>
+<th>Log Files</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>OneDrive</td>
+<td>SyncEngineDatabase.db</td>
+<td>%LOCALAPPDATA%\Microsoft\OneDrive\cache\</td>
+<td>%LOCALAPPDATA%\Microsoft\OneDrive\logs\</td>
+</tr>
+<tr>
+<td>Google Drive</td>
+<td>metadata_sqlite_db</td>
+<td>%LOCALAPPDATA%\Google\DriveFS{account}\content_cache\</td>
+<td>%LOCALAPPDATA%\Google\DriveFS\Logs\</td>
+</tr>
+<tr>
+<td>Dropbox</td>
+<td>filecache.dbx (encrypted)</td>
+<td>%APPDATA%\Dropbox.dropbox.cache\</td>
+<td>%APPDATA%\Dropbox\logs\</td>
+</tr>
+<tr>
+<td>Box</td>
+<td>sync_db</td>
+<td>%LOCALAPPDATA%\Box\Box\cache\</td>
+<td>%LOCALAPPDATA%\Box\Box\logs\</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-references">References</h2>
+<ul>
+<li>SANS Cloud Storage Acquisition: <a href="https://www.sans.org/blog/cloud-storage-acquisition-from-endpoint-devices" rel="nofollow noopener">https://www.sans.org/blog/cloud-storage-acquisition-from-endpoint-devices</a></li>
+<li>Magnet AXIOM Cloud: <a href="https://www.magnetforensics.com/blog/how-to-acquire-and-analyze-cloud-data-with-magnet-axiom/" rel="nofollow noopener">https://www.magnetforensics.com/blog/how-to-acquire-and-analyze-cloud-data-with-magnet-axiom/</a></li>
+<li>AWS Cloud Forensics Framework: <a href="https://docs.aws.amazon.com/prescriptive-guidance/latest/security-reference-architecture/cyber-forensics.html" rel="nofollow noopener">https://docs.aws.amazon.com/prescriptive-guidance/latest/security-reference-architecture/cyber-forensics.html</a></li>
+<li>API-Based Forensic Acquisition of Cloud Drives: <a href="https://arxiv.org/abs/1603.06542" rel="nofollow noopener">https://arxiv.org/abs/1603.06542</a></li>
+</ul>
+<h2 id="s-example-output">Example Output</h2>
+<pre tabindex="0"><code>$ python3 cloud_forensic_acquire.py --provider google-drive --auth /tokens/gdrive_token.json \
+    --user jsmith@corporate.com --output /acquisition/gdrive
+
+Cloud Storage Forensic Acquisition Tool v3.2
+==============================================
+Provider:    Google Drive
+Account:     jsmith@corporate.com
+Start Time:  2024-01-19 08:00:15 UTC
+Auth Method: Admin SDK (domain-wide delegation)
+
+[+] Enumerating files...
+    Total files:        2,345
+    Total folders:      178
+    Shared with me:     456
+    Trashed items:      89 (included in acquisition)
+    Total size:         14.7 GB
+
+[+] Acquiring file contents...
+    Downloaded:    2,345 / 2,345  [████████████████████████████████] 100%
+    Errors:        0
+    Elapsed:       18m 32s
+
+[+] Acquiring metadata...
+    File metadata:      2,345 entries
+    Revision history:   8,912 revisions across 1,234 files
+    Sharing permissions: 3,456 permission entries
+    Activity log:       12,345 events
+
+[+] Acquiring trashed items...
+    Recovered:     89 / 89 items (234 MB)
+
+--- Acquisition Log ---
+Timestamp (UTC)          | Action           | File                                    | Size    | SHA-256
+2024-01-19 08:00:45      | Downloaded       | /My Drive/Finance/Q4_Report.xlsm        | 245 KB  | 7a3b8c9d...
+2024-01-19 08:00:46      | Downloaded       | /My Drive/Finance/Budget_2024.xlsx       | 1.2 MB  | 8b4c9d0e...
+...
+2024-01-19 08:02:12      | Trash-Recovered  | /Trash/employee_list_full.csv            | 4.5 MB  | 9c5d0e1f...
+2024-01-19 08:02:13      | Trash-Recovered  | /Trash/network_diagram_v3.vsdx          | 2.1 MB  | 0d6e1f2a...
+2024-01-19 08:02:14      | Trash-Recovered  | /Trash/credentials_backup.kdbx          | 128 KB  | 1e7f2a3b...
+
+--- Sharing Analysis ---
+Files Shared Externally:
+  /My Drive/Finance/Q4_Report.xlsm     → j.smith.personal8842@protonmail.com (2024-01-16 03:10 UTC)
+  /My Drive/HR/employee_list_full.csv   → j.smith.personal8842@protonmail.com (2024-01-16 03:12 UTC)
+  /My Drive/IT/network_diagram_v3.vsdx  → anonymous (link sharing, 2024-01-16 03:15 UTC)
+
+--- Revision History (Suspicious) ---
+File: /My Drive/Finance/Q4_Report.xlsm
+  Rev 1:  2024-01-10 09:00:00 UTC  (245 KB)  - Original
+  Rev 2:  2024-01-15 14:35:00 UTC  (248 KB)  - Modified (macro added)
+  Rev 3:  2024-01-16 03:05:00 UTC  (245 KB)  - Reverted (macro removed - anti-forensics)
+
+Acquisition Summary:
+  Files acquired:       2,345 (14.7 GB)
+  Trashed items:        89 (234 MB)
+  Revisions:            8,912
+  Chain of custody hash (full archive):
+    SHA-256: a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2
+  Output directory:     /acquisition/gdrive/
+  Acquisition log:      /acquisition/gdrive/acquisition_log.csv
+  Completion Time:      2024-01-19 08:18:47 UTC</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/digital-forensics">Digital forensics</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>performing-cloud-storage-forensic-acquisition</code></li>
+<li>MITRE ATT&amp;CK: T1005, T1074, T1119, T1070, T1059</li>
+<li>NIST CSF: RS.AN-03, DE.AE-02, RS.MA-01</li>
+<li><a href="/skills/performing-cloud-storage-forensic-acquisition/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/performing-cloud-forensics-investigation">Performing Cloud Forensics Investigation</a></li><li><a href="/wiki/guides/performing-cloud-incident-containment-procedures">Performing Cloud Incident Containment Procedures</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

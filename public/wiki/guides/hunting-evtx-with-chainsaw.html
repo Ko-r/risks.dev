@@ -1,0 +1,230 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hunting EVTX with Chainsaw | risks.dev</title>
+<meta name="description" content="Run Chainsaw against collected Windows EVTX files to hunt with the SigmaHQ rule corpus, built-in detection rules, and high-speed keyword/regex search,...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/hunting-evtx-with-chainsaw">
+<meta property="og:title" content="Hunting EVTX with Chainsaw | risks.dev">
+<meta property="og:description" content="Run Chainsaw against collected Windows EVTX files to hunt with the SigmaHQ rule corpus, built-in detection rules, and high-speed keyword/regex search,...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/hunting-evtx-with-chainsaw">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/threat-hunting">Threat hunting</a></nav>
+<h1>Hunting EVTX with Chainsaw</h1>
+<p class="lead">Run Chainsaw against collected Windows EVTX files to hunt with the SigmaHQ rule corpus, built-in detection rules, and high-speed keyword/regex search, plus analyze shimcache, SRUM, and event-log gaps, outputting colorized tables, CSV, or JSON. Use during first-response triage for offline, SIEM-free detection over Windows event logs, or to quickly confirm a hunt hypothesis and produce reporting output.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-objectives">Objectives</a></li><li><a href="#s-mitre-att-ck-mapping">MITRE ATT&amp;CK Mapping</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-tools-and-resources">Tools and Resources</a></li><li><a href="#s-validation-criteria">Validation Criteria</a></li></ul></details>
+<h2 id="s-overview">Overview</h2>
+<p>Chainsaw is a fast, Rust-based forensic artifact search and hunting tool from WithSecure Labs. It provides first-response capability to rapidly identify threats within Windows Event Logs (<code>.evtx</code>) and other artifacts. Chainsaw can hunt with the full SigmaHQ rule corpus (translating Sigma to its internal Tau engine), run its own built-in detection rules, perform high-speed keyword/regex search across logs, and analyse specialized artifacts such as the AppCompatCache (shimcache), SRUM database, and event-log gaps. Output can be a colorized table, CSV, or JSON for downstream tooling.</p>
+<p>Chainsaw&#39;s strength is speed and flexibility during initial triage: an analyst can drop a folder of collected EVTX onto the tool and get back a prioritized set of detections in seconds, then pivot with targeted <code>search</code> queries to confirm a hypothesis. Unlike a SIEM, it needs no ingestion pipeline, runs as a single binary, and works fully offline against acquired evidence — ideal for the field or an air-gapped analysis VM. The <code>--mapping</code> file tells Chainsaw how Sigma fields translate to Windows event fields, which is what enables broad Sigma coverage over EVTX.</p>
+<p>A common hunt outcome is detecting suspicious PowerShell — MITRE ATT&amp;CK <strong>T1059.001 (Command and Scripting Interpreter: PowerShell)</strong> — by running Sigma rules against PowerShell operational logs (Event ID 4104 script-block logging) or searching for encoded-command patterns. This skill maps to NIST CSF <strong>DE.AE-02</strong> (potentially adverse events are analyzed to better understand associated activities).</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>During first-response triage to rapidly hunt threats across collected Windows event logs.</li>
+<li>When you need offline Sigma-based detection over <code>.evtx</code> without standing up a SIEM.</li>
+<li>To run fast keyword/regex searches confirming or refuting a hunt hypothesis.</li>
+<li>To analyse shimcache, SRUM, or event-log time gaps for execution evidence and tampering.</li>
+<li>To produce CSV/JSON detection output for reporting or pipeline ingestion.</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Chainsaw binary. Download a release from GitHub or build from source:<pre tabindex="0"><code># Build from source (Rust toolchain required)
+git clone https://github.com/WithSecureLabs/chainsaw.git
+cd chainsaw &amp;&amp; cargo build --release
+./target/release/chainsaw --version
+# or: nix profile install github:WithSecureLabs/chainsaw</code></pre>
+</li>
+<li>The Chainsaw repo ships <code>mappings/</code> (Sigma field mappings) and <code>rules/</code> (Chainsaw rules).</li>
+<li>A copy of the SigmaHQ rules for full Sigma coverage:<pre tabindex="0"><code>git clone https://github.com/SigmaHQ/sigma.git</code></pre>
+</li>
+<li>Collected Windows <code>.evtx</code> files (and registry hives like <code>SYSTEM</code>/<code>Amcache.hve</code> for shimcache analysis).</li>
+</ul>
+<h2 id="s-objectives">Objectives</h2>
+<ul>
+<li>Hunt collected EVTX with Sigma rules using the correct mapping file.</li>
+<li>Filter detections by rule level, status, and kind to reduce noise.</li>
+<li>Search logs by keyword, regex, and Tau expression for targeted confirmation.</li>
+<li>Output detections as table, CSV, and JSON.</li>
+<li>Analyse shimcache (with Amcache timestamp pairing), SRUM, and event-log gaps.</li>
+</ul>
+<h2 id="s-mitre-att-ck-mapping">MITRE ATT&amp;CK Mapping</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Technique ID</th>
+<th>Official Name</th>
+<th>Why Chainsaw Detects It</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>T1059.001</td>
+<td>Command and Scripting Interpreter: PowerShell</td>
+<td>Sigma rules over EID 4104/4103 and search flag malicious PowerShell</td>
+</tr>
+<tr>
+<td>T1059.003</td>
+<td>Command and Scripting Interpreter: Windows Command Shell</td>
+<td>Process-creation Sigma rules surface suspicious cmd usage</td>
+</tr>
+<tr>
+<td>T1547.001</td>
+<td>Boot or Logon Autostart Execution: Registry Run Keys / Startup Folder</td>
+<td>Sigma rules over registry events flag persistence</td>
+</tr>
+<tr>
+<td>T1053.005</td>
+<td>Scheduled Task/Job: Scheduled Task</td>
+<td>Rules over EID 4698/106 detect task creation</td>
+</tr>
+<tr>
+<td>T1070.006</td>
+<td>Indicator Removal: Timestomp</td>
+<td><code>analyse gaps</code> and shimcache analysis reveal tampering/time gaps</td>
+</tr>
+<tr>
+<td>T1204.002</td>
+<td>User Execution: Malicious File</td>
+<td>Shimcache analysis shows executed binaries</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-1-hunt-evtx-with-sigma-rules">1. Hunt EVTX with Sigma rules</h3>
+<p>Run the SigmaHQ corpus against collected logs using the bundled mapping file. The mapping translates Sigma fields to EVTX fields.</p>
+<pre tabindex="0"><code>chainsaw hunt ./collected_evtx \
+  -s ./sigma/rules \
+  --mapping ./mappings/sigma-event-logs-all.yml</code></pre>
+<h3 id="s-2-hunt-with-chainsaw-built-in-rules-plus-sigma">2. Hunt with Chainsaw built-in rules plus Sigma</h3>
+<p>Combine Chainsaw&#39;s own rules (<code>-r</code>) with Sigma (<code>-s</code>) for broader coverage.</p>
+<pre tabindex="0"><code>chainsaw hunt ./collected_evtx \
+  -r ./rules \
+  -s ./sigma/rules \
+  --mapping ./mappings/sigma-event-logs-all.yml</code></pre>
+<h3 id="s-3-filter-to-reduce-noise">3. Filter to reduce noise</h3>
+<p>Limit results by Sigma rule level, status, and detection kind.</p>
+<pre tabindex="0"><code>chainsaw hunt ./collected_evtx -s ./sigma/rules \
+  --mapping ./mappings/sigma-event-logs-all.yml \
+  --level high --status stable --kind evtx</code></pre>
+<h3 id="s-4-output-to-csv-and-json">4. Output to CSV and JSON</h3>
+<p>Write structured output for reporting and pipelines.</p>
+<pre tabindex="0"><code># JSON to stdout/file
+chainsaw hunt ./collected_evtx -s ./sigma/rules \
+  --mapping ./mappings/sigma-event-logs-all.yml --json &gt; detections.json
+
+# CSV into a directory (one file per detection group)
+chainsaw hunt ./collected_evtx -s ./sigma/rules \
+  --mapping ./mappings/sigma-event-logs-all.yml --csv --output ./csv_out</code></pre>
+<h3 id="s-5-targeted-keyword-and-regex-search">5. Targeted keyword and regex search</h3>
+<p>Confirm a hypothesis by searching raw events independent of rules.</p>
+<pre tabindex="0"><code># Case-insensitive keyword search
+chainsaw search &quot;mimikatz&quot; -i ./collected_evtx
+
+# Regex for base64-encoded PowerShell commands, as JSON
+chainsaw search -e &quot;-[Ee]nc(odedCommand)?\s+[A-Za-z0-9+/=]{20,}&quot; ./collected_evtx --json
+
+# Time-bounded search using a Tau expression
+chainsaw search ./collected_evtx -t 'Event.System.EventID: =4624' \
+  --from &quot;2026-06-01T00:00:00&quot; --to &quot;2026-06-20T00:00:00&quot;</code></pre>
+<h3 id="s-6-analyse-shimcache-for-execution-evidence">6. Analyse shimcache for execution evidence</h3>
+<p>Parse the AppCompatCache from the SYSTEM hive, pair it with Amcache timestamps, and pattern-match suspicious entries.</p>
+<pre tabindex="0"><code>chainsaw analyse shimcache ./SYSTEM \
+  --regexfile ./shimcache_patterns.txt \
+  --amcache ./Amcache.hve --tspair \
+  --output ./shimcache_analysis.csv</code></pre>
+<h3 id="s-7-analyse-srum-and-event-log-gaps">7. Analyse SRUM and event-log gaps</h3>
+<p>Detect program/network usage and identify suspicious logging gaps (possible log clearing or timestomp).</p>
+<pre tabindex="0"><code># SRUM database analysis
+chainsaw analyse srum --software ./SOFTWARE ./SRUDB.dat -o srum.json
+
+# Event-log gaps that may indicate cleared/tampered logs
+chainsaw analyse gaps ./collected_evtx --min-time-gap-minutes 30 --json</code></pre>
+<h3 id="s-8-dump-and-lint">8. Dump and lint</h3>
+<p>Inspect raw artifact content and validate custom rules before a hunt.</p>
+<pre tabindex="0"><code>chainsaw dump ./SOFTWARE --json --output dump.json
+chainsaw lint -r ./rules --kind sigma</code></pre>
+<h2 id="s-tools-and-resources">Tools and Resources</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Tool</th>
+<th>Purpose</th>
+<th>Source</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Chainsaw</td>
+<td>Fast EVTX/artifact hunting and search</td>
+<td><a href="https://github.com/WithSecureLabs/chainsaw" rel="nofollow noopener">https://github.com/WithSecureLabs/chainsaw</a></td>
+</tr>
+<tr>
+<td>SigmaHQ rules</td>
+<td>Community detection rules</td>
+<td><a href="https://github.com/SigmaHQ/sigma" rel="nofollow noopener">https://github.com/SigmaHQ/sigma</a></td>
+</tr>
+<tr>
+<td>Chainsaw mappings</td>
+<td>Sigma-to-EVTX field mappings</td>
+<td><a href="https://github.com/WithSecureLabs/chainsaw/tree/master/mappings" rel="nofollow noopener">https://github.com/WithSecureLabs/chainsaw/tree/master/mappings</a></td>
+</tr>
+<tr>
+<td>Hayabusa</td>
+<td>Alternative Sigma EVTX timeline tool</td>
+<td><a href="https://github.com/Yamato-Security/hayabusa" rel="nofollow noopener">https://github.com/Yamato-Security/hayabusa</a></td>
+</tr>
+<tr>
+<td>Timeline Explorer</td>
+<td>Review CSV output</td>
+<td><a href="https://ericzimmerman.github.io/" rel="nofollow noopener">https://ericzimmerman.github.io/</a></td>
+</tr>
+</tbody></table></div>
+<h2 id="s-validation-criteria">Validation Criteria</h2>
+<ul>
+<li><input disabled="" type="checkbox"> Chainsaw binary installed and <code>--version</code> confirmed.</li>
+<li><input disabled="" type="checkbox"> SigmaHQ rules and the correct mapping file available.</li>
+<li><input disabled="" type="checkbox"> Sigma hunt run against the collected EVTX directory.</li>
+<li><input disabled="" type="checkbox"> Chainsaw built-in rules combined with Sigma where appropriate.</li>
+<li><input disabled="" type="checkbox"> Detections filtered by level/status/kind to reduce noise.</li>
+<li><input disabled="" type="checkbox"> CSV and/or JSON output produced for reporting.</li>
+<li><input disabled="" type="checkbox"> Targeted keyword/regex/Tau searches run to confirm findings.</li>
+<li><input disabled="" type="checkbox"> Shimcache analysed with Amcache timestamp pairing.</li>
+<li><input disabled="" type="checkbox"> SRUM and event-log-gap analysis performed where artifacts exist.</li>
+<li><input disabled="" type="checkbox"> Findings (e.g., PowerShell T1059.001) documented for the hunt report.</li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/threat-hunting">Threat hunting</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>hunting-evtx-with-chainsaw</code></li>
+<li>MITRE ATT&amp;CK: T1059.001</li>
+<li>NIST CSF: DE.AE-02</li>
+<li>Tools: <a href="/wiki/security-tools#t-chainsaw">Chainsaw</a>, <a href="/wiki/security-tools#t-sigmahq-rules">SigmaHQ rules</a>, <a href="/wiki/security-tools#t-chainsaw-mappings">Chainsaw mappings</a>, <a href="/wiki/security-tools#t-hayabusa">Hayabusa</a>, <a href="/wiki/security-tools#t-timeline-explorer">Timeline Explorer</a></li>
+<li><a href="/skills/hunting-evtx-with-chainsaw/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/extracting-windows-event-logs-artifacts">Extracting Windows Event Logs Artifacts</a></li><li><a href="/wiki/guides/generating-forensic-timelines-with-hayabusa">Generating Forensic Timelines with Hayabusa</a></li><li><a href="/wiki/guides/hunting-for-anomalous-powershell-execution">Hunting for Anomalous PowerShell Execution</a></li><li><a href="/wiki/guides/building-detection-rules-with-sigma">Building Detection Rules with Sigma</a></li><li><a href="/wiki/guides/detecting-rdp-brute-force-attacks">Detecting RDP Brute Force Attacks</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

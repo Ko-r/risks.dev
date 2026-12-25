@@ -1,0 +1,324 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Detecting Rootkit Activity | risks.dev</title>
+<meta name="description" content="Detects rootkit presence on compromised systems by identifying hidden processes, hooked system calls, modified kernel structures, and covert network...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/detecting-rootkit-activity">
+<meta property="og:title" content="Detecting Rootkit Activity | risks.dev">
+<meta property="og:description" content="Detects rootkit presence on compromised systems by identifying hidden processes, hooked system calls, modified kernel structures, and covert network...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/detecting-rootkit-activity">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/malware-analysis">Malware analysis</a></nav>
+<h1>Detecting Rootkit Activity</h1>
+<p class="lead">Detects rootkit presence on compromised systems by identifying hidden processes, hooked system calls, modified kernel structures, and covert network connections using Volatility memory forensics, cross-view detection, and tools like GMER, rkhunter, chkrootkit, and RootkitRevealer. Use when standard tools (Task Manager, netstat, AV/EDR) show nothing abnormal but compromise is suspected.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 20, 2026: replaced Volatility plugins that don&#39;t exist in Volatility 3.</p>
+</blockquote>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>System shows signs of compromise but standard tools (Task Manager, netstat) show nothing abnormal</li>
+<li>Antivirus/EDR detects rootkit signatures but cannot identify the specific hiding mechanism</li>
+<li>Memory forensics reveals discrepancies between kernel data structures and user-mode tool output</li>
+<li>Investigating a persistent threat that survives remediation attempts and system reboots</li>
+<li>Validating system integrity after a suspected kernel-level compromise</li>
+</ul>
+<p><strong>Do not use</strong> as a first-line detection method; start with standard malware triage and escalate to rootkit analysis when hiding behavior is suspected.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Volatility 3 for memory forensics and kernel structure analysis</li>
+<li>GMER or Rootkit Revealer (Windows) for live system scanning</li>
+<li>rkhunter and chkrootkit (Linux) for filesystem and process integrity checks</li>
+<li>Sysinternals tools (Process Explorer, Autoruns, RootkitRevealer) for Windows analysis</li>
+<li>Memory dump from the suspected system (WinPmem, LiME)</li>
+<li>Clean baseline of the OS for comparison (known-good kernel module hashes)</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-cross-view-detection-for-hidden-processes">Step 1: Cross-View Detection for Hidden Processes</h3>
+<p>Compare process lists from different data sources to find discrepancies:</p>
+<pre tabindex="0"><code># Volatility: Compare process enumeration methods
+# pslist - walks ActiveProcessLinks (EPROCESS linked list - what rootkits manipulate)
+vol3 -f memory.dmp windows.pslist &gt; pslist_output.txt
+
+# psscan - scans physical memory for EPROCESS pool tags (rootkit-resistant)
+vol3 -f memory.dmp windows.psscan &gt; psscan_output.txt
+
+# Compare outputs to find hidden processes
+python3 &lt;&lt; 'PYEOF'
+pslist_pids = set()
+psscan_pids = set()
+
+with open(&quot;pslist_output.txt&quot;) as f:
+    for line in f:
+        parts = line.split()
+        if len(parts) &gt; 1 and parts[1].isdigit():
+            pslist_pids.add(int(parts[1]))
+
+with open(&quot;psscan_output.txt&quot;) as f:
+    for line in f:
+        parts = line.split()
+        if len(parts) &gt; 1 and parts[1].isdigit():
+            psscan_pids.add(int(parts[1]))
+
+hidden = psscan_pids - pslist_pids
+if hidden:
+    print(f&quot;[!] HIDDEN PROCESSES DETECTED (in psscan but not pslist):&quot;)
+    for pid in hidden:
+        print(f&quot;    PID: {pid}&quot;)
+else:
+    print(&quot;[*] No hidden processes detected via cross-view analysis&quot;)
+PYEOF</code></pre>
+<h3 id="s-step-2-detect-system-call-hooking">Step 2: Detect System Call Hooking</h3>
+<p>Identify hooks in the System Service Descriptor Table (SSDT) and Import Address Tables:</p>
+<pre tabindex="0"><code># Check SSDT for hooked system calls
+vol3 -f memory.dmp windows.ssdt
+
+# Identify hooks pointing outside ntoskrnl.exe or win32k.sys
+vol3 -f memory.dmp windows.ssdt | grep -v &quot;ntoskrnl\|win32k&quot;
+
+# Check for hooked system call stubs in processes (Volatility 3 has no plugin for inline hooks in the kernel)
+vol3 -f memory.dmp windows.unhooked_system_calls
+
+# IDT (Interrupt Descriptor Table) analysis
+# Volatility 3 has no Windows IDT plugin. If Volatility 2 supports the image, use its idt plugin:
+# vol.py -f memory.dmp --profile=PROFILE idt
+
+# Check for IRP (I/O Request Packet) hooking on drivers
+vol3 -f memory.dmp windows.driverscan
+vol3 -f memory.dmp windows.driverirp</code></pre>
+<pre tabindex="0"><code>Types of Rootkit Hooks:
+━━━━━━━━━━━━━━━━━━━━━
+SSDT Hook:         Modifies System Service Descriptor Table entries to redirect
+                   system calls through rootkit code (filters process/file listings)
+
+IAT Hook:          Patches Import Address Table of a process to intercept API calls
+                   before they reach the kernel
+
+Inline Hook:       Overwrites the first bytes of a function with a JMP to rootkit code
+                   (detour/trampoline technique)
+
+IRP Hook:          Intercepts I/O Request Packets to filter disk/network operations
+                   at the driver level
+
+DKOM:              Direct Kernel Object Manipulation - unlinking structures like
+                   EPROCESS from the ActiveProcessLinks list without hooking</code></pre>
+<h3 id="s-step-3-analyze-kernel-modules-and-drivers">Step 3: Analyze Kernel Modules and Drivers</h3>
+<p>Identify unauthorized kernel drivers that may be rootkit components:</p>
+<pre tabindex="0"><code># List all loaded kernel modules
+vol3 -f memory.dmp windows.modules
+
+# Scan for drivers in memory (including hidden/unlinked)
+vol3 -f memory.dmp windows.driverscan
+
+# Compare module lists to find hidden drivers
+vol3 -f memory.dmp windows.modscan &gt; modscan.txt
+vol3 -f memory.dmp windows.modules &gt; modules.txt
+
+# Check driver signatures and verify against known-good baselines
+vol3 -f memory.dmp windows.verinfo
+
+# Dump suspicious driver for static analysis
+vol3 -f memory.dmp windows.modules --base 0xFFFFF80012340000 --dump</code></pre>
+<h3 id="s-step-4-detect-file-and-registry-hiding">Step 4: Detect File and Registry Hiding</h3>
+<p>Identify files and registry keys hidden by the rootkit:</p>
+<pre tabindex="0"><code># Linux rootkit detection with rkhunter
+rkhunter --check --skip-keypress --report-warnings-only
+
+# chkrootkit scanning
+chkrootkit -q
+
+# Windows: Compare filesystem views
+# Live system file listing vs Volatility filescan
+vol3 -f memory.dmp windows.filescan &gt; mem_files.txt
+
+# Check for hidden registry keys
+vol3 -f memory.dmp windows.registry.hivelist
+vol3 -f memory.dmp windows.registry.printkey --key &quot;SYSTEM\CurrentControlSet\Services&quot;
+
+# Look for hidden services (loaded but not in service registry)
+vol3 -f memory.dmp windows.svcscan | grep -i &quot;kernel&quot;</code></pre>
+<h3 id="s-step-5-network-connection-analysis">Step 5: Network Connection Analysis</h3>
+<p>Find hidden network connections and backdoors:</p>
+<pre tabindex="0"><code># Memory-based network connection enumeration
+vol3 -f memory.dmp windows.netscan
+
+# Compare with live netstat (if available) to find hidden connections
+# Hidden connections: present in memory but not shown by netstat
+
+# Look for raw sockets (often used by rootkits for covert communication)
+vol3 -f memory.dmp windows.netscan | grep RAW
+
+# Check for network filter drivers (NDIS hooks)
+vol3 -f memory.dmp windows.driverscan | grep -i &quot;ndis\|tcpip\|afd&quot;
+
+# Analyze callback routines registered by drivers
+vol3 -f memory.dmp windows.callbacks</code></pre>
+<h3 id="s-step-6-integrity-verification">Step 6: Integrity Verification</h3>
+<p>Verify system file and kernel integrity:</p>
+<pre tabindex="0"><code># Check kernel code integrity (compare in-memory kernel to on-disk copy)
+vol3 -f memory.dmp windows.modules --base 0xFFFFF80070000000 --dump
+# Compare SHA-256 of dumped ntoskrnl.exe with known-good copy
+
+# Windows: System File Checker (on live system)
+sfc /scannow
+
+# Linux: Package integrity verification
+rpm -Va  # RPM-based systems
+debsums -c  # Debian-based systems
+
+# Compare critical system binaries
+find /bin /sbin /usr/bin /usr/sbin -type f -exec sha256sum {} \; &gt; current_hashes.txt
+# Compare against baseline: diff baseline_hashes.txt current_hashes.txt
+
+# YARA scan for known rootkit signatures
+vol3 -f memory.dmp yarascan.YaraScan --yara-file rootkit_rules.yar</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>Rootkit</strong></td>
+<td>Malware designed to maintain persistent, privileged access while hiding its presence from system administrators and security tools</td>
+</tr>
+<tr>
+<td><strong>DKOM</strong></td>
+<td>Direct Kernel Object Manipulation; technique of modifying kernel data structures (e.g., unlinking EPROCESS) to hide objects without hooking</td>
+</tr>
+<tr>
+<td><strong>SSDT Hooking</strong></td>
+<td>Replacing entries in the System Service Descriptor Table to intercept and filter system call results (hide processes, files, connections)</td>
+</tr>
+<tr>
+<td><strong>Inline Hooking</strong></td>
+<td>Patching the first instructions of a function with a jump to rootkit code; the rootkit can filter the function output before returning</td>
+</tr>
+<tr>
+<td><strong>Cross-View Detection</strong></td>
+<td>Comparing results from multiple enumeration methods (linked list walk vs memory scan) to identify discrepancies caused by hiding</td>
+</tr>
+<tr>
+<td><strong>Kernel Driver</strong></td>
+<td>Code running in kernel mode (Ring 0) with full system access; rootkits use malicious drivers to gain kernel-level control</td>
+</tr>
+<tr>
+<td><strong>Bootkits</strong></td>
+<td>Rootkits that infect the boot process (MBR, VBR, or UEFI firmware) to load before the operating system and security tools</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>Volatility</strong>: Memory forensics framework providing cross-view detection, SSDT analysis, and kernel structure inspection for rootkit detection</li>
+<li><strong>GMER</strong>: Free Windows rootkit detection tool scanning for SSDT hooks, IDT hooks, IRP hooks, and hidden processes/files/registry</li>
+<li><strong>rkhunter</strong>: Linux rootkit detection tool checking for known rootkit signatures, suspicious files, and system binary modifications</li>
+<li><strong>chkrootkit</strong>: Linux tool for detecting rootkit presence through signature-based and anomaly-based checks</li>
+<li><strong>Sysinternals RootkitRevealer</strong>: Microsoft tool comparing Windows API results with raw filesystem/registry scans to find discrepancies</li>
+</ul>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<h3 id="s-scenario-investigating-a-system-where-standard-tools-show-no-compromise">Scenario: Investigating a System Where Standard Tools Show No Compromise</h3>
+<p><strong>Context</strong>: An endpoint shows network beaconing to a known C2 IP in firewall logs, but the local EDR, Task Manager, and netstat show no suspicious processes or connections. A memory dump has been acquired for analysis.</p>
+<p><strong>Approach</strong>:</p>
+<ol>
+<li>Run Volatility <code>psscan</code> and compare with <code>pslist</code> to identify processes hidden via DKOM</li>
+<li>Run <code>windows.ssdt</code> to check for system call hooks that filter process and network listings</li>
+<li>Run <code>windows.malfind</code> to detect injected code in legitimate processes</li>
+<li>Run <code>windows.netscan</code> to find network connections hidden from user-mode tools</li>
+<li>Run <code>windows.driverscan</code> to identify malicious kernel drivers enabling the hiding</li>
+<li>Dump the rootkit driver and analyze with Ghidra to understand its hooking mechanism</li>
+<li>Check for boot persistence (MBR/VBR modifications, UEFI firmware implants)</li>
+</ol>
+<p><strong>Pitfalls</strong>:</p>
+<ul>
+<li>Running detection tools on the live compromised system (rootkit may hide from or subvert them)</li>
+<li>Assuming kernel integrity because no SSDT hooks are found (rootkit may use DKOM or inline hooks instead)</li>
+<li>Not checking for both user-mode and kernel-mode rootkit components (many rootkits have both)</li>
+<li>Trusting the rootkit scanner results on a live system; always verify with offline memory forensics</li>
+</ul>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>ROOTKIT DETECTION ANALYSIS REPORT
+====================================
+Dump File:        memory.dmp
+System:           Windows 10 21H2 x64
+Analysis Tool:    Volatility 3.2
+
+CROSS-VIEW DETECTION
+Process List Comparison:
+  pslist processes:  127
+  psscan processes:  129
+  [!] HIDDEN PROCESSES: 2
+    PID 6784: sysmon64.exe (hidden rootkit component)
+    PID 6812: netfilter.exe (hidden network filter)
+
+SSDT HOOK ANALYSIS
+[!] Entry 0x004A (NtQuerySystemInformation) hooked -&gt; driver.sys+0x1200
+[!] Entry 0x0055 (NtQueryDirectoryFile) hooked -&gt; driver.sys+0x1400
+[!] Entry 0x0119 (NtDeviceIoControlFile) hooked -&gt; driver.sys+0x1600
+Hook Target: driver.sys at 0xFFFFF800ABCD0000 (unsigned, suspicious)
+
+KERNEL DRIVER ANALYSIS
+[!] driver.sys - No digital signature, loaded at 0xFFFFF800ABCD0000
+    Size: 45,056 bytes
+    SHA-256: abc123def456...
+    IRP Hooks: IRP_MJ_CREATE, IRP_MJ_DEVICE_CONTROL
+    Registry: HKLM\SYSTEM\CurrentControlSet\Services\MalDriver
+
+HIDDEN NETWORK CONNECTIONS
+PID 6812: 10.1.5.42:49152 -&gt; 185.220.101.42:443 (ESTABLISHED)
+  - Not visible via netstat or user-mode tools
+  - Filtered by NtDeviceIoControlFile SSDT hook
+
+ROOTKIT CAPABILITIES
+- Process hiding (DKOM + SSDT)
+- File hiding (NtQueryDirectoryFile hook)
+- Network connection hiding (NtDeviceIoControlFile hook)
+- Kernel-mode persistence (driver service)
+
+REMEDIATION
+- Boot from clean media for offline remediation
+- Remove malicious driver from offline registry
+- Verify MBR/VBR/UEFI integrity for boot persistence
+- Full system rebuild recommended for kernel-level compromise</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/malware-analysis">Malware analysis</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>detecting-rootkit-activity</code></li>
+<li>MITRE ATT&amp;CK: T1014, T1547.006, T1564.001, T1574.006</li>
+<li>NIST CSF: DE.AE-02, RS.AN-03, ID.RA-01, DE.CM-01</li>
+<li>Tools: <a href="/wiki/security-tools#t-volatility">Volatility</a>, <a href="/wiki/security-tools#t-gmer">GMER</a>, <a href="/wiki/security-tools#t-rkhunter">rkhunter</a>, <a href="/wiki/security-tools#t-chkrootkit">chkrootkit</a>, <a href="/wiki/security-tools#t-sysinternals-rootkitrevealer">Sysinternals RootkitRevealer</a></li>
+<li><a href="/skills/detecting-rootkit-activity/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/analyzing-linux-kernel-rootkits">Analyzing Linux Kernel Rootkits</a></li><li><a href="/wiki/guides/analyzing-bootkit-and-rootkit-samples">Analyzing Bootkit and Rootkit Samples</a></li><li><a href="/wiki/guides/detecting-process-injection-techniques">Detecting Process Injection Techniques</a></li><li><a href="/wiki/guides/analyzing-memory-dumps-with-volatility">Analyzing Memory Dumps with Volatility</a></li><li><a href="/wiki/guides/detecting-fileless-malware-techniques">Detecting Fileless Malware Techniques</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

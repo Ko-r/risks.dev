@@ -1,0 +1,217 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Detecting DCSync Attack in Active Directory | risks.dev</title>
+<meta name="description" content="Detect DCSync attacks (MITRE T1003.006) where adversaries abuse Active Directory replication privileges to extract password hashes, by auditing Event...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/detecting-dcsync-attack-in-active-directory">
+<meta property="og:title" content="Detecting DCSync Attack in Active Directory | risks.dev">
+<meta property="og:description" content="Detect DCSync attacks (MITRE T1003.006) where adversaries abuse Active Directory replication privileges to extract password hashes, by auditing Event...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/detecting-dcsync-attack-in-active-directory">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/threat-hunting">Threat hunting</a></nav>
+<h1>Detecting DCSync Attack in Active Directory</h1>
+<p class="lead">Detect DCSync attacks (MITRE T1003.006) where adversaries abuse Active Directory replication privileges to extract password hashes, by auditing Event ID 4662 for the DS-Replication-Get-Changes GUIDs and flagging non-domain-controller accounts issuing DsGetNCChanges RPC calls. Use when hunting for credential theft via Mimikatz lsadump::dcsync or Impacket secretsdump, investigating lateral movement with domain admin credentials, or auditing AD replication permissions.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-detection-queries">Detection Queries</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When hunting for credential theft in Active Directory environments</li>
+<li>After compromise of accounts with Replicating Directory Changes permissions</li>
+<li>When investigating suspected use of Mimikatz or Impacket secretsdump</li>
+<li>During incident response involving lateral movement with domain admin credentials</li>
+<li>When auditing AD replication permissions as part of security hardening</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Windows Security Event Logs with Event ID 4662 (Object Access) enabled</li>
+<li>Advanced Audit Policy: Audit Directory Service Access enabled</li>
+<li>Domain Controller event forwarding to SIEM</li>
+<li>Knowledge of legitimate domain controller hostnames and IPs</li>
+<li>Directory Service Access auditing with SACL on domain object</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<ol>
+<li><strong>Identify Legitimate Replication Sources</strong>: Document all domain controllers in the environment by hostname, IP, and computer account. Only these should perform directory replication.</li>
+<li><strong>Enable Required Auditing</strong>: Configure Advanced Audit Policy to capture Event ID 4662 on domain controllers with specific GUID monitoring for replication rights.</li>
+<li><strong>Monitor Replication Rights Access</strong>: Track access to three critical GUIDs -- DS-Replication-Get-Changes (1131f6aa-9c07-11d1-f79f-00c04fc2dcd2), DS-Replication-Get-Changes-All (1131f6ad-9c07-11d1-f79f-00c04fc2dcd2), and DS-Replication-Get-Changes-In-Filtered-Set (89e95b76-444d-4c62-991a-0facbeda640c).</li>
+<li><strong>Detect Non-DC Replication Requests</strong>: Alert when any account NOT associated with a domain controller requests replication rights.</li>
+<li><strong>Correlate with Network Traffic</strong>: DCSync generates replication traffic (MS-DRSR/RPC) from the attacker&#39;s machine to the DC. Monitor for DrsGetNCChanges RPC calls from non-DC IP addresses.</li>
+<li><strong>Investigate Source Context</strong>: Examine the process, user account, and machine originating the replication request.</li>
+<li><strong>Check for Credential Abuse</strong>: After DCSync detection, audit for subsequent use of extracted hashes (pass-the-hash, golden ticket creation).</li>
+</ol>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Concept</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>T1003.006</td>
+<td>OS Credential Dumping: DCSync</td>
+</tr>
+<tr>
+<td>DCSync</td>
+<td>Mimicking domain controller replication to extract credentials</td>
+</tr>
+<tr>
+<td>DsGetNCChanges</td>
+<td>RPC function used to request AD replication data</td>
+</tr>
+<tr>
+<td>DS-Replication-Get-Changes</td>
+<td>AD permission required (GUID: 1131f6aa-...)</td>
+</tr>
+<tr>
+<td>DS-Replication-Get-Changes-All</td>
+<td>Permission including confidential attributes (GUID: 1131f6ad-...)</td>
+</tr>
+<tr>
+<td>MS-DRSR</td>
+<td>Microsoft Directory Replication Service Remote Protocol</td>
+</tr>
+<tr>
+<td>KRBTGT Hash</td>
+<td>Key target of DCSync enabling Golden Ticket attacks</td>
+</tr>
+<tr>
+<td>Event ID 4662</td>
+<td>Directory service object access audit event</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Tool</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Mimikatz (lsadump::dcsync)</td>
+<td>Primary DCSync attack tool</td>
+</tr>
+<tr>
+<td>Impacket secretsdump.py</td>
+<td>Python-based DCSync implementation</td>
+</tr>
+<tr>
+<td>DSInternals</td>
+<td>PowerShell module for AD replication</td>
+</tr>
+<tr>
+<td>BloodHound</td>
+<td>Map accounts with replication rights</td>
+</tr>
+<tr>
+<td>Splunk / Elastic</td>
+<td>SIEM correlation of 4662 events</td>
+</tr>
+<tr>
+<td>Microsoft Defender for Identity</td>
+<td>Native DCSync detection</td>
+</tr>
+<tr>
+<td>CrowdStrike Falcon</td>
+<td>EDR-based DCSync detection</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-detection-queries">Detection Queries</h2>
+<h3 id="s-splunk-dcsync-detection-via-event-4662">Splunk -- DCSync Detection via Event 4662</h3>
+<pre tabindex="0"><code>index=wineventlog EventCode=4662
+| where Properties IN (&quot;*1131f6aa-9c07-11d1-f79f-00c04fc2dcd2*&quot;,
+    &quot;*1131f6ad-9c07-11d1-f79f-00c04fc2dcd2*&quot;,
+    &quot;*89e95b76-444d-4c62-991a-0facbeda640c*&quot;)
+| where NOT match(SubjectUserName, &quot;.*\\$$&quot;)
+| where NOT SubjectUserName IN (&quot;known_svc_account1&quot;, &quot;known_svc_account2&quot;)
+| stats count values(Properties) as ReplicationRights by SubjectUserName SubjectDomainName Computer
+| where count &gt; 0
+| table SubjectUserName SubjectDomainName Computer count ReplicationRights</code></pre>
+<h3 id="s-kql-microsoft-sentinel-dcsync-detection">KQL -- Microsoft Sentinel DCSync Detection</h3>
+<pre tabindex="0"><code>SecurityEvent
+| where EventID == 4662
+| where Properties has &quot;1131f6ad-9c07-11d1-f79f-00c04fc2dcd2&quot;
+    or Properties has &quot;1131f6aa-9c07-11d1-f79f-00c04fc2dcd2&quot;
+| where SubjectUserName !endswith &quot;$&quot;
+| where SubjectUserName !in (&quot;AzureADConnect&quot;, &quot;MSOL_*&quot;)
+| project TimeGenerated, SubjectUserName, SubjectDomainName, Computer, Properties
+| sort by TimeGenerated desc</code></pre>
+<h3 id="s-sigma-rule-dcsync-activity">Sigma Rule -- DCSync Activity</h3>
+<pre tabindex="0"><code>title: DCSync Activity Detected - Non-DC Replication Request
+status: stable
+logsource:
+    product: windows
+    service: security
+detection:
+    selection:
+        EventID: 4662
+        Properties|contains:
+            - '1131f6aa-9c07-11d1-f79f-00c04fc2dcd2'
+            - '1131f6ad-9c07-11d1-f79f-00c04fc2dcd2'
+    filter_dc:
+        SubjectUserName|endswith: '$'
+    condition: selection and not filter_dc
+level: critical
+tags:
+    - attack.credential_access
+    - attack.t1003.006</code></pre>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<ol>
+<li><strong>Mimikatz DCSync</strong>: Attacker with Domain Admin privileges runs <code>lsadump::dcsync /user:krbtgt</code> to extract KRBTGT hash for Golden Ticket creation.</li>
+<li><strong>Impacket secretsdump</strong>: Remote DCSync via <code>secretsdump.py domain/user:password@dc-ip</code> extracting all domain hashes.</li>
+<li><strong>Delegated Replication Rights</strong>: Attacker grants themselves Replicating Directory Changes rights via ACL modification before performing DCSync.</li>
+<li><strong>Azure AD Connect Abuse</strong>: Compromising the Azure AD Connect service account which has legitimate replication rights.</li>
+<li><strong>DSInternals PowerShell</strong>: Using <code>Get-ADReplAccount</code> cmdlet to replicate specific account credentials.</li>
+</ol>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>Hunt ID: TH-DCSYNC-[DATE]-[SEQ]
+Alert Severity: Critical
+Source Account: [Account requesting replication]
+Source Machine: [Hostname/IP of requestor]
+Target DC: [Domain controller receiving request]
+Replication Rights: [GUIDs accessed]
+Timestamp: [Event time]
+Legitimate DC: [Yes/No]
+Known Service Account: [Yes/No]
+Risk Assessment: [Critical - non-DC replication detected]</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/threat-hunting">Threat hunting</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>detecting-dcsync-attack-in-active-directory</code></li>
+<li>MITRE ATT&amp;CK: T1046, T1057, T1082, T1083, T1003</li>
+<li>NIST CSF: DE.CM-01, DE.AE-02, DE.AE-07, ID.RA-05</li>
+<li>Tools: <a href="/wiki/security-tools#t-mimikatz-lsadump-dcsync">Mimikatz (lsadump::dcsync)</a>, <a href="/wiki/security-tools#t-impacket-secretsdump-py">Impacket secretsdump.py</a>, <a href="/wiki/security-tools#t-dsinternals">DSInternals</a>, <a href="/wiki/security-tools#t-bloodhound">BloodHound</a>, <a href="/wiki/security-tools#t-splunk-elastic">Splunk / Elastic</a>, <a href="/wiki/security-tools#t-microsoft-defender-for-identity">Microsoft Defender for Identity</a>, <a href="/wiki/security-tools#t-crowdstrike-falcon">CrowdStrike Falcon</a></li>
+<li><a href="/skills/detecting-dcsync-attack-in-active-directory/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/hunting-for-dcsync-attacks">Hunting for DCSync Attacks</a></li><li><a href="/wiki/guides/detecting-golden-ticket-forgery">Detecting Golden Ticket Forgery</a></li><li><a href="/wiki/guides/conducting-domain-persistence-with-dcsync">Conducting Domain Persistence with DCSync</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/detecting-pass-the-ticket-attacks">Detecting Pass-the-Ticket Attacks</a></li><li><a href="/wiki/guides/performing-active-directory-penetration-test">Performing Active Directory Penetration Test</a> <span class="badge">Authorized testing</span></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

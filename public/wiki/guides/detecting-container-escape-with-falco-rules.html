@@ -1,0 +1,305 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Detecting Container Escape with Falco Rules | risks.dev</title>
+<meta name="description" content="Writes and tunes Falco rule syntax for container escape detection - conditions, macros, lists, priorities, and output fields - covering host filesystem...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/detecting-container-escape-with-falco-rules">
+<meta property="og:title" content="Detecting Container Escape with Falco Rules | risks.dev">
+<meta property="og:description" content="Writes and tunes Falco rule syntax for container escape detection - conditions, macros, lists, priorities, and output fields - covering host filesystem...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/detecting-container-escape-with-falco-rules">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/container-security">Container security</a></nav>
+<h1>Detecting Container Escape with Falco Rules</h1>
+<p class="lead">Writes and tunes Falco rule syntax for container escape detection - conditions, macros, lists, priorities, and output fields - covering host filesystem mounts, sensitive host path access, kernel module loading, and privileged capability abuse, including how to drive down false positives. Use when authoring or tuning a specific Falco rule for breakout behaviour, or triaging a noisy escape-related Falco alert. Keywords: Falco rule, macro, list, condition, priority, falco_rules.local.yaml, tuning, false positive. Do not use for deploying and operating Falco itself - use detecting-container-runtime-threats-with-falco; for tool-agnostic escape signals use detecting-container-escape-attempts.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-installing-falco">Installing Falco</a></li><li><a href="#s-container-escape-detection-rules">Container Escape Detection Rules</a></li><li><a href="#s-complete-custom-rules-file">Complete Custom Rules File</a></li><li><a href="#s-falco-configuration">Falco Configuration</a></li><li><a href="#s-alert-integration">Alert Integration</a></li><li><a href="#s-testing-rules">Testing Rules</a></li><li><a href="#s-best-practices">Best Practices</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 19, 2026: installs now use fixed versions and check downloads before running them.</p>
+</blockquote>
+<h2 id="s-overview">Overview</h2>
+<p>Falco is a CNCF-graduated runtime security tool that monitors Linux syscalls to detect anomalous container behavior. It uses a rules engine to identify container escape techniques such as mounting host filesystems, accessing sensitive host paths, loading kernel modules, and exploiting privileged container capabilities.</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When investigating security incidents that require detecting container escape with falco rules</li>
+<li>When building detection rules or threat hunting queries for this domain</li>
+<li>When SOC analysts need structured procedures for this analysis type</li>
+<li>When validating security monitoring coverage for related attack techniques</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Linux host with kernel 5.8+ (for eBPF driver) or kernel module support</li>
+<li>Kubernetes cluster (v1.24+) or standalone Docker/containerd</li>
+<li>Helm 3 for Kubernetes deployment</li>
+<li>Root or privileged access for driver installation</li>
+</ul>
+<h2 id="s-installing-falco">Installing Falco</h2>
+<h3 id="s-kubernetes-deployment-with-helm">Kubernetes Deployment with Helm</h3>
+<pre tabindex="0"><code># Add Falco Helm chart
+helm repo add falcosecurity https://falcosecurity.github.io/charts
+helm repo update
+
+# Install Falco with eBPF driver
+helm install falco falcosecurity/falco --version 9.2.2 \
+  --namespace falco --create-namespace \
+  --set falcosidekick.enabled=true \
+  --set falcosidekick.webui.enabled=true \
+  --set driver.kind=modern_ebpf \
+  --set collectors.containerEngine.engines.containerd.enabled=true
+
+# Verify
+kubectl get pods -n falco
+kubectl logs -n falco -l app.kubernetes.io/name=falco --tail=20</code></pre>
+<h3 id="s-standalone-installation-debian-ubuntu">Standalone Installation (Debian/Ubuntu)</h3>
+<pre tabindex="0"><code># Download the Falco signing key and check its fingerprint
+curl -fsSLO https://falco.org/repo/falcosecurity-packages.asc
+gpg --show-keys --with-fingerprint falcosecurity-packages.asc
+# Stop unless it shows: 478B 2FBB C75F 4237 B731  DA43 6510 6822 B35B 1B1F
+# (the trusted key listed at https://falco.org/docs/setup/packages/)
+
+# Trust the key and add the repo
+sudo gpg --dearmor -o /usr/share/keyrings/falco-archive-keyring.gpg falcosecurity-packages.asc
+
+echo &quot;deb [signed-by=/usr/share/keyrings/falco-archive-keyring.gpg] https://download.falco.org/packages/deb stable main&quot; | \
+  sudo tee /etc/apt/sources.list.d/falcosecurity.list
+
+sudo apt-get update
+sudo apt-get install -y falco=0.45.2
+
+# Start Falco
+sudo systemctl enable falco
+sudo systemctl start falco</code></pre>
+<h2 id="s-container-escape-detection-rules">Container Escape Detection Rules</h2>
+<h3 id="s-rule-1-detect-host-mount-from-container">Rule 1: Detect Host Mount from Container</h3>
+<pre tabindex="0"><code>- rule: Container Mounting Host Filesystem
+  desc: Detect a container attempting to mount the host filesystem
+  condition: &gt;
+    spawned_process and container and
+    proc.name = mount and
+    (proc.args contains &quot;/host&quot; or proc.args contains &quot;nsenter&quot;)
+  output: &gt;
+    Container mounting host filesystem
+    (user=%user.name container_id=%container.id container_name=%container.name
+     image=%container.image.repository command=%proc.cmdline %evt.args)
+  priority: CRITICAL
+  tags: [container, escape, T1611]</code></pre>
+<h3 id="s-rule-2-detect-nsenter-usage-namespace-escape">Rule 2: Detect nsenter Usage (Namespace Escape)</h3>
+<pre tabindex="0"><code>- rule: Nsenter Execution in Container
+  desc: Detect nsenter being used to escape container namespaces
+  condition: &gt;
+    spawned_process and container and proc.name = nsenter
+  output: &gt;
+    nsenter executed in container - potential escape attempt
+    (user=%user.name container_id=%container.id image=%container.image.repository
+     command=%proc.cmdline parent=%proc.pname)
+  priority: CRITICAL
+  tags: [container, escape, namespace, T1611]</code></pre>
+<h3 id="s-rule-3-detect-privileged-container-launch">Rule 3: Detect Privileged Container Launch</h3>
+<pre tabindex="0"><code>- rule: Launch Privileged Container
+  desc: Detect a privileged container being launched
+  condition: &gt;
+    container_started and container and container.privileged=true
+  output: &gt;
+    Privileged container started
+    (user=%user.name container_id=%container.id container_name=%container.name
+     image=%container.image.repository)
+  priority: WARNING
+  tags: [container, privileged, T1610]</code></pre>
+<h3 id="s-rule-4-detect-proc-sysrq-trigger-write">Rule 4: Detect /proc/sysrq-trigger Write</h3>
+<pre tabindex="0"><code>- rule: Write to Sysrq Trigger
+  desc: Detect writes to /proc/sysrq-trigger which can crash or control the host
+  condition: &gt;
+    open_write and container and fd.name = /proc/sysrq-trigger
+  output: &gt;
+    Write to /proc/sysrq-trigger from container
+    (user=%user.name container_id=%container.id image=%container.image.repository
+     command=%proc.cmdline)
+  priority: CRITICAL
+  tags: [container, escape, host-manipulation]</code></pre>
+<h3 id="s-rule-5-detect-kernel-module-loading-from-container">Rule 5: Detect Kernel Module Loading from Container</h3>
+<pre tabindex="0"><code>- rule: Container Loading Kernel Module
+  desc: Detect a container attempting to load a kernel module
+  condition: &gt;
+    spawned_process and container and
+    (proc.name in (insmod, modprobe) or
+     (proc.name = init_module))
+  output: &gt;
+    Kernel module loading from container
+    (user=%user.name container_id=%container.id image=%container.image.repository
+     command=%proc.cmdline)
+  priority: CRITICAL
+  tags: [container, escape, kernel, T1611]</code></pre>
+<h3 id="s-rule-6-detect-container-breakout-via-cgroups">Rule 6: Detect Container Breakout via cgroups</h3>
+<pre tabindex="0"><code>- rule: Write to Cgroup Release Agent
+  desc: Detect writes to cgroup release_agent which is a known container escape vector
+  condition: &gt;
+    open_write and container and
+    fd.name endswith release_agent
+  output: &gt;
+    Container writing to cgroup release_agent - escape attempt
+    (user=%user.name container_id=%container.id image=%container.image.repository
+     file=%fd.name command=%proc.cmdline)
+  priority: CRITICAL
+  tags: [container, escape, cgroup, CVE-2022-0492]</code></pre>
+<h3 id="s-rule-7-detect-access-to-host-etc-shadow">Rule 7: Detect Access to Host /etc/shadow</h3>
+<pre tabindex="0"><code>- rule: Container Reading Host Shadow File
+  desc: Detect a container reading /etc/shadow on the host via mounted volume
+  condition: &gt;
+    open_read and container and
+    (fd.name = /etc/shadow or fd.name startswith /host/etc/shadow)
+  output: &gt;
+    Container reading host shadow file
+    (user=%user.name container_id=%container.id image=%container.image.repository
+     file=%fd.name command=%proc.cmdline)
+  priority: CRITICAL
+  tags: [container, credential-access, T1003]</code></pre>
+<h3 id="s-rule-8-detect-docker-socket-access">Rule 8: Detect Docker Socket Access</h3>
+<pre tabindex="0"><code>- rule: Container Accessing Docker Socket
+  desc: Detect a container accessing the Docker socket which allows host control
+  condition: &gt;
+    (open_read or open_write) and container and
+    fd.name = /var/run/docker.sock
+  output: &gt;
+    Container accessing Docker socket
+    (user=%user.name container_id=%container.id image=%container.image.repository
+     command=%proc.cmdline)
+  priority: CRITICAL
+  tags: [container, escape, docker-socket, T1610]</code></pre>
+<h2 id="s-complete-custom-rules-file">Complete Custom Rules File</h2>
+<pre tabindex="0"><code># /etc/falco/rules.d/container-escape.yaml
+- list: escape_binaries
+  items: [nsenter, chroot, unshare, mount, umount, pivot_root]
+
+- macro: container_escape_attempt
+  condition: &gt;
+    spawned_process and container and
+    proc.name in (escape_binaries)
+
+- rule: Container Escape Binary Execution
+  desc: Detect execution of binaries commonly used for container escape
+  condition: container_escape_attempt
+  output: &gt;
+    Escape-related binary executed in container
+    (user=%user.name container=%container.name image=%container.image.repository
+     command=%proc.cmdline parent=%proc.pname pid=%proc.pid)
+  priority: CRITICAL
+  tags: [container, escape, mitre_T1611]
+
+- rule: Sensitive File Access from Container
+  desc: Detect container access to sensitive host files
+  condition: &gt;
+    (open_read or open_write) and container and
+    (fd.name startswith /proc/1/ or
+     fd.name = /etc/shadow or
+     fd.name = /etc/kubernetes/admin.conf or
+     fd.name startswith /var/lib/kubelet/)
+  output: &gt;
+    Sensitive file accessed from container
+    (container=%container.name image=%container.image.repository
+     file=%fd.name command=%proc.cmdline user=%user.name)
+  priority: CRITICAL
+  tags: [container, sensitive-file, mitre_T1005]</code></pre>
+<h2 id="s-falco-configuration">Falco Configuration</h2>
+<pre tabindex="0"><code># /etc/falco/falco.yaml (key settings)
+rules_files:
+  - /etc/falco/falco_rules.yaml
+  - /etc/falco/rules.d/container-escape.yaml
+
+json_output: true
+json_include_output_property: true
+json_include_tags_property: true
+
+log_stderr: true
+log_syslog: true
+log_level: info
+
+priority: WARNING
+
+stdout_output:
+  enabled: true
+
+syslog_output:
+  enabled: true
+
+http_output:
+  enabled: true
+  url: http://falcosidekick:2801
+  insecure: true
+
+grpc:
+  enabled: true
+  bind_address: &quot;unix:///run/falco/falco.sock&quot;
+  threadiness: 8
+
+grpc_output:
+  enabled: true</code></pre>
+<h2 id="s-alert-integration">Alert Integration</h2>
+<h3 id="s-forward-to-slack-via-falcosidekick">Forward to Slack via Falcosidekick</h3>
+<pre tabindex="0"><code># Falcosidekick values.yaml
+config:
+  slack:
+    webhookurl: &quot;https://hooks.slack.com/services/XXXXX&quot;
+    minimumpriority: &quot;warning&quot;
+    messageformat: |
+      *{{.Priority}}* - {{.Rule}}
+      Container: {{.OutputFields.container_name}}
+      Image: {{.OutputFields.container_image_repository}}
+      Command: {{.OutputFields.proc_cmdline}}</code></pre>
+<h2 id="s-testing-rules">Testing Rules</h2>
+<pre tabindex="0"><code># Simulate container escape attempt (in a test container)
+kubectl run test-escape --image=alpine --restart=Never -- sh -c &quot;cat /etc/shadow&quot;
+
+# Simulate nsenter
+kubectl run test-nsenter --image=alpine --restart=Never --overrides='{&quot;spec&quot;:{&quot;hostPID&quot;:true}}' -- nsenter -t 1 -m -u -i -n -- cat /etc/hostname
+
+# Check Falco alerts
+kubectl logs -n falco -l app.kubernetes.io/name=falco --tail=50 | grep -i escape</code></pre>
+<h2 id="s-best-practices">Best Practices</h2>
+<ol>
+<li><strong>Deploy Falco as DaemonSet</strong> to ensure coverage on all nodes</li>
+<li><strong>Use eBPF driver</strong> over kernel module for safer operation</li>
+<li><strong>Start with default rules</strong> (maturity_stable) then add custom rules</li>
+<li><strong>Forward alerts</strong> to SIEM/SOAR via Falcosidekick</li>
+<li><strong>Tag rules with MITRE ATT&amp;CK</strong> technique IDs for correlation</li>
+<li><strong>Test rules</strong> in permissive mode before enforcing</li>
+<li><strong>Tune false positives</strong> by adding exception lists for known good processes</li>
+<li><strong>Monitor Falco health</strong> with Prometheus metrics endpoint</li>
+</ol>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/container-security">Container security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>detecting-container-escape-with-falco-rules</code></li>
+<li>MITRE ATT&amp;CK: T1610, T1611, T1609, T1525, T1068</li>
+<li>NIST CSF: PR.PS-01, PR.IR-01, ID.AM-08, DE.CM-01</li>
+<li><a href="/skills/detecting-container-escape-with-falco-rules/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/detecting-container-runtime-threats-with-falco">Detecting Container Runtime Threats with Falco</a></li><li><a href="/wiki/guides/performing-cloud-native-forensics-with-falco">Performing Cloud Native Forensics with Falco</a></li><li><a href="/wiki/guides/detecting-container-drift-at-runtime">Detecting Container Drift at Runtime</a></li><li><a href="/wiki/guides/escaping-containers-to-host">Escaping Containers to Host</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/performing-container-escape-detection">Performing Container Escape Detection</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

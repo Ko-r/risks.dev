@@ -1,0 +1,384 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Analyzing Cobalt Strike Beacon Configuration | risks.dev</title>
+<meta name="description" content="Extract and analyze Cobalt Strike beacon configuration from PE files and memory dumps to identify C2 infrastructure, malleable profiles, and operator...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/analyzing-cobalt-strike-beacon-configuration">
+<meta property="og:title" content="Analyzing Cobalt Strike Beacon Configuration | risks.dev">
+<meta property="og:description" content="Extract and analyze Cobalt Strike beacon configuration from PE files and memory dumps to identify C2 infrastructure, malleable profiles, and operator...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/analyzing-cobalt-strike-beacon-configuration">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/malware-analysis">Malware analysis</a></nav>
+<h1>Analyzing Cobalt Strike Beacon Configuration</h1>
+<p class="lead">Extract and analyze Cobalt Strike beacon configuration from PE files and memory dumps to identify C2 infrastructure, malleable profiles, and operator tradecraft.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-validation-criteria">Validation Criteria</a></li><li><a href="#s-references">References</a></li></ul></details>
+<h2 id="s-overview">Overview</h2>
+<p>Cobalt Strike is a commercial adversary simulation tool widely abused by threat actors for post-exploitation operations. Beacon payloads contain embedded configuration data that reveals C2 server addresses, communication protocols, sleep intervals, jitter values, malleable C2 profile settings, watermark identifiers, and encryption keys. Extracting this configuration from PE files, shellcode, or memory dumps is critical for incident responders to map attacker infrastructure and attribute campaigns. The beacon configuration is XOR-encoded using a single byte (0x69 for version 3, 0x2e for version 4) and stored in a Type-Length-Value (TLV) format within the .data section.</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When investigating security incidents that require analyzing cobalt strike beacon configuration</li>
+<li>When building detection rules or threat hunting queries for this domain</li>
+<li>When SOC analysts need structured procedures for this analysis type</li>
+<li>When validating security monitoring coverage for related attack techniques</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Python 3.9+ with <code>dissect.cobaltstrike</code>, <code>pefile</code>, <code>yara-python</code></li>
+<li>SentinelOne CobaltStrikeParser (<code>parse_beacon_config.py</code>)</li>
+<li>Hex editor (010 Editor, HxD) for manual inspection</li>
+<li>Understanding of PE file format and XOR encoding</li>
+<li>Memory dump acquisition tools (Volatility3, WinDbg)</li>
+<li>Network analysis tools (Wireshark) for C2 traffic correlation</li>
+</ul>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<h3 id="s-beacon-configuration-structure">Beacon Configuration Structure</h3>
+<p>Cobalt Strike beacons store their configuration as a blob of TLV (Type-Length-Value) entries within the .data section of the PE. Stageless beacons XOR the entire beacon code with a 4-byte key. The configuration blob itself uses a single-byte XOR key. Each TLV entry contains a 2-byte type identifier (e.g., 0x0001 for BeaconType, 0x0008 for C2Server), a 2-byte length, and variable-length data.</p>
+<h3 id="s-malleable-c2-profiles">Malleable C2 Profiles</h3>
+<p>The beacon configuration encodes the malleable C2 profile that dictates HTTP request/response transformations, including URI paths, headers, metadata encoding (Base64, NetBIOS), and data transforms. Analyzing these settings reveals how the beacon disguises its traffic to blend with legitimate web traffic.</p>
+<h3 id="s-watermark-and-license-identification">Watermark and License Identification</h3>
+<p>Each Cobalt Strike license embeds a unique watermark (4-byte integer) into generated beacons. Extracting the watermark can link multiple beacons to the same operator or cracked license. Known watermark databases maintained by threat intelligence providers map watermarks to specific threat actors or leaked license keys.</p>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-extract-configuration-with-cobaltstrikeparser">Step 1: Extract Configuration with CobaltStrikeParser</h3>
+<pre tabindex="0"><code>#!/usr/bin/env python3
+&quot;&quot;&quot;Extract Cobalt Strike beacon config from PE or memory dump.&quot;&quot;&quot;
+import sys
+import json
+
+# Using SentinelOne's CobaltStrikeParser
+# pip install dissect.cobaltstrike
+from dissect.cobaltstrike.beacon import BeaconConfig
+
+def extract_beacon_config(filepath):
+    &quot;&quot;&quot;Parse beacon configuration from file.&quot;&quot;&quot;
+    configs = list(BeaconConfig.from_path(filepath))
+
+    if not configs:
+        print(f&quot;[-] No beacon configuration found in {filepath}&quot;)
+        return None
+
+    for i, config in enumerate(configs):
+        print(f&quot;\n[+] Beacon Configuration #{i+1}&quot;)
+        print(f&quot;{'='*60}&quot;)
+
+        settings = config.as_dict()
+
+        # Critical fields for incident response
+        critical_fields = [
+            &quot;SETTING_C2_REQUEST&quot;,
+            &quot;SETTING_C2_RECOVER&quot;,
+            &quot;SETTING_PUBKEY&quot;,
+            &quot;SETTING_DOMAINS&quot;,
+            &quot;SETTING_BEACONTYPE&quot;,
+            &quot;SETTING_PORT&quot;,
+            &quot;SETTING_SLEEPTIME&quot;,
+            &quot;SETTING_JITTER&quot;,
+            &quot;SETTING_MAXGET&quot;,
+            &quot;SETTING_SPAWNTO_X86&quot;,
+            &quot;SETTING_SPAWNTO_X64&quot;,
+            &quot;SETTING_PIPENAME&quot;,
+            &quot;SETTING_WATERMARK&quot;,
+            &quot;SETTING_C2_VERB_GET&quot;,
+            &quot;SETTING_C2_VERB_POST&quot;,
+            &quot;SETTING_USERAGENT&quot;,
+            &quot;SETTING_PROTOCOL&quot;,
+        ]
+
+        for field in critical_fields:
+            value = settings.get(field, &quot;N/A&quot;)
+            print(f&quot;  {field}: {value}&quot;)
+
+        return settings
+
+    return None
+
+
+def extract_c2_indicators(config):
+    &quot;&quot;&quot;Extract actionable C2 indicators from beacon config.&quot;&quot;&quot;
+    indicators = {
+        &quot;c2_domains&quot;: [],
+        &quot;c2_ips&quot;: [],
+        &quot;c2_urls&quot;: [],
+        &quot;user_agent&quot;: &quot;&quot;,
+        &quot;named_pipes&quot;: [],
+        &quot;spawn_processes&quot;: [],
+        &quot;watermark&quot;: &quot;&quot;,
+    }
+
+    if not config:
+        return indicators
+
+    # Extract C2 domains
+    domains = config.get(&quot;SETTING_DOMAINS&quot;, &quot;&quot;)
+    if domains:
+        for domain in str(domains).split(&quot;,&quot;):
+            domain = domain.strip().rstrip(&quot;/&quot;)
+            if domain:
+                indicators[&quot;c2_domains&quot;].append(domain)
+
+    # Extract user agent
+    indicators[&quot;user_agent&quot;] = str(config.get(&quot;SETTING_USERAGENT&quot;, &quot;&quot;))
+
+    # Extract named pipes
+    pipe = config.get(&quot;SETTING_PIPENAME&quot;, &quot;&quot;)
+    if pipe:
+        indicators[&quot;named_pipes&quot;].append(str(pipe))
+
+    # Extract spawn-to processes
+    for arch in [&quot;SETTING_SPAWNTO_X86&quot;, &quot;SETTING_SPAWNTO_X64&quot;]:
+        proc = config.get(arch, &quot;&quot;)
+        if proc:
+            indicators[&quot;spawn_processes&quot;].append(str(proc))
+
+    # Extract watermark
+    indicators[&quot;watermark&quot;] = str(config.get(&quot;SETTING_WATERMARK&quot;, &quot;&quot;))
+
+    return indicators
+
+
+if __name__ == &quot;__main__&quot;:
+    if len(sys.argv) &lt; 2:
+        print(f&quot;Usage: {sys.argv[0]} &lt;beacon_file_or_dump&gt;&quot;)
+        sys.exit(1)
+
+    config = extract_beacon_config(sys.argv[1])
+    if config:
+        indicators = extract_c2_indicators(config)
+        print(f&quot;\n[+] Extracted C2 Indicators:&quot;)
+        print(json.dumps(indicators, indent=2))</code></pre>
+<h3 id="s-step-2-manual-xor-decryption-of-beacon-config">Step 2: Manual XOR Decryption of Beacon Config</h3>
+<pre tabindex="0"><code>import struct
+
+def find_and_decrypt_config(data):
+    &quot;&quot;&quot;Manually locate and decrypt beacon configuration.&quot;&quot;&quot;
+    # Cobalt Strike 4.x uses 0x2e as XOR key
+    xor_keys = [0x2e, 0x69]  # v4, v3
+
+    for xor_key in xor_keys:
+        # Search for the config magic bytes after XOR
+        # Config starts with 0x0001 (BeaconType) XOR'd with key
+        magic = bytes([0x00 ^ xor_key, 0x01 ^ xor_key,
+                       0x00 ^ xor_key, 0x02 ^ xor_key])
+
+        offset = data.find(magic)
+        if offset == -1:
+            continue
+
+        print(f&quot;[+] Found config at offset 0x{offset:x} (XOR key: 0x{xor_key:02x})&quot;)
+
+        # Decrypt the config blob (typically 4096 bytes)
+        config_size = 4096
+        encrypted = data[offset:offset + config_size]
+        decrypted = bytes([b ^ xor_key for b in encrypted])
+
+        # Parse TLV entries
+        entries = parse_tlv(decrypted)
+        return entries
+
+    return None
+
+
+def parse_tlv(data):
+    &quot;&quot;&quot;Parse Type-Length-Value configuration entries.&quot;&quot;&quot;
+    entries = {}
+    offset = 0
+
+    # TLV field type mapping
+    field_names = {
+        0x0001: &quot;BeaconType&quot;,
+        0x0002: &quot;Port&quot;,
+        0x0003: &quot;SleepTime&quot;,
+        0x0004: &quot;MaxGetSize&quot;,
+        0x0005: &quot;Jitter&quot;,
+        0x0006: &quot;MaxDNS&quot;,
+        0x0007: &quot;Deprecated_PublicKey&quot;,
+        0x0008: &quot;C2Server&quot;,
+        0x0009: &quot;UserAgent&quot;,
+        0x000a: &quot;PostURI&quot;,
+        0x000b: &quot;Malleable_C2_Instructions&quot;,
+        0x000c: &quot;Deprecated_HttpGet_Metadata&quot;,
+        0x000d: &quot;SpawnTo_x86&quot;,
+        0x000e: &quot;SpawnTo_x64&quot;,
+        0x000f: &quot;CryptoScheme&quot;,
+        0x001a: &quot;Watermark&quot;,
+        0x001d: &quot;C2_HostHeader&quot;,
+        0x0024: &quot;PipeName&quot;,
+        0x0025: &quot;Year&quot;,
+        0x0026: &quot;Month&quot;,
+        0x0027: &quot;Day&quot;,
+        0x0036: &quot;ProxyHostname&quot;,
+    }
+
+    while offset + 6 &lt;= len(data):
+        entry_type = struct.unpack(&quot;&gt;H&quot;, data[offset:offset+2])[0]
+        entry_len_type = struct.unpack(&quot;&gt;H&quot;, data[offset+2:offset+4])[0]
+        entry_len = struct.unpack(&quot;&gt;H&quot;, data[offset+4:offset+6])[0]
+
+        if entry_type == 0:
+            break
+
+        value_start = offset + 6
+        value_end = value_start + entry_len
+        value_data = data[value_start:value_end]
+
+        field_name = field_names.get(entry_type, f&quot;Unknown_0x{entry_type:04x}&quot;)
+
+        if entry_len_type == 1:  # Short
+            value = struct.unpack(&quot;&gt;H&quot;, value_data[:2])[0]
+        elif entry_len_type == 2:  # Int
+            value = struct.unpack(&quot;&gt;I&quot;, value_data[:4])[0]
+        elif entry_len_type == 3:  # String/Blob
+            value = value_data.rstrip(b'\x00').decode('utf-8', errors='replace')
+        else:
+            value = value_data.hex()
+
+        entries[field_name] = value
+        print(f&quot;  {field_name}: {value}&quot;)
+
+        offset = value_end
+
+    return entries</code></pre>
+<h3 id="s-step-3-yara-rule-for-beacon-detection">Step 3: YARA Rule for Beacon Detection</h3>
+<pre tabindex="0"><code>import yara
+
+cobalt_strike_rule = &quot;&quot;&quot;
+rule CobaltStrike_Beacon_Config {
+    meta:
+        description = &quot;Detects Cobalt Strike beacon configuration&quot;
+        author = &quot;Malware Analysis Team&quot;
+        date = &quot;2025-01-01&quot;
+
+    strings:
+        // XOR'd config marker for CS 4.x (key 0x2e)
+        $config_v4 = { 2e 2f 2e 2c }
+
+        // XOR'd config marker for CS 3.x (key 0x69)
+        $config_v3 = { 69 68 69 6b }
+
+        // Common beacon strings
+        $str_pipe = &quot;\\\\.\\pipe\\&quot; ascii wide
+        $str_beacon = &quot;beacon&quot; ascii nocase
+        $str_sleeptime = &quot;sleeptime&quot; ascii nocase
+
+        // Reflective loader pattern
+        $reflective = { 4D 5A 41 52 55 48 89 E5 }
+
+    condition:
+        ($config_v4 or $config_v3) or
+        (2 of ($str_*) and $reflective)
+}
+&quot;&quot;&quot;
+
+def scan_for_beacons(filepath):
+    &quot;&quot;&quot;Scan file with YARA rules for Cobalt Strike beacons.&quot;&quot;&quot;
+    rules = yara.compile(source=cobalt_strike_rule)
+    matches = rules.match(filepath)
+
+    for match in matches:
+        print(f&quot;[+] YARA Match: {match.rule}&quot;)
+        for string_match in match.strings:
+            offset = string_match.instances[0].offset
+            print(f&quot;    String: {string_match.identifier} at offset 0x{offset:x}&quot;)
+
+    return matches</code></pre>
+<h3 id="s-step-4-network-traffic-correlation">Step 4: Network Traffic Correlation</h3>
+<pre tabindex="0"><code>from dissect.cobaltstrike.c2 import HttpC2Config
+
+def analyze_c2_profile(beacon_config):
+    &quot;&quot;&quot;Analyze malleable C2 profile from beacon configuration.&quot;&quot;&quot;
+    print(&quot;\n[+] Malleable C2 Profile Analysis&quot;)
+    print(&quot;=&quot; * 60)
+
+    # HTTP GET configuration
+    get_verb = beacon_config.get(&quot;SETTING_C2_VERB_GET&quot;, &quot;GET&quot;)
+    get_uri = beacon_config.get(&quot;SETTING_C2_REQUEST&quot;, &quot;&quot;)
+    print(f&quot;\n  HTTP GET Request:&quot;)
+    print(f&quot;    Verb: {get_verb}&quot;)
+    print(f&quot;    URI: {get_uri}&quot;)
+
+    # HTTP POST configuration
+    post_verb = beacon_config.get(&quot;SETTING_C2_VERB_POST&quot;, &quot;POST&quot;)
+    post_uri = beacon_config.get(&quot;SETTING_C2_POSTREQ&quot;, &quot;&quot;)
+    print(f&quot;\n  HTTP POST Request:&quot;)
+    print(f&quot;    Verb: {post_verb}&quot;)
+    print(f&quot;    URI: {post_uri}&quot;)
+
+    # User Agent
+    ua = beacon_config.get(&quot;SETTING_USERAGENT&quot;, &quot;&quot;)
+    print(f&quot;\n  User-Agent: {ua}&quot;)
+
+    # Host header
+    host = beacon_config.get(&quot;SETTING_C2_HOSTHEADER&quot;, &quot;&quot;)
+    print(f&quot;  Host Header: {host}&quot;)
+
+    # Sleep and jitter for traffic pattern
+    sleep_ms = beacon_config.get(&quot;SETTING_SLEEPTIME&quot;, 60000)
+    jitter = beacon_config.get(&quot;SETTING_JITTER&quot;, 0)
+    print(f&quot;\n  Sleep Time: {sleep_ms}ms&quot;)
+    print(f&quot;  Jitter: {jitter}%&quot;)
+
+    # Generate Suricata/Snort signatures
+    print(f&quot;\n[+] Suggested Network Signatures:&quot;)
+    if ua:
+        print(f'  alert http any any -&gt; any any (msg:&quot;CS Beacon UA&quot;; '
+              f'content:&quot;{ua}&quot;; http_user_agent; sid:1000001; rev:1;)')
+    if get_uri:
+        print(f'  alert http any any -&gt; any any (msg:&quot;CS Beacon URI&quot;; '
+              f'content:&quot;{get_uri}&quot;; http_uri; sid:1000002; rev:1;)')</code></pre>
+<h2 id="s-validation-criteria">Validation Criteria</h2>
+<ul>
+<li>Beacon configuration successfully extracted from PE file or memory dump</li>
+<li>C2 server domains/IPs correctly identified with port and protocol</li>
+<li>Malleable C2 profile parameters decoded showing HTTP transforms</li>
+<li>Watermark value extracted for attribution correlation</li>
+<li>Sleep time and jitter values match observed network beacon intervals</li>
+<li>YARA rules detect beacon in both packed and unpacked samples</li>
+<li>Network signatures generated from extracted C2 profile</li>
+</ul>
+<h2 id="s-references">References</h2>
+<ul>
+<li><a href="https://github.com/Sentinel-One/CobaltStrikeParser" rel="nofollow noopener">SentinelOne CobaltStrikeParser</a></li>
+<li><a href="https://github.com/fox-it/dissect.cobaltstrike" rel="nofollow noopener">dissect.cobaltstrike Library</a></li>
+<li><a href="https://www.sentinelone.com/labs/the-anatomy-of-an-apt-attack-and-cobaltstrike-beacons-encoded-configuration/" rel="nofollow noopener">SentinelLabs Beacon Configuration Analysis</a></li>
+<li><a href="https://blog.securehat.co.uk/cobaltstrike/extracting-config-from-cobaltstrike-stager-shellcode" rel="nofollow noopener">Cobalt Strike Staging and Config Extraction</a></li>
+<li><a href="https://attack.mitre.org/software/S0154/" rel="nofollow noopener">MITRE ATT&amp;CK - Cobalt Strike S0154</a></li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/malware-analysis">Malware analysis</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>analyzing-cobalt-strike-beacon-configuration</code></li>
+<li>MITRE ATT&amp;CK: T1071.001, T1573.001, T1090.004, T1105, T1027</li>
+<li>NIST CSF: DE.AE-02, RS.AN-03, ID.RA-01, DE.CM-01</li>
+<li><a href="/skills/analyzing-cobalt-strike-beacon-configuration/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/analyzing-cobaltstrike-malleable-c2-profiles">Analyzing CobaltStrike Malleable C2 Profiles</a></li><li><a href="/wiki/guides/hunting-for-cobalt-strike-beacons">Hunting for Cobalt Strike Beacons</a></li><li><a href="/wiki/guides/extracting-config-from-agent-tesla-rat">Extracting Config from Agent Tesla RAT</a></li><li><a href="/wiki/guides/analyzing-command-and-control-communication">Analyzing Command-and-Control Communication</a></li><li><a href="/wiki/guides/executing-red-team-exercise">Executing Red Team Exercise</a> <span class="badge">Authorized testing</span></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

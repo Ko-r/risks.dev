@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hunting for Data Exfiltration Indicators | risks.dev</title>
+<meta name="description" content="Hunt for data exfiltration by analyzing Zeek and Suricata network telemetry for unusual data flows, DNS tunneling via large/frequent TXT queries,...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/hunting-for-data-exfiltration-indicators">
+<meta property="og:title" content="Hunting for Data Exfiltration Indicators | risks.dev">
+<meta property="og:description" content="Hunt for data exfiltration by analyzing Zeek and Suricata network telemetry for unusual data flows, DNS tunneling via large/frequent TXT queries,...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/hunting-for-data-exfiltration-indicators">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/threat-hunting">Threat hunting</a></nav>
+<h1>Hunting for Data Exfiltration Indicators</h1>
+<p class="lead">Hunt for data exfiltration by analyzing Zeek and Suricata network telemetry for unusual data flows, DNS tunneling via large/frequent TXT queries, uploads to personal cloud storage, and encrypted-channel abuse, correlated against threat intel on destination domains. Use when hunting for data theft in a compromised environment, investigating unusual outbound data volumes, or determining what data was stolen during incident response.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When hunting for data theft in compromised environments</li>
+<li>After detecting unusual outbound data volumes or patterns</li>
+<li>When investigating potential insider threat data theft</li>
+<li>During incident response to determine what data was stolen</li>
+<li>When threat intel indicates data exfiltration campaigns targeting your sector</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Network proxy/firewall logs with byte-level data transfer metrics</li>
+<li>DLP solution or CASB with cloud upload visibility</li>
+<li>DNS query logs for DNS exfiltration detection</li>
+<li>Email gateway logs for attachment monitoring</li>
+<li>SIEM with data volume anomaly detection capabilities</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<ol>
+<li><strong>Define Exfiltration Channels</strong>: Identify potential channels (HTTP/S uploads, DNS tunneling, email attachments, cloud storage, removable media, encrypted protocols).</li>
+<li><strong>Baseline Normal Data Flows</strong>: Establish baseline outbound data transfer volumes per user, host, and destination over a 30-day window.</li>
+<li><strong>Detect Volume Anomalies</strong>: Identify hosts or users transferring significantly more data than baseline to external destinations.</li>
+<li><strong>Analyze Transfer Destinations</strong>: Check destination domains/IPs against threat intel, identify newly registered domains, personal cloud storage, and foreign infrastructure.</li>
+<li><strong>Inspect Protocol Abuse</strong>: Look for DNS tunneling (large/frequent TXT queries), ICMP tunneling, or data hidden in allowed protocols.</li>
+<li><strong>Correlate with File Access</strong>: Link exfiltration indicators to file access events on sensitive file shares, databases, or repositories.</li>
+<li><strong>Report and Contain</strong>: Document findings with evidence, estimate data exposure, and recommend containment actions.</li>
+</ol>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Concept</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>T1041</td>
+<td>Exfiltration Over C2 Channel</td>
+</tr>
+<tr>
+<td>T1048</td>
+<td>Exfiltration Over Alternative Protocol</td>
+</tr>
+<tr>
+<td>T1048.001</td>
+<td>Exfiltration Over Symmetric Encrypted Non-C2</td>
+</tr>
+<tr>
+<td>T1048.002</td>
+<td>Exfiltration Over Asymmetric Encrypted Non-C2</td>
+</tr>
+<tr>
+<td>T1048.003</td>
+<td>Exfiltration Over Unencrypted/Obfuscated Non-C2</td>
+</tr>
+<tr>
+<td>T1567</td>
+<td>Exfiltration Over Web Service</td>
+</tr>
+<tr>
+<td>T1567.002</td>
+<td>Exfiltration to Cloud Storage</td>
+</tr>
+<tr>
+<td>T1052</td>
+<td>Exfiltration Over Physical Medium</td>
+</tr>
+<tr>
+<td>T1029</td>
+<td>Scheduled Transfer</td>
+</tr>
+<tr>
+<td>T1030</td>
+<td>Data Transfer Size Limits (staging)</td>
+</tr>
+<tr>
+<td>T1537</td>
+<td>Transfer Data to Cloud Account</td>
+</tr>
+<tr>
+<td>T1020</td>
+<td>Automated Exfiltration</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Tool</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Splunk</td>
+<td>SIEM for data volume analysis and SPL queries</td>
+</tr>
+<tr>
+<td>Zeek</td>
+<td>Network metadata for data flow analysis</td>
+</tr>
+<tr>
+<td>Microsoft Defender for Cloud Apps</td>
+<td>CASB for cloud exfiltration</td>
+</tr>
+<tr>
+<td>Netskope</td>
+<td>Cloud DLP and exfiltration detection</td>
+</tr>
+<tr>
+<td>Suricata</td>
+<td>Network IDS for protocol anomaly detection</td>
+</tr>
+<tr>
+<td>RITA</td>
+<td>DNS exfiltration and beacon detection</td>
+</tr>
+<tr>
+<td>ExtraHop</td>
+<td>Network traffic analysis for data flow</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<ol>
+<li><strong>Cloud Storage Exfiltration</strong>: User uploads sensitive documents to personal Google Drive or Dropbox via browser.</li>
+<li><strong>DNS Tunneling</strong>: Malware exfiltrates data encoded in DNS subdomain queries to attacker-controlled nameserver.</li>
+<li><strong>HTTPS Upload</strong>: Compromised system POSTs large data blobs to C2 server over encrypted HTTPS.</li>
+<li><strong>Email Attachment Exfiltration</strong>: Insider forwards sensitive documents to personal email accounts.</li>
+<li><strong>Staging and Compression</strong>: Adversary stages data in compressed archives before slow exfiltration to avoid detection.</li>
+</ol>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>Hunt ID: TH-EXFIL-[DATE]-[SEQ]
+Exfiltration Channel: [HTTP/DNS/Email/Cloud/USB]
+Source: [Host/User]
+Destination: [Domain/IP/Service]
+Data Volume: [Bytes/MB/GB]
+Time Period: [Start - End]
+Protocol: [HTTPS/DNS/SMTP/SMB]
+Files Involved: [Count/Types]
+Risk Level: [Critical/High/Medium/Low]
+Confidence: [High/Medium/Low]</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/threat-hunting">Threat hunting</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>hunting-for-data-exfiltration-indicators</code></li>
+<li>MITRE ATT&amp;CK: T1046, T1057, T1082, T1083, T1048</li>
+<li>NIST CSF: DE.CM-01, DE.AE-02, DE.AE-07, ID.RA-05</li>
+<li>Tools: <a href="/wiki/security-tools#t-splunk">Splunk</a>, <a href="/wiki/security-tools#t-zeek">Zeek</a>, <a href="/wiki/security-tools#t-microsoft-defender-for-cloud-apps">Microsoft Defender for Cloud Apps</a>, <a href="/wiki/security-tools#t-netskope">Netskope</a>, <a href="/wiki/security-tools#t-suricata">Suricata</a>, <a href="/wiki/security-tools#t-rita">RITA</a>, <a href="/wiki/security-tools#t-extrahop">ExtraHop</a></li>
+<li><a href="/skills/hunting-for-data-exfiltration-indicators/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/hunting-for-command-and-control-beaconing">Hunting for Command and Control Beaconing</a></li><li><a href="/wiki/guides/hunting-for-unusual-network-connections">Hunting For Unusual Network Connections</a></li><li><a href="/wiki/guides/analyzing-network-traffic-of-malware">Analyzing Network Traffic of Malware</a></li><li><a href="/wiki/guides/investigating-insider-threat-indicators">Investigating Insider Threat Indicators</a></li><li><a href="/wiki/guides/hunting-for-dns-tunneling-with-zeek">Hunting for DNS Tunneling with Zeek</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

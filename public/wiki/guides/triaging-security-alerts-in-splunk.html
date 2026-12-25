@@ -1,0 +1,239 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Triaging Security Alerts in Splunk | risks.dev</title>
+<meta name="description" content="Triages security alerts in Splunk Enterprise Security by classifying severity, investigating notable events, correlating related telemetry, and making...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/triaging-security-alerts-in-splunk">
+<meta property="og:title" content="Triaging Security Alerts in Splunk | risks.dev">
+<meta property="og:description" content="Triages security alerts in Splunk Enterprise Security by classifying severity, investigating notable events, correlating related telemetry, and making...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/triaging-security-alerts-in-splunk">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/soc-operations">SOC operations</a></nav>
+<h1>Triaging Security Alerts in Splunk</h1>
+<p class="lead">Triages security alerts in Splunk Enterprise Security by classifying severity, investigating notable events, correlating related telemetry, and making escalation or closure decisions using SPL queries and the Incident Review dashboard. Use when SOC analysts face queued alerts from correlation searches, need to prioritize investigation order, or must document triage decisions for handoff to Tier 2/3 analysts.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 20, 2026: corrected a Splunk command name.</p>
+</blockquote>
+<h2 id="s-when-to-use">When to Use</h2>
+<p>Use this skill when:</p>
+<ul>
+<li>SOC Tier 1 analysts need to process the Incident Review queue in Splunk Enterprise Security (ES)</li>
+<li>Notable events require rapid severity classification and initial investigation before escalation</li>
+<li>Alert volume exceeds capacity and analysts need a systematic triage methodology</li>
+<li>Management requests metrics on alert disposition (true positive, false positive, benign)</li>
+</ul>
+<p><strong>Do not use</strong> for deep forensic investigation — escalate to Tier 2/3 after initial triage confirms malicious activity.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Splunk Enterprise Security 7.x+ with Incident Review dashboard configured</li>
+<li>CIM-normalized data sources (Windows Event Logs, firewall, proxy, endpoint)</li>
+<li>Role with <code>ess_analyst</code> capability for notable event status updates</li>
+<li>Familiarity with SPL (Search Processing Language)</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-access-incident-review-and-prioritize-queue">Step 1: Access Incident Review and Prioritize Queue</h3>
+<p>Open the Incident Review dashboard in Splunk ES. Sort notable events by urgency (calculated from severity x priority). Apply filters to focus on unassigned events:</p>
+<pre tabindex="0"><code>| `notable`
+| search status=&quot;new&quot; OR status=&quot;unassigned&quot;
+| sort - urgency
+| table _time, rule_name, src, dest, user, urgency, status
+| head 50</code></pre>
+<p>Focus on Critical and High urgency events first. Group related alerts by <code>src</code> or <code>dest</code> to identify attack chains rather than treating each alert independently.</p>
+<h3 id="s-step-2-investigate-the-notable-event-context">Step 2: Investigate the Notable Event Context</h3>
+<p>For each notable event, pivot to raw events. Example for a brute force alert:</p>
+<pre tabindex="0"><code>index=wineventlog sourcetype=&quot;WinEventLog:Security&quot; EventCode=4625
+src_ip=&quot;192.168.1.105&quot;
+earliest=-1h latest=now
+| stats count by src_ip, dest, user, status
+| where count &gt; 10
+| sort - count</code></pre>
+<p>Check if the source IP is internal (lateral movement) or external (perimeter attack). Cross-reference with asset and identity lookups:</p>
+<pre tabindex="0"><code>| `notable`
+| search rule_name=&quot;Brute Force Access Behavior Detected&quot;
+| lookup asset_lookup_by_cidr ip AS src OUTPUT category, owner, priority
+| lookup identity_lookup_expanded identity AS user OUTPUT department, managedBy
+| table _time, src, dest, user, category, owner, department</code></pre>
+<h3 id="s-step-3-correlate-across-data-sources">Step 3: Correlate Across Data Sources</h3>
+<p>Check if the same source appears in other telemetry:</p>
+<pre tabindex="0"><code>index=proxy OR index=firewall src=&quot;192.168.1.105&quot; earliest=-24h
+| stats count by index, sourcetype, action, dest_port
+| sort - count</code></pre>
+<p>Look for corroborating evidence: Did the same IP also trigger DNS anomalies, proxy blocks, or endpoint detection alerts?</p>
+<pre tabindex="0"><code>index=main sourcetype=&quot;cisco:asa&quot; src=&quot;192.168.1.105&quot; action=blocked earliest=-24h
+| timechart span=1h count by dest_port</code></pre>
+<h3 id="s-step-4-check-threat-intelligence-enrichment">Step 4: Check Threat Intelligence Enrichment</h3>
+<p>Query the threat intelligence framework for known IOCs:</p>
+<pre tabindex="0"><code>| `notable`
+| search search_name=&quot;Threat - Threat Intelligence Match - Rule&quot;
+| lookup threat_intel_by_ip ip AS src OUTPUT threat_collection, threat_description, threat_key
+| table _time, src, dest, threat_collection, threat_description, weight
+| where weight &gt;= 3</code></pre>
+<p>For domains, check against threat lists:</p>
+<pre tabindex="0"><code>| tstats count from datamodel=Web where Web.url=&quot;*evil-domain.com*&quot; by Web.src, Web.url, Web.status
+| rename Web.* AS *</code></pre>
+<h3 id="s-step-5-classify-and-disposition-the-alert">Step 5: Classify and Disposition the Alert</h3>
+<p>Update the notable event status in Incident Review:</p>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Disposition</th>
+<th>Criteria</th>
+<th>Action</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>True Positive</strong></td>
+<td>Corroborating evidence confirms malicious activity</td>
+<td>Escalate to Tier 2, create incident ticket</td>
+</tr>
+<tr>
+<td><strong>Benign True Positive</strong></td>
+<td>Alert fired correctly but activity is authorized (e.g., pen test)</td>
+<td>Close with comment, add suppression if recurring</td>
+</tr>
+<tr>
+<td><strong>False Positive</strong></td>
+<td>Alert logic matched benign behavior</td>
+<td>Close, tune correlation search, document pattern</td>
+</tr>
+<tr>
+<td><strong>Undetermined</strong></td>
+<td>Insufficient data to classify</td>
+<td>Assign to Tier 2 with investigation notes</td>
+</tr>
+</tbody></table></div>
+<p>Update via Splunk ES UI or REST API:</p>
+<pre tabindex="0"><code>| sendalert update_notable_event param.status=&quot;2&quot; param.urgency=&quot;critical&quot;
+  param.comment=&quot;Confirmed brute force from compromised workstation. Escalated to IR-2024-0431.&quot;
+  param.owner=&quot;analyst_jdoe&quot;</code></pre>
+<h3 id="s-step-6-document-triage-findings">Step 6: Document Triage Findings</h3>
+<p>Record in the notable event comment field:</p>
+<ul>
+<li>Source/destination involved</li>
+<li>Data sources examined</li>
+<li>Correlation findings (related alerts, TI matches)</li>
+<li>Disposition rationale</li>
+<li>Next steps for escalation</li>
+</ul>
+<pre tabindex="0"><code>| `notable`
+| search rule_name=&quot;Brute Force*&quot; status=&quot;closed&quot;
+| stats count by status_label, disposition
+| addcoltotals</code></pre>
+<h3 id="s-step-7-track-triage-metrics">Step 7: Track Triage Metrics</h3>
+<p>Monitor triage performance over time:</p>
+<pre tabindex="0"><code>| `notable`
+| where status_end &gt; 0
+| eval triage_time = status_end - _time
+| stats avg(triage_time) AS avg_triage_sec, median(triage_time) AS med_triage_sec,
+        count by rule_name, status_label
+| eval avg_triage_min = round(avg_triage_sec/60, 1)
+| sort - count
+| table rule_name, status_label, count, avg_triage_min</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>Notable Event</strong></td>
+<td>Splunk ES alert generated by a correlation search that meets defined risk or threshold criteria</td>
+</tr>
+<tr>
+<td><strong>Urgency</strong></td>
+<td>Calculated field combining event severity with asset/identity priority (Critical/High/Medium/Low/Informational)</td>
+</tr>
+<tr>
+<td><strong>Correlation Search</strong></td>
+<td>Scheduled SPL query that detects threat patterns and generates notable events when conditions match</td>
+</tr>
+<tr>
+<td><strong>CIM</strong></td>
+<td>Common Information Model — Splunk&#39;s normalized field naming convention enabling cross-source queries</td>
+</tr>
+<tr>
+<td><strong>Disposition</strong></td>
+<td>Final classification of an alert: true positive, false positive, benign true positive, or undetermined</td>
+</tr>
+<tr>
+<td><strong>MTTD/MTTR</strong></td>
+<td>Mean Time to Detect / Mean Time to Respond — key SOC metrics measuring detection and resolution speed</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>Splunk Enterprise Security</strong>: SIEM platform providing Incident Review dashboard, correlation searches, and risk-based alerting</li>
+<li><strong>Splunk SOAR (Phantom)</strong>: Orchestration platform for automating triage playbooks and enrichment actions</li>
+<li><strong>Asset &amp; Identity Framework</strong>: Splunk ES lookup tables mapping IPs to asset owners and users to departments for context enrichment</li>
+<li><strong>Threat Intelligence Framework</strong>: Splunk ES module ingesting STIX/TAXII feeds and matching IOCs against notable events</li>
+</ul>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<ul>
+<li><strong>Brute Force Alerts</strong>: Correlate EventCode 4625 (failed logon) with 4624 (successful logon) from same source to determine if attack succeeded</li>
+<li><strong>Malware Detection</strong>: Cross-reference endpoint AV alert with proxy logs for C2 callback confirmation</li>
+<li><strong>Data Exfiltration Alert</strong>: Check outbound data volume from DLP and proxy logs against user baseline</li>
+<li><strong>Privilege Escalation</strong>: Correlate EventCode 4672 (special privileges assigned) with 4720 (account created) from non-admin users</li>
+<li><strong>Lateral Movement</strong>: Map EventCode 4648 (explicit credential logon) across multiple destinations from single source</li>
+</ul>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>TRIAGE REPORT — Notable Event #NE-2024-08921
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+Alert:        Brute Force Access Behavior Detected
+Time:         2024-03-15 14:23:07 UTC
+Source:       192.168.1.105 (WORKSTATION-042, Finance Dept)
+Destination:  10.0.5.20 (DC-PRIMARY, Domain Controller)
+User:         jsmith (Finance Analyst)
+
+Investigation:
+  - 847 failed logons (4625) in 12 minutes from src
+  - Successful logon (4624) at 14:35:02 after brute force
+  - No proxy/DNS anomalies from src in prior 24h
+  - Source not on threat intel lists
+
+Disposition:  TRUE POSITIVE — Compromised credential
+Action:       Escalated to Tier 2, ticket IR-2024-0431 created
+              Account jsmith disabled pending password reset</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/soc-operations">SOC operations</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>triaging-security-alerts-in-splunk</code></li>
+<li>MITRE ATT&amp;CK: T1078, T1685.002, T1685.005, T1566</li>
+<li>NIST CSF: DE.CM-01, DE.AE-02, RS.MA-01, DE.AE-06</li>
+<li>Tools: <a href="/wiki/security-tools#t-splunk-enterprise-security">Splunk Enterprise Security</a>, <a href="/wiki/security-tools#t-splunk-soar-phantom">Splunk SOAR (Phantom)</a>, <a href="/wiki/security-tools#t-asset-identity-framework">Asset &amp; Identity Framework</a>, <a href="/wiki/security-tools#t-threat-intelligence-framework">Threat Intelligence Framework</a></li>
+<li><a href="/skills/triaging-security-alerts-in-splunk/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/building-detection-rule-with-splunk-spl">Building Detection Rules with Splunk SPL</a></li><li><a href="/wiki/guides/performing-alert-triage-with-elastic-siem">Performing Alert Triage with Elastic SIEM</a></li><li><a href="/wiki/guides/building-detection-rules-with-sigma">Building Detection Rules with Sigma</a></li><li><a href="/wiki/guides/building-threat-intelligence-enrichment-in-splunk">Building Threat Intelligence Enrichment in Splunk</a></li><li><a href="/wiki/guides/implementing-siem-use-cases-for-detection">Implementing SIEM Use Cases for Detection</a> <span class="badge">Authorized testing</span></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

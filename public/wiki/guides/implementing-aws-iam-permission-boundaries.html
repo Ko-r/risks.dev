@@ -1,0 +1,282 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Implementing AWS IAM Permission Boundaries | risks.dev</title>
+<meta name="description" content="Configures AWS IAM permission boundaries that cap the maximum permissions an identity-based policy can grant to a user or role, so effective...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/implementing-aws-iam-permission-boundaries">
+<meta property="og:title" content="Implementing AWS IAM Permission Boundaries | risks.dev">
+<meta property="og:description" content="Configures AWS IAM permission boundaries that cap the maximum permissions an identity-based policy can grant to a user or role, so effective...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/implementing-aws-iam-permission-boundaries">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/identity-access-management">Identity access management</a></nav>
+<h1>Implementing AWS IAM Permission Boundaries</h1>
+<p class="lead">Configures AWS IAM permission boundaries that cap the maximum permissions an identity-based policy can grant to a user or role, so effective permissions are the intersection of the identity policy and the boundary even if the policy grants AdministratorAccess. Use when letting security teams delegate IAM role and policy creation to developers for self-service while enforcing least-privilege ceilings and preventing privilege escalation.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-core-concepts">Core Concepts</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-validation-checklist">Validation Checklist</a></li><li><a href="#s-references">References</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 19, 2026: replaced a reference link that no longer works.</p>
+</blockquote>
+<h2 id="s-overview">Overview</h2>
+<p>IAM permission boundaries are an advanced AWS feature that sets the maximum permissions an identity-based policy can grant to an IAM entity (user or role). They enable centralized security teams to safely delegate IAM role and policy creation to application developers without risking privilege escalation. The effective permissions of an entity are the intersection of its identity-based policies and its permission boundary -- even if an identity policy grants <code>AdministratorAccess</code>, the permission boundary restricts it to only the allowed actions.</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When deploying or configuring implementing aws iam permission boundaries capabilities in your environment</li>
+<li>When establishing security controls aligned to compliance requirements</li>
+<li>When building or improving security architecture for this domain</li>
+<li>When conducting security assessments that require this implementation</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>AWS account with IAM administrative access</li>
+<li>Understanding of AWS IAM policy language (JSON)</li>
+<li>AWS CLI v2 configured with appropriate credentials</li>
+<li>Terraform or CloudFormation for infrastructure-as-code deployment</li>
+</ul>
+<h2 id="s-core-concepts">Core Concepts</h2>
+<h3 id="s-how-permission-boundaries-work">How Permission Boundaries Work</h3>
+<pre tabindex="0"><code>Identity-Based Policy          Permission Boundary
+(What the role CAN do)    ∩    (What the role MAY do)
+        │                              │
+        └──────────┬───────────────────┘
+                   │
+          Effective Permissions
+    (Only actions in BOTH policies)</code></pre>
+<h3 id="s-policy-evaluation-logic">Policy Evaluation Logic</h3>
+<p>AWS evaluates permissions in this order:</p>
+<ol>
+<li><strong>Explicit Deny</strong> in any policy - always wins</li>
+<li><strong>Organizations SCP</strong> - sets org-wide maximum</li>
+<li><strong>Permission Boundary</strong> - sets entity-level maximum</li>
+<li><strong>Identity-Based Policy</strong> - grants actual permissions</li>
+<li><strong>Resource-Based Policy</strong> - cross-account access (evaluated separately)</li>
+</ol>
+<p>The entity can only perform an action if ALL applicable policy types allow it.</p>
+<h3 id="s-key-use-cases">Key Use Cases</h3>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Use Case</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Developer Delegation</td>
+<td>Allow devs to create IAM roles without escalating beyond their boundary</td>
+</tr>
+<tr>
+<td>Sandbox Isolation</td>
+<td>Limit what roles can do in sandbox/dev accounts</td>
+</tr>
+<tr>
+<td>Multi-Tenant Workloads</td>
+<td>Ensure tenant-specific roles cannot access other tenants&#39; resources</td>
+</tr>
+<tr>
+<td>CI/CD Pipeline Roles</td>
+<td>Restrict automation roles to specific services</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-define-the-permission-boundary-policy">Step 1: Define the Permission Boundary Policy</h3>
+<p>Create a managed policy that defines the maximum allowed permissions:</p>
+<pre tabindex="0"><code>{
+    &quot;Version&quot;: &quot;2012-10-17&quot;,
+    &quot;Statement&quot;: [
+        {
+            &quot;Sid&quot;: &quot;AllowedServices&quot;,
+            &quot;Effect&quot;: &quot;Allow&quot;,
+            &quot;Action&quot;: [
+                &quot;s3:*&quot;,
+                &quot;dynamodb:*&quot;,
+                &quot;lambda:*&quot;,
+                &quot;logs:*&quot;,
+                &quot;cloudwatch:*&quot;,
+                &quot;sqs:*&quot;,
+                &quot;sns:*&quot;,
+                &quot;events:*&quot;,
+                &quot;states:*&quot;,
+                &quot;xray:*&quot;,
+                &quot;ec2:Describe*&quot;,
+                &quot;ec2:CreateTags&quot;,
+                &quot;sts:AssumeRole&quot;,
+                &quot;kms:Decrypt&quot;,
+                &quot;kms:GenerateDataKey&quot;,
+                &quot;kms:DescribeKey&quot;,
+                &quot;secretsmanager:GetSecretValue&quot;
+            ],
+            &quot;Resource&quot;: &quot;*&quot;
+        },
+        {
+            &quot;Sid&quot;: &quot;AllowIAMPassRole&quot;,
+            &quot;Effect&quot;: &quot;Allow&quot;,
+            &quot;Action&quot;: &quot;iam:PassRole&quot;,
+            &quot;Resource&quot;: &quot;arn:aws:iam::*:role/app-*&quot;,
+            &quot;Condition&quot;: {
+                &quot;StringEquals&quot;: {
+                    &quot;iam:PassedToService&quot;: [
+                        &quot;lambda.amazonaws.com&quot;,
+                        &quot;states.amazonaws.com&quot;
+                    ]
+                }
+            }
+        },
+        {
+            &quot;Sid&quot;: &quot;DenyBoundaryDeletion&quot;,
+            &quot;Effect&quot;: &quot;Deny&quot;,
+            &quot;Action&quot;: [
+                &quot;iam:DeletePolicy&quot;,
+                &quot;iam:DeletePolicyVersion&quot;,
+                &quot;iam:CreatePolicyVersion&quot;
+            ],
+            &quot;Resource&quot;: &quot;arn:aws:iam::*:policy/DeveloperBoundary&quot;
+        },
+        {
+            &quot;Sid&quot;: &quot;DenyBoundaryRemoval&quot;,
+            &quot;Effect&quot;: &quot;Deny&quot;,
+            &quot;Action&quot;: [
+                &quot;iam:DeleteUserPermissionsBoundary&quot;,
+                &quot;iam:DeleteRolePermissionsBoundary&quot;
+            ],
+            &quot;Resource&quot;: &quot;*&quot;
+        }
+    ]
+}</code></pre>
+<h3 id="s-step-2-create-the-developer-delegation-policy">Step 2: Create the Developer Delegation Policy</h3>
+<p>Grant developers the ability to create IAM roles, but only with the boundary attached:</p>
+<pre tabindex="0"><code>{
+    &quot;Version&quot;: &quot;2012-10-17&quot;,
+    &quot;Statement&quot;: [
+        {
+            &quot;Sid&quot;: &quot;AllowCreateRoleWithBoundary&quot;,
+            &quot;Effect&quot;: &quot;Allow&quot;,
+            &quot;Action&quot;: [
+                &quot;iam:CreateRole&quot;,
+                &quot;iam:AttachRolePolicy&quot;,
+                &quot;iam:DetachRolePolicy&quot;,
+                &quot;iam:PutRolePolicy&quot;,
+                &quot;iam:DeleteRolePolicy&quot;
+            ],
+            &quot;Resource&quot;: &quot;arn:aws:iam::*:role/app-*&quot;,
+            &quot;Condition&quot;: {
+                &quot;StringEquals&quot;: {
+                    &quot;iam:PermissionsBoundary&quot;: &quot;arn:aws:iam::*:policy/DeveloperBoundary&quot;
+                }
+            }
+        },
+        {
+            &quot;Sid&quot;: &quot;AllowCreatePolicyScoped&quot;,
+            &quot;Effect&quot;: &quot;Allow&quot;,
+            &quot;Action&quot;: [
+                &quot;iam:CreatePolicy&quot;,
+                &quot;iam:DeletePolicy&quot;,
+                &quot;iam:CreatePolicyVersion&quot;,
+                &quot;iam:DeletePolicyVersion&quot;
+            ],
+            &quot;Resource&quot;: &quot;arn:aws:iam::*:policy/app-*&quot;
+        },
+        {
+            &quot;Sid&quot;: &quot;AllowViewIAM&quot;,
+            &quot;Effect&quot;: &quot;Allow&quot;,
+            &quot;Action&quot;: [
+                &quot;iam:Get*&quot;,
+                &quot;iam:List*&quot;
+            ],
+            &quot;Resource&quot;: &quot;*&quot;
+        }
+    ]
+}</code></pre>
+<h3 id="s-step-3-attach-the-boundary">Step 3: Attach the Boundary</h3>
+<pre tabindex="0"><code># Create the boundary policy
+aws iam create-policy \
+    --policy-name DeveloperBoundary \
+    --policy-document file://developer-boundary.json
+
+# Attach boundary to an existing role
+aws iam put-role-permissions-boundary \
+    --role-name developer-role \
+    --permissions-boundary arn:aws:iam::123456789012:policy/DeveloperBoundary
+
+# Create a new role with boundary
+aws iam create-role \
+    --role-name app-lambda-executor \
+    --assume-role-policy-document file://trust-policy.json \
+    --permissions-boundary arn:aws:iam::123456789012:policy/DeveloperBoundary</code></pre>
+<h3 id="s-step-4-prevent-privilege-escalation">Step 4: Prevent Privilege Escalation</h3>
+<p>The boundary must include deny statements to prevent developers from:</p>
+<ul>
+<li>Removing the boundary from their own roles</li>
+<li>Modifying the boundary policy itself</li>
+<li>Creating roles without the boundary attached</li>
+<li>Accessing IAM services to escalate privileges</li>
+</ul>
+<h3 id="s-step-5-deploy-with-terraform">Step 5: Deploy with Terraform</h3>
+<pre tabindex="0"><code>resource &quot;aws_iam_policy&quot; &quot;developer_boundary&quot; {
+  name   = &quot;DeveloperBoundary&quot;
+  path   = &quot;/&quot;
+  policy = file(&quot;${path.module}/policies/developer-boundary.json&quot;)
+}
+
+resource &quot;aws_iam_role&quot; &quot;app_role&quot; {
+  name                 = &quot;app-lambda-executor&quot;
+  assume_role_policy   = data.aws_iam_policy_document.lambda_trust.json
+  permissions_boundary = aws_iam_policy.developer_boundary.arn
+}</code></pre>
+<h2 id="s-validation-checklist">Validation Checklist</h2>
+<ul>
+<li><input disabled="" type="checkbox"> Permission boundary policy created and reviewed by security team</li>
+<li><input disabled="" type="checkbox"> Boundary includes deny statements preventing self-modification</li>
+<li><input disabled="" type="checkbox"> Developer delegation policy requires boundary on all new roles</li>
+<li><input disabled="" type="checkbox"> Role naming convention enforced (e.g., <code>app-*</code> prefix)</li>
+<li><input disabled="" type="checkbox"> Developers tested creating roles with and without boundary (should fail without)</li>
+<li><input disabled="" type="checkbox"> Privilege escalation paths tested and blocked</li>
+<li><input disabled="" type="checkbox"> CloudTrail logging enabled for IAM API calls</li>
+<li><input disabled="" type="checkbox"> Boundary policy versioned in source control</li>
+<li><input disabled="" type="checkbox"> Automated tests validate boundary effectiveness</li>
+<li><input disabled="" type="checkbox"> Documentation provided to development teams</li>
+</ul>
+<h2 id="s-references">References</h2>
+<ul>
+<li><a href="https://docs.aws.amazon.com/IAM/latest/UserGuide/access_policies_boundaries.html" rel="nofollow noopener">AWS IAM Permission Boundaries Documentation</a></li>
+<li><a href="https://aws.amazon.com/blogs/security/when-and-where-to-use-iam-permissions-boundaries/" rel="nofollow noopener">When and Where to Use Permission Boundaries - AWS Security Blog</a></li>
+<li><a href="https://github.com/aws-samples/example-permissions-boundary" rel="nofollow noopener">AWS Example Permission Boundary - GitHub</a></li>
+<li><a href="https://docs.aws.amazon.com/IAM/latest/UserGuide/access_policies_boundaries.html" rel="nofollow noopener">AWS Prescriptive Guidance - Creating Permission Boundaries</a></li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/identity-access-management">Identity access management</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>implementing-aws-iam-permission-boundaries</code></li>
+<li>MITRE ATT&amp;CK: T1078, T1110, T1556, T1098, T1078.004</li>
+<li>NIST CSF: PR.AA-01, PR.AA-02, PR.AA-05, PR.AA-06</li>
+<li><a href="/skills/implementing-aws-iam-permission-boundaries/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/securing-aws-iam-permissions">Securing AWS IAM Permissions</a></li><li><a href="/wiki/guides/securing-aws-lambda-execution-roles">Securing AWS Lambda Execution Roles</a></li><li><a href="/wiki/guides/detecting-aws-iam-privilege-escalation">Detecting AWS IAM Privilege Escalation</a></li><li><a href="/wiki/guides/implementing-just-in-time-access-provisioning">Implementing Just-In-Time Access Provisioning</a></li><li><a href="/wiki/guides/implementing-rbac-hardening-for-kubernetes">Implementing RBAC Hardening for Kubernetes</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

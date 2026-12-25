@@ -1,0 +1,250 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Implementing Disk Encryption with BitLocker | risks.dev</title>
+<meta name="description" content="Implements full disk encryption using Microsoft BitLocker on Windows endpoints to protect data at rest from unauthorized access in case of device loss...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/implementing-disk-encryption-with-bitlocker">
+<meta property="og:title" content="Implementing Disk Encryption with BitLocker | risks.dev">
+<meta property="og:description" content="Implements full disk encryption using Microsoft BitLocker on Windows endpoints to protect data at rest from unauthorized access in case of device loss...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/implementing-disk-encryption-with-bitlocker">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/endpoint-security">Endpoint security</a></nav>
+<h1>Implementing Disk Encryption with BitLocker</h1>
+<p class="lead">Implements full disk encryption using Microsoft BitLocker on Windows endpoints to protect data at rest from unauthorized access in case of device loss or theft. Use when deploying encryption for compliance requirements, securing mobile workstations, or implementing data protection controls across the enterprise. Activates for requests involving BitLocker encryption, disk encryption, TPM configuration, or data-at-rest protection.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-pitfalls">Common Pitfalls</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 20, 2026: corrected how to turn on auto-unlock for data drives.</p>
+</blockquote>
+<h2 id="s-when-to-use">When to Use</h2>
+<p>Use this skill when:</p>
+<ul>
+<li>Encrypting Windows endpoints to protect data at rest for compliance (PCI DSS, HIPAA, GDPR)</li>
+<li>Deploying BitLocker across enterprise fleet via Intune, SCCM, or GPO</li>
+<li>Configuring TPM-based encryption with PIN or USB startup key for enhanced security</li>
+<li>Managing BitLocker recovery keys in Active Directory or Azure AD</li>
+</ul>
+<p><strong>Do not use</strong> this skill for Linux disk encryption (use LUKS/dm-crypt) or macOS (use FileVault).</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Windows 10/11 Pro, Enterprise, or Education edition</li>
+<li>TPM 2.0 chip (recommended; TPM 1.2 supported with limitations)</li>
+<li>UEFI firmware with Secure Boot enabled (recommended)</li>
+<li>Separate system partition (200 MB minimum, created automatically by Windows installer)</li>
+<li>Active Directory or Azure AD for recovery key escrow</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-verify-tpm-and-system-requirements">Step 1: Verify TPM and System Requirements</h3>
+<pre tabindex="0"><code># Check TPM status
+Get-Tpm
+# ManufacturerId, ManufacturerVersion, TpmPresent, TpmReady, TpmEnabled
+
+# Check TPM version (2.0 required for best compatibility)
+(Get-WmiObject -Namespace &quot;root\cimv2\security\microsofttpm&quot; -Class Win32_Tpm).SpecVersion
+
+# Check UEFI/Secure Boot
+Confirm-SecureBootUEFI
+# Returns True if Secure Boot is enabled
+
+# Check BitLocker readiness
+$vol = Get-BitLockerVolume -MountPoint &quot;C:&quot;
+$vol.VolumeStatus  # Should be &quot;FullyDecrypted&quot;
+$vol.ProtectionStatus  # Should be &quot;Off&quot;</code></pre>
+<h3 id="s-step-2-configure-bitlocker-gpo-settings">Step 2: Configure BitLocker GPO Settings</h3>
+<pre tabindex="0"><code>Computer Configuration → Administrative Templates → Windows Components → BitLocker Drive Encryption
+
+Operating System Drives:
+  - Require additional authentication at startup: Enabled
+    - Allow BitLocker without compatible TPM: Disabled (enforce TPM)
+    - Configure TPM startup: Allow TPM
+    - Configure TPM startup PIN: Allow startup PIN with TPM
+    - Configure TPM startup key: Allow startup key with TPM
+
+  - Choose how BitLocker-protected OS drives can be recovered: Enabled
+    - Allow data recovery agent: True
+    - Configure storage of recovery information to AD DS: Enabled
+    - Save recovery info to AD DS for OS drives: Store recovery passwords and key packages
+    - Do not enable BitLocker until recovery information is stored: Enabled
+
+  - Choose drive encryption method and cipher strength:
+    - OS drives: XTS-AES 256-bit (Windows 10 1511+)
+    - Fixed drives: XTS-AES 256-bit
+    - Removable drives: AES-CBC 256-bit (for cross-platform compatibility)
+
+Fixed Data Drives:
+  - Choose how BitLocker-protected fixed drives can be recovered: Enabled
+    - Store recovery passwords in AD DS: Enabled
+
+Removable Data Drives:
+  - Control use of BitLocker on removable drives: Enabled
+  - Configure use of passwords for removable drives: Require complexity</code></pre>
+<h3 id="s-step-3-enable-bitlocker-command-line">Step 3: Enable BitLocker - Command Line</h3>
+<pre tabindex="0"><code># Enable BitLocker with TPM-only protector (transparent to user)
+Enable-BitLocker -MountPoint &quot;C:&quot; -EncryptionMethod XtsAes256 `
+  -TpmProtector -SkipHardwareTest
+
+# Enable BitLocker with TPM + PIN (recommended for laptops)
+$pin = ConvertTo-SecureString &quot;123456&quot; -AsPlainText -Force
+Enable-BitLocker -MountPoint &quot;C:&quot; -EncryptionMethod XtsAes256 `
+  -TpmAndPinProtector -Pin $pin
+
+# Add recovery password protector
+Add-BitLockerKeyProtector -MountPoint &quot;C:&quot; -RecoveryPasswordProtector
+
+# Backup recovery key to Active Directory
+Backup-BitLockerKeyProtector -MountPoint &quot;C:&quot; `
+  -KeyProtectorId (Get-BitLockerVolume -MountPoint &quot;C:&quot;).KeyProtector[1].KeyProtectorId
+
+# Encrypt fixed data drives
+Enable-BitLocker -MountPoint &quot;D:&quot; -EncryptionMethod XtsAes256 `
+  -RecoveryPasswordProtector
+
+# Unlock the data drive automatically (the Windows drive must be encrypted first)
+Enable-BitLockerAutoUnlock -MountPoint &quot;D:&quot;</code></pre>
+<h3 id="s-step-4-deploy-via-intune-enterprise">Step 4: Deploy via Intune (Enterprise)</h3>
+<pre tabindex="0"><code>Intune → Endpoint Security → Disk encryption → Create Profile
+
+Platform: Windows 10 and later
+Profile: BitLocker
+
+Settings:
+  BitLocker base settings:
+    - Encryption for operating system drives: Require
+    - Encryption for fixed data drives: Require
+    - Encryption for removable data drives: Require
+
+  Operating system drive settings:
+    - Additional authentication at startup: Require
+    - TPM startup: Allowed
+    - TPM startup PIN: Required (for high-security endpoints)
+    - Encryption method: XTS-AES 256-bit
+    - Recovery: Escrow to Azure AD
+
+  Fixed drive settings:
+    - Encryption method: XTS-AES 256-bit
+    - Recovery: Escrow to Azure AD
+
+  Assign to: All managed Windows devices (or specific groups)</code></pre>
+<h3 id="s-step-5-manage-recovery-keys">Step 5: Manage Recovery Keys</h3>
+<pre tabindex="0"><code># View recovery key on local system
+(Get-BitLockerVolume -MountPoint &quot;C:&quot;).KeyProtector |
+  Where-Object {$_.KeyProtectorType -eq &quot;RecoveryPassword&quot;} |
+  Select-Object KeyProtectorId, RecoveryPassword
+
+# Retrieve recovery key from Active Directory (requires RSAT)
+Get-ADObject -Filter {objectClass -eq &quot;msFVE-RecoveryInformation&quot;} `
+  -SearchBase &quot;CN=COMPUTER01,OU=Workstations,DC=corp,DC=example,DC=com&quot; `
+  -Properties msFVE-RecoveryPassword |
+  Select-Object -ExpandProperty msFVE-RecoveryPassword
+
+# Retrieve recovery key from Azure AD
+# Azure Portal → Azure AD → Devices → [device] → BitLocker keys
+# Or via Microsoft Graph API:
+# GET /devices/{id}/bitlockerRecoveryKeys</code></pre>
+<h3 id="s-step-6-monitor-encryption-status">Step 6: Monitor Encryption Status</h3>
+<pre tabindex="0"><code># Check encryption status across fleet
+manage-bde -status C:
+
+# Expected output for encrypted drive:
+#   Conversion Status: Fully Encrypted
+#   Percentage Encrypted: 100.0%
+#   Encryption Method: XTS-AES 256
+#   Protection Status: Protection On
+#   Key Protectors: TPM, Numerical Password
+
+# PowerShell compliance check
+$vol = Get-BitLockerVolume -MountPoint &quot;C:&quot;
+if ($vol.ProtectionStatus -eq &quot;On&quot; -and $vol.VolumeStatus -eq &quot;FullyEncrypted&quot;) {
+    Write-Host &quot;COMPLIANT: BitLocker enabled and fully encrypted&quot;
+} else {
+    Write-Host &quot;NON-COMPLIANT: BitLocker status - Protection: $($vol.ProtectionStatus), Volume: $($vol.VolumeStatus)&quot;
+}</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>TPM (Trusted Platform Module)</strong></td>
+<td>Hardware security chip that stores BitLocker encryption keys and provides measured boot integrity</td>
+</tr>
+<tr>
+<td><strong>XTS-AES 256</strong></td>
+<td>Encryption cipher used by BitLocker; XTS mode provides better protection for disk encryption than CBC</td>
+</tr>
+<tr>
+<td><strong>Recovery Key</strong></td>
+<td>48-digit numerical password used to unlock BitLocker-encrypted drive when TPM authentication fails</td>
+</tr>
+<tr>
+<td><strong>Key Protector</strong></td>
+<td>Method used to unlock BitLocker (TPM, TPM+PIN, recovery password, startup key, smart card)</td>
+</tr>
+<tr>
+<td><strong>Used Space Only Encryption</strong></td>
+<td>Encrypts only sectors containing data; faster initial encryption but may leave remnant data in free space</td>
+</tr>
+<tr>
+<td><strong>Full Disk Encryption</strong></td>
+<td>Encrypts entire volume including free space; slower but more secure for drives that previously contained data</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>BitLocker (built-in)</strong>: Windows full disk encryption feature</li>
+<li><strong>manage-bde.exe</strong>: Command-line BitLocker management tool</li>
+<li><strong>BitLocker Recovery Password Viewer</strong>: RSAT tool for viewing recovery keys in Active Directory</li>
+<li><strong>MBAM (Microsoft BitLocker Administration and Monitoring)</strong>: Enterprise BitLocker management (legacy, replaced by Intune)</li>
+<li><strong>Microsoft Intune</strong>: Cloud-based BitLocker policy deployment and recovery key management</li>
+</ul>
+<h2 id="s-common-pitfalls">Common Pitfalls</h2>
+<ul>
+<li><strong>Not escrowing recovery keys before encryption</strong>: If recovery keys are not saved to AD/Azure AD before encryption, they may be permanently lost if the TPM fails.</li>
+<li><strong>Using TPM-only without PIN</strong>: TPM-only mode is transparent but vulnerable to cold boot attacks and evil maid attacks. Add a startup PIN for laptops leaving the office.</li>
+<li><strong>Encrypting used space only on repurposed drives</strong>: If a drive previously contained sensitive data, &quot;used space only&quot; encryption leaves deleted data unencrypted in free space. Use full disk encryption for repurposed drives.</li>
+<li><strong>Forgetting removable drives</strong>: USB drives and external disks are common data loss vectors. Enforce BitLocker To Go for removable media.</li>
+<li><strong>No pre-provisioning for SCCM deployments</strong>: Pre-provision BitLocker during OSD task sequence to encrypt before OS deployment, avoiding the lengthy post-deployment encryption process.</li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/endpoint-security">Endpoint security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>implementing-disk-encryption-with-bitlocker</code></li>
+<li>MITRE ATT&amp;CK: T1055, T1547, T1059, T1036, T1573</li>
+<li>NIST CSF: PR.PS-01, PR.PS-02, DE.CM-01, PR.IR-01</li>
+<li>Tools: <a href="/wiki/security-tools#t-bitlocker-built-in">BitLocker (built-in)</a>, <a href="/wiki/security-tools#t-manage-bde-exe">manage-bde.exe</a>, <a href="/wiki/security-tools#t-bitlocker-recovery-password-viewer">BitLocker Recovery Password Viewer</a>, <a href="/wiki/security-tools#t-mbam-microsoft-bitlocker-administration-and-monitoring">MBAM (Microsoft BitLocker Administration and Monitoring)</a>, <a href="/wiki/security-tools#t-microsoft-intune">Microsoft Intune</a></li>
+<li><a href="/skills/implementing-disk-encryption-with-bitlocker/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/validating-tpm-measured-boot-attestation">Validating TPM Measured Boot and Attestation</a></li><li><a href="/wiki/guides/implementing-endpoint-dlp-controls">Implementing Endpoint DLP Controls</a></li><li><a href="/wiki/guides/configuring-windows-defender-advanced-settings">Configuring Windows Defender Advanced Settings</a></li><li><a href="/wiki/guides/configuring-windows-event-logging-for-detection">Configuring Windows Event Logging for Detection</a></li><li><a href="/wiki/guides/hardening-windows-endpoint-with-cis-benchmark">Hardening Windows Endpoint with CIS Benchmark</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

@@ -1,0 +1,366 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Detecting AWS GuardDuty Findings Automation | risks.dev</title>
+<meta name="description" content="Build automated AWS GuardDuty finding response pipelines using EventBridge and Lambda to trigger real-time incident response, automatically quarantine...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/detecting-aws-guardduty-findings-automation">
+<meta property="og:title" content="Detecting AWS GuardDuty Findings Automation | risks.dev">
+<meta property="og:description" content="Build automated AWS GuardDuty finding response pipelines using EventBridge and Lambda to trigger real-time incident response, automatically quarantine...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/detecting-aws-guardduty-findings-automation">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/cloud-security">Cloud security</a></nav>
+<h1>Detecting AWS GuardDuty Findings Automation</h1>
+<p class="lead">Build automated AWS GuardDuty finding response pipelines using EventBridge and Lambda to trigger real-time incident response, automatically quarantine compromised resources, and route security notifications. Use when designing automated remediation playbooks for GuardDuty findings across VPC Flow Logs, CloudTrail, DNS, EKS, or S3 data events, or when reducing mean time to respond to cloud threats.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-enable-guardduty">Enable GuardDuty</a></li><li><a href="#s-eventbridge-rule-configuration">EventBridge Rule Configuration</a></li><li><a href="#s-lambda-automated-response-functions">Lambda Automated Response Functions</a></li><li><a href="#s-terraform-deployment">Terraform Deployment</a></li><li><a href="#s-finding-categories">Finding Categories</a></li><li><a href="#s-multi-account-setup">Multi-Account Setup</a></li><li><a href="#s-references">References</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 19, 2026: corrected AWS options that would be rejected.</p>
+</blockquote>
+<h2 id="s-overview">Overview</h2>
+<p>Amazon GuardDuty is a threat detection service that continuously monitors AWS accounts for malicious activity and unauthorized behavior. By integrating GuardDuty with Amazon EventBridge and AWS Lambda, security teams achieve automated, real-time responses to threats, reducing mean time to response (MTTR) from hours to seconds. GuardDuty analyzes VPC Flow Logs, CloudTrail management and data events, DNS logs, EKS audit logs, and S3 data events.</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When investigating security incidents that require detecting aws guardduty findings automation</li>
+<li>When building detection rules or threat hunting queries for this domain</li>
+<li>When SOC analysts need structured procedures for this analysis type</li>
+<li>When validating security monitoring coverage for related attack techniques</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>AWS account with GuardDuty enabled</li>
+<li>IAM roles for Lambda execution</li>
+<li>EventBridge configured for GuardDuty events</li>
+<li>SNS topic for security notifications</li>
+<li>Security Hub integration (recommended)</li>
+</ul>
+<h2 id="s-enable-guardduty">Enable GuardDuty</h2>
+<pre tabindex="0"><code># Enable GuardDuty
+aws guardduty create-detector --enable --finding-publishing-frequency FIFTEEN_MINUTES
+
+# Enable additional protection features
+aws guardduty update-detector \
+  --detector-id DETECTOR_ID \
+  --features '[
+    {&quot;Name&quot;: &quot;S3_DATA_EVENTS&quot;, &quot;Status&quot;: &quot;ENABLED&quot;},
+    {&quot;Name&quot;: &quot;EKS_AUDIT_LOGS&quot;, &quot;Status&quot;: &quot;ENABLED&quot;},
+    {&quot;Name&quot;: &quot;EBS_MALWARE_PROTECTION&quot;, &quot;Status&quot;: &quot;ENABLED&quot;},
+    {&quot;Name&quot;: &quot;RUNTIME_MONITORING&quot;, &quot;Status&quot;: &quot;ENABLED&quot;}
+  ]'</code></pre>
+<h2 id="s-eventbridge-rule-configuration">EventBridge Rule Configuration</h2>
+<h3 id="s-rule-for-high-severity-findings">Rule for high-severity findings</h3>
+<pre tabindex="0"><code>{
+  &quot;source&quot;: [&quot;aws.guardduty&quot;],
+  &quot;detail-type&quot;: [&quot;GuardDuty Finding&quot;],
+  &quot;detail&quot;: {
+    &quot;severity&quot;: [{&quot;numeric&quot;: [&quot;&gt;=&quot;, 7.0]}]
+  }
+}</code></pre>
+<h3 id="s-create-eventbridge-rule-via-cli">Create EventBridge rule via CLI</h3>
+<pre tabindex="0"><code>aws events put-rule \
+  --name &quot;guardduty-high-severity&quot; \
+  --event-pattern '{
+    &quot;source&quot;: [&quot;aws.guardduty&quot;],
+    &quot;detail-type&quot;: [&quot;GuardDuty Finding&quot;],
+    &quot;detail&quot;: {
+      &quot;severity&quot;: [{&quot;numeric&quot;: [&quot;&gt;=&quot;, 7.0]}]
+    }
+  }'
+
+aws events put-targets \
+  --rule &quot;guardduty-high-severity&quot; \
+  --targets &quot;Id&quot;=&quot;lambda-handler&quot;,&quot;Arn&quot;=&quot;arn:aws:lambda:us-east-1:123456789012:function:guardduty-response&quot;</code></pre>
+<h2 id="s-lambda-automated-response-functions">Lambda Automated Response Functions</h2>
+<h3 id="s-ec2-instance-isolation">EC2 Instance Isolation</h3>
+<pre tabindex="0"><code>import boto3
+import json
+import os
+
+ec2 = boto3.client('ec2')
+sns = boto3.client('sns')
+
+QUARANTINE_SG = os.environ.get('QUARANTINE_SECURITY_GROUP')
+SNS_TOPIC = os.environ.get('SNS_TOPIC_ARN')
+
+def lambda_handler(event, context):
+    finding = event['detail']
+    finding_type = finding['type']
+    severity = finding['severity']
+    account_id = finding['accountId']
+    region = finding['region']
+
+    # Extract resource information
+    resource = finding.get('resource', {})
+    resource_type = resource.get('resourceType', '')
+
+    if resource_type == 'Instance':
+        instance_id = resource['instanceDetails']['instanceId']
+        instance_tags = {t['key']: t['value']
+                        for t in resource['instanceDetails'].get('tags', [])}
+
+        # Skip if already quarantined
+        if instance_tags.get('SecurityStatus') == 'Quarantined':
+            return {'statusCode': 200, 'body': 'Already quarantined'}
+
+        # Get current security groups for forensics
+        instance = ec2.describe_instances(InstanceIds=[instance_id])
+        current_sgs = [sg['GroupId'] for sg in
+                       instance['Reservations'][0]['Instances'][0]['SecurityGroups']]
+
+        # Tag instance with finding info and original SGs
+        ec2.create_tags(
+            Resources=[instance_id],
+            Tags=[
+                {'Key': 'SecurityStatus', 'Value': 'Quarantined'},
+                {'Key': 'GuardDutyFinding', 'Value': finding_type},
+                {'Key': 'OriginalSecurityGroups', 'Value': ','.join(current_sgs)},
+                {'Key': 'QuarantineTime', 'Value': finding['updatedAt']}
+            ]
+        )
+
+        # Move to quarantine security group (blocks all traffic)
+        if QUARANTINE_SG:
+            ec2.modify_instance_attribute(
+                InstanceId=instance_id,
+                Groups=[QUARANTINE_SG]
+            )
+
+        # Create EBS snapshots for forensics
+        volumes = ec2.describe_volumes(
+            Filters=[{'Name': 'attachment.instance-id', 'Values': [instance_id]}]
+        )
+        for vol in volumes['Volumes']:
+            ec2.create_snapshot(
+                VolumeId=vol['VolumeId'],
+                Description=f'GuardDuty forensic snapshot - {finding_type}',
+                TagSpecifications=[{
+                    'ResourceType': 'snapshot',
+                    'Tags': [
+                        {'Key': 'Purpose', 'Value': 'ForensicCapture'},
+                        {'Key': 'SourceInstance', 'Value': instance_id},
+                        {'Key': 'FindingType', 'Value': finding_type}
+                    ]
+                }]
+            )
+
+        # Notify security team
+        sns.publish(
+            TopicArn=SNS_TOPIC,
+            Subject=f'[GuardDuty] {finding_type} - Instance {instance_id} Quarantined',
+            Message=json.dumps({
+                'action': 'instance_quarantined',
+                'instance_id': instance_id,
+                'finding_type': finding_type,
+                'severity': severity,
+                'account': account_id,
+                'region': region,
+                'original_security_groups': current_sgs,
+                'description': finding.get('description', '')
+            }, indent=2)
+        )
+
+        return {
+            'statusCode': 200,
+            'body': f'Instance {instance_id} quarantined and snapshots created'
+        }
+
+    return {'statusCode': 200, 'body': 'Non-EC2 finding processed'}</code></pre>
+<h3 id="s-iam-credential-compromise-response">IAM Credential Compromise Response</h3>
+<pre tabindex="0"><code>import boto3
+import json
+import os
+
+iam = boto3.client('iam')
+sns = boto3.client('sns')
+
+SNS_TOPIC = os.environ.get('SNS_TOPIC_ARN')
+
+def lambda_handler(event, context):
+    finding = event['detail']
+    finding_type = finding['type']
+
+    if 'IAMUser' not in finding_type and 'UnauthorizedAccess' not in finding_type:
+        return {'statusCode': 200, 'body': 'Not an IAM finding'}
+
+    resource = finding.get('resource', {})
+    access_key_details = resource.get('accessKeyDetails', {})
+    user_name = access_key_details.get('userName', '')
+    access_key_id = access_key_details.get('accessKeyId', '')
+
+    if not user_name:
+        return {'statusCode': 200, 'body': 'No user identified'}
+
+    actions_taken = []
+
+    # Deactivate the compromised access key
+    if access_key_id and access_key_id != 'GeneratedFindingAccessKeyId':
+        try:
+            iam.update_access_key(
+                UserName=user_name,
+                AccessKeyId=access_key_id,
+                Status='Inactive'
+            )
+            actions_taken.append(f'Deactivated access key {access_key_id}')
+        except Exception as e:
+            actions_taken.append(f'Failed to deactivate key: {str(e)}')
+
+    # Attach deny-all policy to user
+    deny_policy = {
+        &quot;Version&quot;: &quot;2012-10-17&quot;,
+        &quot;Statement&quot;: [{
+            &quot;Effect&quot;: &quot;Deny&quot;,
+            &quot;Action&quot;: &quot;*&quot;,
+            &quot;Resource&quot;: &quot;*&quot;
+        }]
+    }
+
+    try:
+        iam.put_user_policy(
+            UserName=user_name,
+            PolicyName='GuardDuty-DenyAll-Quarantine',
+            PolicyDocument=json.dumps(deny_policy)
+        )
+        actions_taken.append(f'Applied deny-all policy to {user_name}')
+    except Exception as e:
+        actions_taken.append(f'Failed to apply deny policy: {str(e)}')
+
+    # Notify
+    sns.publish(
+        TopicArn=SNS_TOPIC,
+        Subject=f'[GuardDuty] IAM Compromise - {user_name}',
+        Message=json.dumps({
+            'finding_type': finding_type,
+            'user': user_name,
+            'access_key': access_key_id,
+            'actions_taken': actions_taken,
+            'severity': finding['severity']
+        }, indent=2)
+    )
+
+    return {'statusCode': 200, 'body': json.dumps(actions_taken)}</code></pre>
+<h2 id="s-terraform-deployment">Terraform Deployment</h2>
+<pre tabindex="0"><code>resource &quot;aws_guardduty_detector&quot; &quot;main&quot; {
+  enable = true
+  finding_publishing_frequency = &quot;FIFTEEN_MINUTES&quot;
+
+  datasources {
+    s3_logs { enable = true }
+    kubernetes { audit_logs { enable = true } }
+    malware_protection {
+      scan_ec2_instance_with_findings {
+        ebs_volumes { enable = true }
+      }
+    }
+  }
+}
+
+resource &quot;aws_cloudwatch_event_rule&quot; &quot;guardduty_high&quot; {
+  name        = &quot;guardduty-high-severity&quot;
+  description = &quot;GuardDuty high severity findings&quot;
+
+  event_pattern = jsonencode({
+    source      = [&quot;aws.guardduty&quot;]
+    detail-type = [&quot;GuardDuty Finding&quot;]
+    detail = {
+      severity = [{ numeric = [&quot;&gt;=&quot;, 7.0] }]
+    }
+  })
+}
+
+resource &quot;aws_cloudwatch_event_target&quot; &quot;lambda&quot; {
+  rule = aws_cloudwatch_event_rule.guardduty_high.name
+  arn  = aws_lambda_function.guardduty_response.arn
+}</code></pre>
+<h2 id="s-finding-categories">Finding Categories</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Category</th>
+<th>Severity Range</th>
+<th>Examples</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Backdoor</td>
+<td>5.0 - 8.0</td>
+<td>Backdoor:EC2/C&amp;CActivity</td>
+</tr>
+<tr>
+<td>CryptoCurrency</td>
+<td>5.0 - 8.0</td>
+<td>CryptoCurrency:EC2/BitcoinTool</td>
+</tr>
+<tr>
+<td>Trojan</td>
+<td>5.0 - 8.0</td>
+<td>Trojan:EC2/BlackholeTraffic</td>
+</tr>
+<tr>
+<td>UnauthorizedAccess</td>
+<td>5.0 - 8.0</td>
+<td>UnauthorizedAccess:IAMUser/ConsoleLogin</td>
+</tr>
+<tr>
+<td>Recon</td>
+<td>2.0 - 5.0</td>
+<td>Recon:EC2/PortProbeUnprotected</td>
+</tr>
+<tr>
+<td>Persistence</td>
+<td>5.0 - 8.0</td>
+<td>Persistence:IAMUser/AnomalousBehavior</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-multi-account-setup">Multi-Account Setup</h2>
+<pre tabindex="0"><code># Designate GuardDuty administrator
+aws guardduty enable-organization-admin-account \
+  --admin-account-id 111111111111
+
+# Auto-enable for new accounts
+aws guardduty update-organization-configuration \
+  --detector-id DETECTOR_ID \
+  --auto-enable</code></pre>
+<h2 id="s-references">References</h2>
+<ul>
+<li>AWS GuardDuty Best Practices: <a href="https://aws.github.io/aws-security-services-best-practices/guides/guardduty/" rel="nofollow noopener">https://aws.github.io/aws-security-services-best-practices/guides/guardduty/</a></li>
+<li>EventBridge Integration: <a href="https://docs.aws.amazon.com/guardduty/latest/ug/guardduty_findings_eventbridge.html" rel="nofollow noopener">https://docs.aws.amazon.com/guardduty/latest/ug/guardduty_findings_eventbridge.html</a></li>
+<li>GuardDuty Finding Types Reference</li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/cloud-security">Cloud security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>detecting-aws-guardduty-findings-automation</code></li>
+<li>MITRE ATT&amp;CK: T1078.004, T1496, T1580, T1530, T1110</li>
+<li>NIST CSF: PR.IR-01, ID.AM-08, GV.SC-06, DE.CM-01</li>
+<li><a href="/skills/detecting-aws-guardduty-findings-automation/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/securing-aws-lambda-execution-roles">Securing AWS Lambda Execution Roles</a></li><li><a href="/wiki/guides/performing-serverless-function-security-review">Performing Serverless Function Security Review</a></li><li><a href="/wiki/guides/detecting-s3-data-exfiltration-attempts">Detecting S3 Data Exfiltration Attempts</a></li><li><a href="/wiki/guides/detecting-compromised-cloud-credentials">Detecting Compromised Cloud Credentials</a></li><li><a href="/wiki/guides/performing-cloud-native-threat-hunting-with-aws-detective">Performing Cloud-Native Threat Hunting with AWS Detective</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

@@ -1,0 +1,478 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Implementing Cloud DLP for Data Protection | risks.dev</title>
+<meta name="description" content="Implement cloud DLP using Amazon Macie, Google Cloud DLP API, Microsoft Purview, Azure Information Protection, and Nightfall AI to discover, classify,...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/implementing-cloud-dlp-for-data-protection">
+<meta property="og:title" content="Implementing Cloud DLP for Data Protection | risks.dev">
+<meta property="og:description" content="Implement cloud DLP using Amazon Macie, Google Cloud DLP API, Microsoft Purview, Azure Information Protection, and Nightfall AI to discover, classify,...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/implementing-cloud-dlp-for-data-protection">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/cloud-security">Cloud security</a></nav>
+<h1>Implementing Cloud DLP for Data Protection</h1>
+<p class="lead">Implement cloud DLP using Amazon Macie, Google Cloud DLP API, Microsoft Purview, Azure Information Protection, and Nightfall AI to discover, classify, label, de-identify, and protect sensitive data (PII, PHI, financial data) across cloud storage, databases, and pipelines. Use for GDPR/HIPAA/PCI DSS data-discovery, cloud data governance, or CI/CD DLP scanning; not for endpoint, email, or network-level DLP.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 20, 2026: replaced cloud commands that don&#39;t exist with the current ones; replaced Google Cloud commands and options that don&#39;t exist with the current ones; corrected Microsoft Purview commands that used options and line endings PowerShell doesn&#39;t accept.</p>
+</blockquote>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When compliance frameworks (GDPR, HIPAA, PCI DSS) require automated sensitive data discovery and protection</li>
+<li>When building data governance programs that classify and label data across cloud storage</li>
+<li>When implementing data loss prevention controls for cloud-based data pipelines</li>
+<li>When auditing cloud environments for unprotected sensitive data (PII, PHI, financial data)</li>
+<li>When integrating DLP scanning into CI/CD pipelines to prevent sensitive data from reaching production</li>
+</ul>
+<p><strong>Do not use</strong> for endpoint DLP (use Microsoft Purview or Symantec DLP agents), for email DLP (use Microsoft 365 DLP or Google Workspace DLP), or for network-level data exfiltration prevention (use VPC endpoint policies and network firewalls).</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Amazon Macie enabled with appropriate S3 bucket permissions</li>
+<li>Google Cloud DLP API enabled (<code>gcloud services enable dlp.googleapis.com</code>)</li>
+<li>Azure Information Protection or Microsoft Purview configured</li>
+<li>IAM permissions for DLP service administration and data access</li>
+<li>Knowledge of data sensitivity categories relevant to the organization (PII, PHI, PCI, proprietary)</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-deploy-amazon-macie-for-s3-data-discovery">Step 1: Deploy Amazon Macie for S3 Data Discovery</h3>
+<p>Enable Macie and configure automated sensitive data discovery jobs for S3 buckets.</p>
+<pre tabindex="0"><code># Enable Amazon Macie
+aws macie2 enable-macie
+
+# List all S3 buckets Macie can scan
+aws macie2 describe-buckets \
+  --query 'buckets[*].[bucketName,classifiableSizeInBytes,unclassifiableObjectCount.total]' \
+  --output table
+
+# Create a classification job for specific buckets
+aws macie2 create-classification-job \
+  --job-type SCHEDULED \
+  --name &quot;weekly-pii-scan&quot; \
+  --schedule-frequency '{&quot;weeklySchedule&quot;:{&quot;dayOfWeek&quot;:&quot;MONDAY&quot;}}' \
+  --s3-job-definition '{
+    &quot;bucketDefinitions&quot;: [{
+      &quot;accountId&quot;: &quot;ACCOUNT_ID&quot;,
+      &quot;buckets&quot;: [&quot;customer-data-bucket&quot;, &quot;analytics-data-lake&quot;, &quot;backup-bucket&quot;]
+    }],
+    &quot;scoping&quot;: {
+      &quot;includes&quot;: {
+        &quot;and&quot;: [{
+          &quot;simpleScopeTerm&quot;: {
+            &quot;key&quot;: &quot;OBJECT_EXTENSION&quot;,
+            &quot;values&quot;: [&quot;csv&quot;, &quot;json&quot;, &quot;parquet&quot;, &quot;txt&quot;, &quot;xlsx&quot;],
+            &quot;comparator&quot;: &quot;EQ&quot;
+          }
+        }]
+      }
+    }
+  }' \
+  --managed-data-identifier-ids '[&quot;SSN&quot;,&quot;CREDIT_CARD_NUMBER&quot;,&quot;EMAIL_ADDRESS&quot;,&quot;AWS_CREDENTIALS&quot;,&quot;PHONE_NUMBER&quot;]'
+
+# Create custom data identifier for internal employee IDs
+aws macie2 create-custom-data-identifier \
+  --name &quot;EmployeeID&quot; \
+  --regex &quot;EMP-[0-9]{6}&quot; \
+  --description &quot;Internal employee ID format&quot;
+
+# Check job status and results
+aws macie2 list-classification-jobs \
+  --query 'items[*].[name,jobStatus,statistics.approximateNumberOfObjectsToProcess]' \
+  --output table</code></pre>
+<h3 id="s-step-2-configure-google-cloud-dlp-api-for-data-inspection">Step 2: Configure Google Cloud DLP API for Data Inspection</h3>
+<p>Use Google Cloud DLP to inspect and de-identify sensitive data across GCP resources.</p>
+<pre tabindex="0"><code># Inspect a Cloud Storage bucket for sensitive data
+# (gcloud has no command to create inspection jobs, so this calls the API)
+cat &gt; dlp-bucket-job.json &lt;&lt; 'EOF'
+{
+  &quot;inspectJob&quot;: {
+    &quot;storageConfig&quot;: {
+      &quot;cloudStorageOptions&quot;: {&quot;fileSet&quot;: {&quot;url&quot;: &quot;gs://sensitive-data-bucket/data/*.csv&quot;}}
+    },
+    &quot;inspectConfig&quot;: {
+      &quot;infoTypes&quot;: [
+        {&quot;name&quot;: &quot;PHONE_NUMBER&quot;},
+        {&quot;name&quot;: &quot;EMAIL_ADDRESS&quot;},
+        {&quot;name&quot;: &quot;CREDIT_CARD_NUMBER&quot;},
+        {&quot;name&quot;: &quot;US_SOCIAL_SECURITY_NUMBER&quot;}
+      ],
+      &quot;minLikelihood&quot;: &quot;LIKELY&quot;
+    }
+  }
+}
+EOF
+
+curl -X POST &quot;https://dlp.googleapis.com/v2/projects/PROJECT_ID/locations/global/dlpJobs&quot; \
+  -H &quot;Authorization: Bearer $(gcloud auth print-access-token)&quot; \
+  -H &quot;x-goog-user-project: PROJECT_ID&quot; \
+  -H &quot;Content-Type: application/json&quot; \
+  -d @dlp-bucket-job.json
+
+# Create an inspection job for BigQuery
+cat &gt; dlp-job.json &lt;&lt; 'EOF'
+{
+  &quot;inspectJob&quot;: {
+    &quot;storageConfig&quot;: {
+      &quot;bigQueryOptions&quot;: {
+        &quot;tableReference&quot;: {
+          &quot;projectId&quot;: &quot;PROJECT_ID&quot;,
+          &quot;datasetId&quot;: &quot;customer_data&quot;,
+          &quot;tableId&quot;: &quot;transactions&quot;
+        },
+        &quot;sampleMethod&quot;: &quot;RANDOM_START&quot;,
+        &quot;rowsLimit&quot;: 10000
+      }
+    },
+    &quot;inspectConfig&quot;: {
+      &quot;infoTypes&quot;: [
+        {&quot;name&quot;: &quot;CREDIT_CARD_NUMBER&quot;},
+        {&quot;name&quot;: &quot;US_SOCIAL_SECURITY_NUMBER&quot;},
+        {&quot;name&quot;: &quot;EMAIL_ADDRESS&quot;},
+        {&quot;name&quot;: &quot;PHONE_NUMBER&quot;},
+        {&quot;name&quot;: &quot;PERSON_NAME&quot;}
+      ],
+      &quot;minLikelihood&quot;: &quot;LIKELY&quot;,
+      &quot;limits&quot;: {&quot;maxFindingsPerRequest&quot;: 1000}
+    },
+    &quot;actions&quot;: [{
+      &quot;saveFindings&quot;: {
+        &quot;outputConfig&quot;: {
+          &quot;table&quot;: {
+            &quot;projectId&quot;: &quot;PROJECT_ID&quot;,
+            &quot;datasetId&quot;: &quot;dlp_results&quot;,
+            &quot;tableId&quot;: &quot;findings&quot;
+          }
+        }
+      }
+    }]
+  }
+}
+EOF
+
+curl -X POST &quot;https://dlp.googleapis.com/v2/projects/PROJECT_ID/locations/global/dlpJobs&quot; \
+  -H &quot;Authorization: Bearer $(gcloud auth print-access-token)&quot; \
+  -H &quot;x-goog-user-project: PROJECT_ID&quot; \
+  -H &quot;Content-Type: application/json&quot; \
+  -d @dlp-job.json</code></pre>
+<h3 id="s-step-3-implement-data-de-identification-with-cloud-dlp">Step 3: Implement Data De-identification with Cloud DLP</h3>
+<p>Configure de-identification transforms to mask, tokenize, or redact sensitive data.</p>
+<pre tabindex="0"><code># deidentify_pipeline.py - De-identify sensitive data using Google Cloud DLP
+from google.cloud import dlp_v2
+
+def deidentify_data(project_id, text):
+    &quot;&quot;&quot;De-identify PII in text using Cloud DLP.&quot;&quot;&quot;
+    client = dlp_v2.DlpServiceClient()
+
+    inspect_config = {
+        &quot;info_types&quot;: [
+            {&quot;name&quot;: &quot;EMAIL_ADDRESS&quot;},
+            {&quot;name&quot;: &quot;PHONE_NUMBER&quot;},
+            {&quot;name&quot;: &quot;CREDIT_CARD_NUMBER&quot;},
+            {&quot;name&quot;: &quot;US_SOCIAL_SECURITY_NUMBER&quot;},
+        ],
+        &quot;min_likelihood&quot;: dlp_v2.Likelihood.LIKELY,
+    }
+
+    deidentify_config = {
+        &quot;info_type_transformations&quot;: {
+            &quot;transformations&quot;: [
+                {
+                    &quot;info_types&quot;: [{&quot;name&quot;: &quot;EMAIL_ADDRESS&quot;}],
+                    &quot;primitive_transformation&quot;: {
+                        &quot;character_mask_config&quot;: {
+                            &quot;masking_character&quot;: &quot;*&quot;,
+                            &quot;number_to_mask&quot;: 0,
+                            &quot;characters_to_ignore&quot;: [
+                                {&quot;common_characters_to_ignore&quot;: &quot;PUNCTUATION&quot;}
+                            ],
+                        }
+                    },
+                },
+                {
+                    &quot;info_types&quot;: [{&quot;name&quot;: &quot;CREDIT_CARD_NUMBER&quot;}],
+                    &quot;primitive_transformation&quot;: {
+                        &quot;crypto_replace_ffx_fpe_config&quot;: {
+                            &quot;crypto_key&quot;: {
+                                &quot;kms_wrapped&quot;: {
+                                    &quot;wrapped_key&quot;: &quot;WRAPPED_KEY_BASE64&quot;,
+                                    &quot;crypto_key_name&quot;: &quot;projects/PROJECT/locations/global/keyRings/dlp/cryptoKeys/tokenization&quot;,
+                                }
+                            },
+                            &quot;common_alphabet&quot;: &quot;NUMERIC&quot;,
+                        }
+                    },
+                },
+                {
+                    &quot;info_types&quot;: [{&quot;name&quot;: &quot;US_SOCIAL_SECURITY_NUMBER&quot;}],
+                    &quot;primitive_transformation&quot;: {
+                        &quot;redact_config&quot;: {}
+                    },
+                },
+            ]
+        }
+    }
+
+    item = {&quot;value&quot;: text}
+    parent = f&quot;projects/{project_id}/locations/global&quot;
+
+    response = client.deidentify_content(
+        request={
+            &quot;parent&quot;: parent,
+            &quot;deidentify_config&quot;: deidentify_config,
+            &quot;inspect_config&quot;: inspect_config,
+            &quot;item&quot;: item,
+        }
+    )
+    return response.item.value</code></pre>
+<h3 id="s-step-4-configure-azure-information-protection">Step 4: Configure Azure Information Protection</h3>
+<p>Set up sensitivity labels and DLP policies in Microsoft Purview for Azure resources.</p>
+<pre tabindex="0"><code># Connect to Microsoft Purview compliance
+Connect-IPPSSession
+
+# Create sensitivity labels
+New-Label -DisplayName &quot;Confidential - PII&quot; `
+  -Name &quot;Confidential-PII&quot; `
+  -Tooltip &quot;Contains personally identifiable information&quot; `
+  -ContentType &quot;File, Email&quot;
+
+New-Label -DisplayName &quot;Highly Confidential - Financial&quot; `
+  -Name &quot;HighlyConfidential-Financial&quot; `
+  -Tooltip &quot;Contains financial data subject to PCI DSS&quot; `
+  -ContentType &quot;File, Email&quot;
+
+# Create auto-labeling policy for Azure Storage
+New-AutoSensitivityLabelPolicy -Name &quot;Auto-Label-PII&quot; `
+  -ExchangeLocation All `
+  -SharePointLocation All `
+  -OneDriveLocation All `
+  -ApplySensitivityLabel &quot;Confidential-PII&quot; `
+  -Mode TestWithoutNotifications
+
+New-AutoSensitivityLabelRule -Policy &quot;Auto-Label-PII&quot; `
+  -Name &quot;Detect-SSN&quot; `
+  -ContentContainsSensitiveInformation @{
+    Name = &quot;U.S. Social Security Number (SSN)&quot;;
+    MinCount = 1;
+    MinConfidence = 85
+  } `
+  -Workload &quot;Exchange, SharePoint, OneDriveForBusiness&quot;</code></pre>
+<pre tabindex="0"><code># Enable Microsoft Defender for Storage with sensitive data threat detection
+az security pricing create --name StorageAccounts --tier standard \
+  --subplan DefenderForStorageV2 \
+  --extensions name=SensitiveDataDiscovery isEnabled=True</code></pre>
+<h3 id="s-step-5-integrate-dlp-into-data-pipelines">Step 5: Integrate DLP into Data Pipelines</h3>
+<p>Add DLP scanning to ETL and data pipeline workflows to prevent sensitive data leakage.</p>
+<pre tabindex="0"><code># pipeline_dlp_gate.py - DLP gate for data pipelines
+import boto3
+import json
+
+macie_client = boto3.client('macie2')
+s3_client = boto3.client('s3')
+
+def scan_pipeline_output(bucket, prefix):
+    &quot;&quot;&quot;Scan pipeline output data for sensitive content before promotion.&quot;&quot;&quot;
+    job_response = macie_client.create_classification_job(
+        jobType='ONE_TIME',
+        name=f'pipeline-scan-{prefix}',
+        s3JobDefinition={
+            'bucketDefinitions': [{
+                'accountId': boto3.client('sts').get_caller_identity()['Account'],
+                'buckets': [bucket]
+            }],
+            'scoping': {
+                'includes': {
+                    'and': [{
+                        'simpleScopeTerm': {
+                            'key': 'OBJECT_KEY',
+                            'comparator': 'STARTS_WITH',
+                            'values': [prefix]
+                        }
+                    }]
+                }
+            }
+        },
+        managedDataIdentifierSelector='ALL'
+    )
+
+    return job_response['jobId']
+
+def check_scan_results(job_id):
+    &quot;&quot;&quot;Check if DLP scan found sensitive data.&quot;&quot;&quot;
+    response = macie_client.list_findings(
+        findingCriteria={
+            'criterion': {
+                'classificationDetails.jobId': {'eq': [job_id]},
+                'severity.description': {'eq': ['High', 'Critical']}
+            }
+        }
+    )
+    return len(response.get('findingIds', [])) &gt; 0
+
+def gate_decision(bucket, prefix):
+    &quot;&quot;&quot;DLP gate: block pipeline if sensitive data found.&quot;&quot;&quot;
+    job_id = scan_pipeline_output(bucket, prefix)
+    has_sensitive_data = check_scan_results(job_id)
+
+    if has_sensitive_data:
+        return {
+            'decision': 'BLOCK',
+            'reason': 'Sensitive data detected in pipeline output',
+            'action': 'Apply de-identification before promoting to production'
+        }
+    return {'decision': 'ALLOW', 'reason': 'No sensitive data detected'}</code></pre>
+<h3 id="s-step-6-monitor-dlp-findings-and-generate-reports">Step 6: Monitor DLP Findings and Generate Reports</h3>
+<p>Aggregate DLP findings across cloud providers and generate compliance reports.</p>
+<pre tabindex="0"><code># Macie: Get finding statistics
+aws macie2 get-finding-statistics \
+  --group-by &quot;severity.description&quot; \
+  --finding-criteria '{&quot;criterion&quot;:{&quot;category&quot;:{&quot;eq&quot;:[&quot;CLASSIFICATION&quot;]}}}'
+
+# Macie: List findings by sensitivity type
+aws macie2 list-findings \
+  --finding-criteria '{
+    &quot;criterion&quot;: {
+      &quot;classificationDetails.result.sensitiveData.category&quot;: {&quot;eq&quot;: [&quot;PERSONAL_INFORMATION&quot;]},
+      &quot;severity.description&quot;: {&quot;eq&quot;: [&quot;High&quot;]}
+    }
+  }' \
+  --sort-criteria '{&quot;attributeName&quot;: &quot;updatedAt&quot;, &quot;orderBy&quot;: &quot;DESC&quot;}'
+
+# GCP DLP: List job results
+gcloud alpha dlp jobs list --project=PROJECT_ID --filter=&quot;state=DONE&quot; \
+  --format=&quot;table(name, createTime, inspectDetails.result.processedBytes, inspectDetails.result.totalEstimatedTransformations)&quot;
+
+# Export Macie findings to S3 for compliance reporting
+aws macie2 list-findings \
+  --finding-criteria '{&quot;criterion&quot;:{&quot;category&quot;:{&quot;eq&quot;:[&quot;CLASSIFICATION&quot;]}}}' \
+  --sort-criteria '{&quot;attributeName&quot;:&quot;severity.score&quot;,&quot;orderBy&quot;:&quot;DESC&quot;}'</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Data Loss Prevention</td>
+<td>Security controls and technologies that detect and prevent unauthorized disclosure of sensitive data from cloud environments</td>
+</tr>
+<tr>
+<td>Amazon Macie</td>
+<td>AWS service using machine learning to discover, classify, and protect sensitive data stored in S3 buckets</td>
+</tr>
+<tr>
+<td>Google Cloud DLP</td>
+<td>GCP API for inspecting, classifying, and de-identifying sensitive data across Cloud Storage, BigQuery, and Datastore</td>
+</tr>
+<tr>
+<td>Data De-identification</td>
+<td>Transforming sensitive data using masking, tokenization, encryption, or redaction to remove identifying characteristics while preserving utility</td>
+</tr>
+<tr>
+<td>Sensitivity Label</td>
+<td>Classification tag applied to data (Confidential, Highly Confidential) that triggers DLP policy enforcement and access controls</td>
+</tr>
+<tr>
+<td>Custom Data Identifier</td>
+<td>Organization-specific pattern (regex or keyword) added to DLP services to detect proprietary sensitive data formats</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>Amazon Macie</strong>: ML-powered sensitive data discovery and classification for S3 with automated finding generation</li>
+<li><strong>Google Cloud DLP API</strong>: Programmable API for inspecting, classifying, de-identifying, and redacting sensitive data</li>
+<li><strong>Microsoft Purview</strong>: Data governance platform with sensitivity labeling, auto-classification, and DLP policy enforcement</li>
+<li><strong>Azure Information Protection</strong>: Data classification and labeling service integrated with Microsoft 365 and Azure storage</li>
+<li><strong>Nightfall AI</strong>: Third-party cloud DLP tool supporting scanning across SaaS applications and cloud infrastructure</li>
+</ul>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<h3 id="s-scenario-discovering-pii-in-an-unprotected-s3-data-lake">Scenario: Discovering PII in an Unprotected S3 Data Lake</h3>
+<p><strong>Context</strong>: A compliance audit reveals that the analytics team&#39;s S3 data lake contains customer PII (names, emails, SSNs) in CSV files without encryption or access controls. The organization must classify all data and implement DLP controls.</p>
+<p><strong>Approach</strong>:</p>
+<ol>
+<li>Enable Macie and create a one-time classification job against the data lake bucket</li>
+<li>Review Macie findings to identify which objects contain PII and what types</li>
+<li>Create custom data identifiers for organization-specific formats (employee IDs, account numbers)</li>
+<li>Implement a weekly scheduled Macie job for ongoing discovery</li>
+<li>Build a data pipeline gate that scans new data before promotion to the data lake</li>
+<li>Apply de-identification transforms (masking SSNs, tokenizing emails) for analytics use cases</li>
+<li>Configure S3 bucket policies to restrict access to classified data to authorized roles only</li>
+</ol>
+<p><strong>Pitfalls</strong>: Macie charges per GB scanned. Large data lakes can generate significant costs. Use scoping rules to focus on high-risk object types (CSV, JSON, Parquet) and exclude known-safe formats (compressed archives, binary files). De-identification must preserve data utility for analytics while removing re-identification risk.</p>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>Cloud DLP Compliance Report
+==============================
+Organization: Acme Corp
+Scan Period: 2026-02-01 to 2026-02-23
+Environments: AWS (12 buckets), GCP (3 datasets), Azure (5 storage accounts)
+
+DATA DISCOVERY SUMMARY:
+  Total objects/records scanned:    2,847,000
+  Objects with sensitive data:        45,200 (1.6%)
+  Unique sensitivity categories:      8
+
+SENSITIVE DATA FINDINGS:
+  PII (names, emails, phone):       23,400 objects
+  Financial (credit cards, bank):     8,700 objects
+  Health (PHI, medical records):      3,200 objects
+  Credentials (API keys, tokens):     1,400 objects
+  Government ID (SSN, passport):      5,800 objects
+  Custom (employee ID, account):      2,700 objects
+
+FINDINGS BY SEVERITY:
+  Critical:    1,400 (exposed credentials)
+  High:       14,200 (unprotected PII/PHI)
+  Medium:     18,600 (standard PII)
+  Low:        11,000 (non-sensitive patterns)
+
+PROTECTION STATUS:
+  Data with encryption at rest:       78%
+  Data with access controls:          65%
+  Data with sensitivity labels:       12%
+  Pipeline data with DLP gates:       30%
+
+REMEDIATION ACTIONS:
+  Objects quarantined:                1,400
+  De-identification applied:          8,200
+  Access controls tightened:         14,200
+  Sensitivity labels applied:        45,200</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/cloud-security">Cloud security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>implementing-cloud-dlp-for-data-protection</code></li>
+<li>MITRE ATT&amp;CK: T1078.004, T1530, T1537, T1580</li>
+<li>NIST CSF: PR.IR-01, ID.AM-08, GV.SC-06, DE.CM-01</li>
+<li>Tools: <a href="/wiki/security-tools#t-amazon-macie">Amazon Macie</a>, <a href="/wiki/security-tools#t-google-cloud-dlp-api">Google Cloud DLP API</a>, <a href="/wiki/security-tools#t-microsoft-purview">Microsoft Purview</a>, <a href="/wiki/security-tools#t-azure-information-protection">Azure Information Protection</a>, <a href="/wiki/security-tools#t-nightfall-ai">Nightfall AI</a></li>
+<li><a href="/skills/implementing-cloud-dlp-for-data-protection/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/implementing-aws-macie-for-data-classification">Implementing AWS Macie for Data Classification</a></li><li><a href="/wiki/guides/implementing-data-loss-prevention-with-microsoft-purview">Implementing Data Loss Prevention with Microsoft Purview</a></li><li><a href="/wiki/guides/detecting-s3-data-exfiltration-attempts">Detecting S3 Data Exfiltration Attempts</a></li><li><a href="/wiki/guides/conducting-gdpr-compliance-assessment">Conducting GDPR Compliance Assessment</a></li><li><a href="/wiki/guides/implementing-gdpr-data-protection-controls">Implementing GDPR Data Protection Controls</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

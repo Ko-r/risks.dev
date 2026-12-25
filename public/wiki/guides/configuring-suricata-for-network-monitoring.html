@@ -1,0 +1,422 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Configuring Suricata for Network Monitoring | risks.dev</title>
+<meta name="description" content="Deploys and configures Suricata IDS/IPS with Emerging Threats rulesets, EVE JSON logging, and custom rules for high-throughput, protocol-aware traffic...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/configuring-suricata-for-network-monitoring">
+<meta property="og:title" content="Configuring Suricata for Network Monitoring | risks.dev">
+<meta property="og:description" content="Deploys and configures Suricata IDS/IPS with Emerging Threats rulesets, EVE JSON logging, and custom rules for high-throughput, protocol-aware traffic...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/configuring-suricata-for-network-monitoring">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/network-security">Network security</a></nav>
+<h1>Configuring Suricata for Network Monitoring</h1>
+<p class="lead">Deploys and configures Suricata IDS/IPS with Emerging Threats rulesets, EVE JSON logging, and custom rules for high-throughput, protocol-aware traffic inspection (HTTP, TLS, DNS, SMB) and SIEM integration. Use when running Suricata in IDS or inline IPS mode to detect or block malicious traffic, or when combining signature-based and protocol anomaly detection with file extraction.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>Deploying a high-performance IDS/IPS capable of multi-threaded packet processing for 10+ Gbps network links</li>
+<li>Monitoring network traffic with protocol-aware inspection for HTTP, TLS, DNS, SMB, and other protocols</li>
+<li>Generating structured EVE JSON logs for direct SIEM ingestion without custom parsers</li>
+<li>Running in inline (IPS) mode to actively block malicious traffic at network choke points</li>
+<li>Combining signature-based detection with protocol anomaly detection and file extraction</li>
+</ul>
+<p><strong>Do not use</strong> as a standalone security solution without complementary controls, for encrypted traffic inspection without TLS decryption capabilities, or on systems with insufficient CPU/memory for the expected traffic volume.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Suricata 7.0+ installed from PPA or source (<code>suricata --build-info</code>)</li>
+<li>Network interface on a span port, tap, or inline bridge for traffic capture</li>
+<li>AF_PACKET or DPDK support for high-performance packet capture</li>
+<li>Emerging Threats Open or Pro ruleset subscription (or Snort Talos rules via oinkcode)</li>
+<li>suricata-update tool for automated rule management</li>
+<li>Elasticsearch/Kibana or Splunk for log analysis and visualization</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-install-suricata-and-dependencies">Step 1: Install Suricata and Dependencies</h3>
+<pre tabindex="0"><code># Install from PPA (Ubuntu/Debian)
+sudo add-apt-repository ppa:oisf/suricata-stable
+sudo apt update
+sudo apt install -y suricata suricata-update jq
+
+# Verify installation
+suricata --build-info | grep -E &quot;Version|AF_PACKET|NFQueue&quot;
+
+# Or install from source for latest features
+sudo apt install -y libpcre2-dev build-essential autoconf automake libtool \
+  libpcap-dev libnet1-dev libyaml-dev libjansson-dev libcap-ng-dev \
+  libmagic-dev libnetfilter-queue-dev libhiredis-dev rustc cargo cbindgen
+git clone https://github.com/OISF/suricata.git
+cd suricata &amp;&amp; git clone https://github.com/OISF/libhtp.git -b 0.5.x
+./autogen.sh &amp;&amp; ./configure --prefix=/usr --sysconfdir=/etc --localstatedir=/var \
+  --enable-nfqueue --enable-af-packet
+make -j$(nproc) &amp;&amp; sudo make install install-conf</code></pre>
+<h3 id="s-step-2-configure-network-interfaces">Step 2: Configure Network Interfaces</h3>
+<pre tabindex="0"><code># Disable NIC offloading features
+sudo ethtool -K eth1 gro off lro off tso off gso off rx off tx off sg off
+
+# Set interface to promiscuous mode
+sudo ip link set eth1 promisc on
+
+# For high-performance deployments, configure AF_PACKET with multiple threads
+# Edit /etc/suricata/suricata.yaml</code></pre>
+<h3 id="s-step-3-configure-suricata-yaml">Step 3: Configure suricata.yaml</h3>
+<pre tabindex="0"><code># /etc/suricata/suricata.yaml (key sections)
+
+# Network variables
+vars:
+  address-groups:
+    HOME_NET: &quot;[10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16]&quot;
+    EXTERNAL_NET: &quot;!$HOME_NET&quot;
+    HTTP_SERVERS: &quot;$HOME_NET&quot;
+    DNS_SERVERS: &quot;$HOME_NET&quot;
+    SMTP_SERVERS: &quot;$HOME_NET&quot;
+
+# Default rule path
+default-rule-path: /var/lib/suricata/rules
+rule-files:
+  - suricata.rules
+
+# AF_PACKET configuration for high performance
+af-packet:
+  - interface: eth1
+    threads: auto
+    cluster-id: 99
+    cluster-type: cluster_flow
+    defrag: yes
+    use-mmap: yes
+    ring-size: 200000
+    buffer-size: 262144
+
+# EVE JSON logging (primary output format)
+outputs:
+  - eve-log:
+      enabled: yes
+      filetype: regular
+      filename: eve.json
+      pcap-file: false
+      community-id: true
+      types:
+        - alert:
+            tagged-packets: yes
+            payload: yes
+            payload-printable: yes
+            http-body: yes
+            http-body-printable: yes
+        - http:
+            extended: yes
+        - dns:
+            query: yes
+            answer: yes
+        - tls:
+            extended: yes
+        - files:
+            force-magic: yes
+            force-hash: [md5, sha256]
+        - smtp:
+            extended: yes
+        - flow
+        - netflow
+        - anomaly:
+            enabled: yes
+        - stats:
+            totals: yes
+            threads: yes
+
+  # PCAP logging for captured packets that trigger alerts
+  - pcap-log:
+      enabled: yes
+      filename: alert-%n.pcap
+      limit: 100mb
+      max-files: 50
+      mode: normal
+      use-stream-depth: no
+      honor-pass-rules: no
+
+# Stream engine settings
+stream:
+  memcap: 512mb
+  checksum-validation: no
+  reassembly:
+    memcap: 1gb
+    depth: 1mb
+    toserver-chunk-size: 2560
+    toclient-chunk-size: 2560
+
+# Detection engine
+detect:
+  profile: high
+  custom-values:
+    toclient-groups: 200
+    toserver-groups: 200
+  sgh-mpm-context: auto
+  inspection-recursion-limit: 3000
+
+# Protocol detection and parsing
+app-layer:
+  protocols:
+    http:
+      enabled: yes
+      memcap: 64mb
+    tls:
+      enabled: yes
+      detection-ports:
+        dp: 443, 8443
+      ja3-fingerprints: yes
+    dns:
+      enabled: yes
+      tcp:
+        enabled: yes
+      udp:
+        enabled: yes
+    smb:
+      enabled: yes
+      detection-ports:
+        dp: 139, 445
+    ssh:
+      enabled: yes
+      hassh: yes</code></pre>
+<h3 id="s-step-4-download-and-manage-rulesets">Step 4: Download and Manage Rulesets</h3>
+<pre tabindex="0"><code># Update Suricata rules using suricata-update
+sudo suricata-update
+
+# Enable additional rule sources
+sudo suricata-update list-sources
+sudo suricata-update enable-source et/open
+sudo suricata-update enable-source oisf/trafficid
+sudo suricata-update enable-source ptresearch/attackdetection
+
+# Update with all enabled sources
+sudo suricata-update
+
+# Check rule statistics
+sudo suricata-update list-sources --enabled
+wc -l /var/lib/suricata/rules/suricata.rules
+
+# Disable noisy rules
+sudo tee /etc/suricata/disable.conf &lt;&lt; 'EOF'
+# Disable overly broad rules
+2100498
+2013028
+2210000-2210050
+group:emerging-policy.rules
+EOF
+
+# Create custom local rules
+sudo tee /etc/suricata/rules/local.rules &lt;&lt; 'EOF'
+# Detect reverse shell connections
+alert tcp $HOME_NET any -&gt; $EXTERNAL_NET 4444 (msg:&quot;LOCAL Reverse Shell Port 4444&quot;; flow:established,to_server; content:&quot;|2f 62 69 6e 2f|&quot;; sid:9000001; rev:1; classtype:trojan-activity; priority:1;)
+
+# Detect DNS tunneling by query length
+alert dns $HOME_NET any -&gt; any any (msg:&quot;LOCAL DNS Tunneling Long Query&quot;; dns.query; content:&quot;.&quot;; offset:50; sid:9000002; rev:1; classtype:policy-violation; priority:2;)
+
+# Detect TLS to suspicious JA3 hash (Cobalt Strike default)
+alert tls $HOME_NET any -&gt; $EXTERNAL_NET any (msg:&quot;LOCAL Cobalt Strike JA3 Hash&quot;; ja3.hash; content:&quot;72a589da586844d7f0818ce684948eea&quot;; sid:9000003; rev:1; classtype:trojan-activity; priority:1;)
+
+# Detect SSH brute force
+alert ssh $EXTERNAL_NET any -&gt; $HOME_NET 22 (msg:&quot;LOCAL SSH Brute Force Attempt&quot;; flow:to_server; threshold:type both, track by_src, count 10, seconds 60; sid:9000004; rev:1; classtype:attempted-admin; priority:2;)
+
+# Detect data exfiltration via HTTP POST (large uploads)
+alert http $HOME_NET any -&gt; $EXTERNAL_NET any (msg:&quot;LOCAL Large HTTP POST Upload&quot;; flow:to_server,established; http.method; content:&quot;POST&quot;; http.content_len; content:&quot;&gt;&quot;; byte_test:8,&gt;,10000000,0,string; sid:9000005; rev:1; classtype:policy-violation; priority:2;)
+EOF
+
+# Add local rules to configuration
+echo &quot;  - local.rules&quot; | sudo tee -a /etc/suricata/suricata.yaml</code></pre>
+<h3 id="s-step-5-deploy-and-validate">Step 5: Deploy and Validate</h3>
+<pre tabindex="0"><code># Validate configuration
+sudo suricata -T -c /etc/suricata/suricata.yaml -v
+
+# Run Suricata in IDS mode
+sudo suricata -c /etc/suricata/suricata.yaml --af-packet=eth1 -D
+
+# Or run in IPS mode (inline with NFQueue)
+# First configure iptables to send traffic to NFQueue
+# sudo iptables -I FORWARD -j NFQUEUE --queue-num 0
+# sudo suricata -c /etc/suricata/suricata.yaml -q 0 -D
+
+# Create systemd service
+sudo tee /etc/systemd/system/suricata.service &lt;&lt; 'EOF'
+[Unit]
+Description=Suricata IDS/IPS
+After=network.target
+Requires=network.target
+
+[Service]
+Type=simple
+ExecStartPre=/usr/bin/suricata -T -c /etc/suricata/suricata.yaml
+ExecStart=/usr/bin/suricata -c /etc/suricata/suricata.yaml --af-packet=eth1 --pidfile /var/run/suricata.pid
+ExecReload=/bin/kill -USR2 $MAINPID
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+sudo systemctl enable --now suricata
+
+# Test with a known signature
+curl http://testmynids.org/uid/index.html
+# Should trigger ET GPL rule for uid.
+
+# Verify alerts are generated
+sudo tail -f /var/log/suricata/eve.json | jq 'select(.event_type==&quot;alert&quot;)'</code></pre>
+<h3 id="s-step-6-integrate-with-siem-and-monitor">Step 6: Integrate with SIEM and Monitor</h3>
+<pre tabindex="0"><code># Parse EVE JSON with jq for quick analysis
+# Top 10 alerts
+cat /var/log/suricata/eve.json | jq -r 'select(.event_type==&quot;alert&quot;) | .alert.signature' | sort | uniq -c | sort -rn | head -10
+
+# Extract IOCs from alerts
+cat /var/log/suricata/eve.json | jq -r 'select(.event_type==&quot;alert&quot;) | [.timestamp, .src_ip, .dest_ip, .alert.signature, .alert.severity] | @csv' &gt; alert_summary.csv
+
+# JA3 fingerprint analysis
+cat /var/log/suricata/eve.json | jq -r 'select(.event_type==&quot;tls&quot;) | [.src_ip, .tls.ja3.hash, .tls.sni] | @csv' | sort | uniq -c | sort -rn
+
+# DNS query analysis
+cat /var/log/suricata/eve.json | jq -r 'select(.event_type==&quot;dns&quot; and .dns.type==&quot;query&quot;) | [.src_ip, .dns.rrname, .dns.rrtype] | @csv' | sort | uniq -c | sort -rn | head -20
+
+# Configure Filebeat for Elastic integration
+sudo tee /etc/filebeat/modules.d/suricata.yml &lt;&lt; 'EOF'
+- module: suricata
+  eve:
+    enabled: true
+    var.paths: [&quot;/var/log/suricata/eve.json&quot;]
+EOF
+
+sudo filebeat modules enable suricata
+sudo systemctl restart filebeat
+
+# Monitor Suricata performance
+cat /var/log/suricata/eve.json | jq 'select(.event_type==&quot;stats&quot;) | .stats.capture' | tail -1
+# Check for packet drops: kernel_drops should be 0</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>EVE JSON</strong></td>
+<td>Suricata&#39;s primary logging format producing structured JSON events for alerts, protocol metadata, flow records, and statistics</td>
+</tr>
+<tr>
+<td><strong>AF_PACKET</strong></td>
+<td>Linux kernel packet capture mechanism used by Suricata for high-performance traffic capture with kernel-bypass capabilities</td>
+</tr>
+<tr>
+<td><strong>JA3/JA3S</strong></td>
+<td>TLS fingerprinting method that creates hash values from TLS Client Hello and Server Hello parameters for identifying applications and malware</td>
+</tr>
+<tr>
+<td><strong>HASSH</strong></td>
+<td>SSH fingerprinting method similar to JA3 that creates hashes from SSH key exchange parameters to identify SSH client and server implementations</td>
+</tr>
+<tr>
+<td><strong>Community ID</strong></td>
+<td>Standardized flow identifier hash that enables correlation of the same network flow across different monitoring tools (Suricata, Zeek, Wireshark)</td>
+</tr>
+<tr>
+<td><strong>suricata-update</strong></td>
+<td>Official rule management tool that downloads, merges, and manages multiple rulesets with enable/disable controls</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>Suricata 7.0+</strong>: Open-source multi-threaded IDS/IPS/NSM engine with protocol detection, file extraction, and JA3/HASSH fingerprinting</li>
+<li><strong>suricata-update</strong>: Ruleset management tool supporting ET Open, ET Pro, Snort rules, and custom rule sources</li>
+<li><strong>Elastic Stack (ELK)</strong>: Log aggregation and visualization platform with native Suricata module in Filebeat for dashboards and alerting</li>
+<li><strong>Scirius</strong>: Web-based Suricata rule management interface for editing, enabling/disabling, and monitoring rule performance</li>
+<li><strong>Evebox</strong>: Lightweight event viewer for Suricata EVE JSON logs with alert management and escalation capabilities</li>
+</ul>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<h3 id="s-scenario-deploying-suricata-ids-on-a-10-gbps-enterprise-network-perimeter">Scenario: Deploying Suricata IDS on a 10 Gbps Enterprise Network Perimeter</h3>
+<p><strong>Context</strong>: A technology company needs to deploy IDS at their internet egress point handling 10 Gbps of traffic. They require protocol-level metadata logging for threat hunting, signature-based alerting for known threats, and JA3 fingerprinting for detecting malware C2 communications. Alerts must feed into their Elastic SIEM.</p>
+<p><strong>Approach</strong>:</p>
+<ol>
+<li>Deploy Suricata on a server with 16 CPU cores, 64 GB RAM, and dual 10G NICs using AF_PACKET with 14 worker threads</li>
+<li>Enable ET Open and ptresearch/attackdetection rulesets via suricata-update, totaling approximately 35,000 active rules</li>
+<li>Configure EVE JSON logging with community-id, extended HTTP/TLS/DNS metadata, and file hashing (MD5 + SHA256)</li>
+<li>Enable JA3 and HASSH fingerprinting for TLS and SSH traffic profiling</li>
+<li>Write custom rules for organization-specific threats: known bad JA3 hashes, DNS queries to DGA domains, large data uploads to uncommon destinations</li>
+<li>Integrate with Elastic via Filebeat&#39;s Suricata module, deploying pre-built Kibana dashboards for real-time visibility</li>
+<li>Tune rules over a 2-week baseline period, disabling false-positive generators and adjusting thresholds</li>
+</ol>
+<p><strong>Pitfalls</strong>:</p>
+<ul>
+<li>Not allocating sufficient CPU threads, causing packet drops at peak traffic volumes</li>
+<li>Enabling all available rules without tuning, overwhelming analysts with false positives</li>
+<li>Forgetting to disable NIC offloading, resulting in incorrect checksums and missed detections</li>
+<li>Not enabling community-id, making it difficult to correlate Suricata events with Zeek or other tools</li>
+</ul>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>## Suricata IDS Deployment Report
+
+**Sensor**: suricata-gw-01 (10.10.1.251)
+**Interface**: eth1 (span from border router)
+**Configuration**: /etc/suricata/suricata.yaml
+**Worker Threads**: 14 AF_PACKET threads
+**Active Rules**: 35,247 (ET Open + Custom)
+
+### Performance Metrics (24-hour)
+
+| Metric | Value |
+|--------|-------|
+| Packets Processed | 847,293,421 |
+| Kernel Drops | 0 (0.000%) |
+| Alerts Generated | 1,247 |
+| Unique Signatures Fired | 89 |
+| JA3 Fingerprints Observed | 342 unique |
+| Files Extracted | 2,847 |
+
+### Top 10 Alert Signatures
+
+| Count | SID | Signature | Severity |
+|-------|-----|-----------|----------|
+| 312 | 2024897 | ET POLICY curl User-Agent Outbound | 3 |
+| 189 | 9000003 | LOCAL Cobalt Strike JA3 Hash | 1 |
+| 145 | 2028765 | ET SCAN Nmap SYN Scan | 2 |
+| 98 | 9000002 | LOCAL DNS Tunneling Long Query | 2 |
+
+### Critical Alerts Requiring Immediate Triage
+1. SID 9000003: Cobalt Strike JA3 from 10.10.5.12 to 203.0.113.50 (189 alerts)
+2. SID 9000002: DNS tunneling from 10.10.3.45 to suspect-domain.xyz (98 alerts)</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/network-security">Network security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>configuring-suricata-for-network-monitoring</code></li>
+<li>MITRE ATT&amp;CK: T1046, T1071.001, T1572, T1048, T1573.001</li>
+<li>NIST CSF: PR.IR-01, DE.CM-01, ID.AM-03, PR.DS-02</li>
+<li>Tools: <a href="/wiki/security-tools#t-suricata-7-0">Suricata 7.0+</a>, <a href="/wiki/security-tools#t-suricata-update">suricata-update</a>, <a href="/wiki/security-tools#t-elastic-stack-elk">Elastic Stack (ELK)</a>, <a href="/wiki/security-tools#t-scirius">Scirius</a>, <a href="/wiki/security-tools#t-evebox">Evebox</a></li>
+<li><a href="/skills/configuring-suricata-for-network-monitoring/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/implementing-network-intrusion-prevention-with-suricata">Implementing Network Intrusion Prevention with Suricata</a></li><li><a href="/wiki/guides/detecting-network-scanning-with-ids-signatures">Detecting Network Scanning with IDS Signatures</a></li><li><a href="/wiki/guides/performing-network-traffic-analysis-with-zeek">Performing Network Traffic Analysis with Zeek</a></li><li><a href="/wiki/guides/hunting-for-cobalt-strike-beacons">Hunting for Cobalt Strike Beacons</a></li><li><a href="/wiki/guides/operationalizing-misp-threat-feeds">Operationalizing MISP Threat Feeds</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

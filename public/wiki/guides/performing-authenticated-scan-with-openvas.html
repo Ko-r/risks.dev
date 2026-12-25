@@ -1,0 +1,270 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Performing Authenticated Scan with OpenVAS | risks.dev</title>
+<meta name="description" content="Configure and execute authenticated (credentialed) vulnerability scans using OpenVAS/Greenbone Vulnerability Management (GVM) with SSH, SMB, or ESXi...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/performing-authenticated-scan-with-openvas">
+<meta property="og:title" content="Performing Authenticated Scan with OpenVAS | risks.dev">
+<meta property="og:description" content="Configure and execute authenticated (credentialed) vulnerability scans using OpenVAS/Greenbone Vulnerability Management (GVM) with SSH, SMB, or ESXi...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/performing-authenticated-scan-with-openvas">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/vulnerability-management">Vulnerability management</a></nav>
+<h1>Performing Authenticated Scan with OpenVAS</h1>
+<p class="lead">Configure and execute authenticated (credentialed) vulnerability scans using OpenVAS/Greenbone Vulnerability Management (GVM) with SSH, SMB, or ESXi credentials to detect local vulnerabilities, missing patches, and misconfigurations on target hosts. Use when a host-level scan needs to log into systems for deep inspection, since authenticated scans typically surface 10-50x more findings than unauthenticated scans.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-installation">Installation</a></li><li><a href="#s-configuring-credentials">Configuring Credentials</a></li><li><a href="#s-creating-scan-targets">Creating Scan Targets</a></li><li><a href="#s-scan-configuration">Scan Configuration</a></li><li><a href="#s-running-the-scan">Running the Scan</a></li><li><a href="#s-exporting-results">Exporting Results</a></li><li><a href="#s-validating-authentication-success">Validating Authentication Success</a></li><li><a href="#s-references">References</a></li></ul></details>
+<h2 id="s-overview">Overview</h2>
+<p>OpenVAS (Open Vulnerability Assessment Scanner) is the scanner component of the Greenbone Vulnerability Management (GVM) framework. Authenticated scans use valid credentials (SSH for Linux, SMB for Windows, ESXi for VMware) to log into target systems, enabling detection of local vulnerabilities, missing patches, and misconfigurations that unauthenticated scans cannot identify. Authenticated scans typically find 10-50x more vulnerabilities than unauthenticated scans.</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When conducting security assessments that involve performing authenticated scan with openvas</li>
+<li>When following incident response procedures for related security events</li>
+<li>When performing scheduled security testing or auditing activities</li>
+<li>When validating security controls through hands-on testing</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>GVM 22.x+ installed (gvmd, openvas-scanner, gsad, ospd-openvas)</li>
+<li>PostgreSQL database configured for gvmd</li>
+<li>Redis configured for openvas-scanner</li>
+<li>NVT feed synchronized (greenbone-nvt-sync or greenbone-feed-sync)</li>
+<li>SSH credentials for Linux targets or SMB credentials for Windows targets</li>
+<li>Network access to target hosts on scan ports</li>
+</ul>
+<h2 id="s-installation">Installation</h2>
+<h3 id="s-install-gvm-on-kali-linux-debian">Install GVM on Kali Linux / Debian</h3>
+<pre tabindex="0"><code># Install GVM package
+sudo apt update &amp;&amp; sudo apt install -y gvm
+
+# Run initial setup (creates admin account, syncs feeds)
+sudo gvm-setup
+
+# Check installation status
+sudo gvm-check-setup
+
+# Start all GVM services
+sudo gvm-start
+
+# Access Greenbone Security Assistant at https://127.0.0.1:9392</code></pre>
+<h3 id="s-install-via-docker-recommended-for-production">Install via Docker (Recommended for Production)</h3>
+<pre tabindex="0"><code># Pull Greenbone Community Edition containers
+docker pull greenbone/gvm:stable
+
+# Run with docker-compose
+curl -fsSL https://greenbone.github.io/docs/latest/_static/docker-compose-22.4.yml \
+  -o docker-compose.yml
+
+# Start the stack
+docker compose -f docker-compose.yml -p greenbone-community-edition up -d
+
+# Wait for feed sync (initial sync takes 15-30 minutes)
+docker compose -f docker-compose.yml -p greenbone-community-edition \
+  logs -f gvmd 2&gt;&amp;1 | grep -i &quot;feed&quot;</code></pre>
+<h2 id="s-configuring-credentials">Configuring Credentials</h2>
+<h3 id="s-ssh-credentials-for-linux-targets">SSH Credentials for Linux Targets</h3>
+<pre tabindex="0"><code># Using gvm-cli to create SSH credential with key-based auth
+gvm-cli socket --socketpath /run/gvmd/gvmd.sock --gmp-username admin --gmp-password &lt;password&gt; --xml \
+  '&lt;create_credential&gt;
+    &lt;name&gt;Linux SSH Key&lt;/name&gt;
+    &lt;type&gt;usk&lt;/type&gt;
+    &lt;login&gt;scan_user&lt;/login&gt;
+    &lt;key&gt;
+      &lt;private&gt;&lt;![CDATA['&quot;$(cat /home/scan_user/.ssh/id_rsa)&quot;']]&gt;&lt;/private&gt;
+      &lt;phrase&gt;key_passphrase&lt;/phrase&gt;
+    &lt;/key&gt;
+  &lt;/create_credential&gt;'
+
+# SSH credential with password authentication
+gvm-cli socket --socketpath /run/gvmd/gvmd.sock --gmp-username admin --gmp-password &lt;password&gt; --xml \
+  '&lt;create_credential&gt;
+    &lt;name&gt;Linux SSH Password&lt;/name&gt;
+    &lt;type&gt;up&lt;/type&gt;
+    &lt;login&gt;scan_user&lt;/login&gt;
+    &lt;password&gt;scan_password_here&lt;/password&gt;
+  &lt;/create_credential&gt;'</code></pre>
+<h3 id="s-smb-credentials-for-windows-targets">SMB Credentials for Windows Targets</h3>
+<pre tabindex="0"><code># Create SMB credential for Windows authenticated scanning
+gvm-cli socket --socketpath /run/gvmd/gvmd.sock --gmp-username admin --gmp-password &lt;password&gt; --xml \
+  '&lt;create_credential&gt;
+    &lt;name&gt;Windows SMB Cred&lt;/name&gt;
+    &lt;type&gt;up&lt;/type&gt;
+    &lt;login&gt;DOMAIN\scan_account&lt;/login&gt;
+    &lt;password&gt;smb_password_here&lt;/password&gt;
+  &lt;/create_credential&gt;'</code></pre>
+<h3 id="s-esxi-credentials">ESXi Credentials</h3>
+<pre tabindex="0"><code># Create ESXi credential for VMware host scanning
+gvm-cli socket --socketpath /run/gvmd/gvmd.sock --gmp-username admin --gmp-password &lt;password&gt; --xml \
+  '&lt;create_credential&gt;
+    &lt;name&gt;ESXi Root&lt;/name&gt;
+    &lt;type&gt;up&lt;/type&gt;
+    &lt;login&gt;root&lt;/login&gt;
+    &lt;password&gt;esxi_password_here&lt;/password&gt;
+  &lt;/create_credential&gt;'</code></pre>
+<h2 id="s-creating-scan-targets">Creating Scan Targets</h2>
+<pre tabindex="0"><code># Create target with SSH credential (Linux hosts)
+gvm-cli socket --socketpath /run/gvmd/gvmd.sock --gmp-username admin --gmp-password &lt;password&gt; --xml \
+  '&lt;create_target&gt;
+    &lt;name&gt;Linux Production Servers&lt;/name&gt;
+    &lt;hosts&gt;192.168.1.10,192.168.1.11,192.168.1.12&lt;/hosts&gt;
+    &lt;port_list id=&quot;33d0cd82-57c6-11e1-8ed1-406186ea4fc5&quot;/&gt;
+    &lt;ssh_credential id=&quot;CREDENTIAL_UUID_HERE&quot;&gt;
+      &lt;port&gt;22&lt;/port&gt;
+    &lt;/ssh_credential&gt;
+    &lt;alive_test&gt;ICMP, TCP-ACK Service and ARP Ping&lt;/alive_test&gt;
+  &lt;/create_target&gt;'
+
+# Create target with SMB credential (Windows hosts)
+gvm-cli socket --socketpath /run/gvmd/gvmd.sock --gmp-username admin --gmp-password &lt;password&gt; --xml \
+  '&lt;create_target&gt;
+    &lt;name&gt;Windows Domain Controllers&lt;/name&gt;
+    &lt;hosts&gt;192.168.1.20,192.168.1.21&lt;/hosts&gt;
+    &lt;port_list id=&quot;33d0cd82-57c6-11e1-8ed1-406186ea4fc5&quot;/&gt;
+    &lt;smb_credential id=&quot;SMB_CREDENTIAL_UUID_HERE&quot;/&gt;
+    &lt;alive_test&gt;ICMP, TCP-ACK Service and ARP Ping&lt;/alive_test&gt;
+  &lt;/create_target&gt;'</code></pre>
+<h2 id="s-scan-configuration">Scan Configuration</h2>
+<h3 id="s-built-in-scan-configs">Built-in Scan Configs</h3>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Config Name</th>
+<th>OID</th>
+<th>Use Case</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Full and fast</td>
+<td>daba56c8-73ec-11df-a475-002264764cea</td>
+<td>Standard production scan</td>
+</tr>
+<tr>
+<td>Full and deep</td>
+<td>708f25c4-7489-11df-8094-002264764cea</td>
+<td>Thorough scan, may be disruptive</td>
+</tr>
+<tr>
+<td>System Discovery</td>
+<td>8715c877-47a0-438d-98a3-27c7a6ab2196</td>
+<td>Host and service enumeration</td>
+</tr>
+</tbody></table></div>
+<h3 id="s-create-custom-scan-config-for-authenticated-scan">Create Custom Scan Config for Authenticated Scan</h3>
+<pre tabindex="0"><code># Clone &quot;Full and fast&quot; config and customize
+gvm-cli socket --socketpath /run/gvmd/gvmd.sock --gmp-username admin --gmp-password &lt;password&gt; --xml \
+  '&lt;create_config&gt;
+    &lt;copy&gt;daba56c8-73ec-11df-a475-002264764cea&lt;/copy&gt;
+    &lt;name&gt;Authenticated Full Scan&lt;/name&gt;
+  &lt;/create_config&gt;'</code></pre>
+<h2 id="s-running-the-scan">Running the Scan</h2>
+<h3 id="s-create-and-start-scan-task">Create and Start Scan Task</h3>
+<pre tabindex="0"><code># Create scan task
+gvm-cli socket --socketpath /run/gvmd/gvmd.sock --gmp-username admin --gmp-password &lt;password&gt; --xml \
+  '&lt;create_task&gt;
+    &lt;name&gt;Weekly Authenticated Scan - Linux Prod&lt;/name&gt;
+    &lt;config id=&quot;CONFIG_UUID&quot;/&gt;
+    &lt;target id=&quot;TARGET_UUID&quot;/&gt;
+    &lt;scanner id=&quot;08b69003-5fc2-4037-a479-93b440211c73&quot;/&gt;
+  &lt;/create_task&gt;'
+
+# Start the scan task
+gvm-cli socket --socketpath /run/gvmd/gvmd.sock --gmp-username admin --gmp-password &lt;password&gt; --xml \
+  '&lt;start_task task_id=&quot;TASK_UUID&quot;/&gt;'
+
+# Check scan progress
+gvm-cli socket --socketpath /run/gvmd/gvmd.sock --gmp-username admin --gmp-password &lt;password&gt; --xml \
+  '&lt;get_tasks task_id=&quot;TASK_UUID&quot;/&gt;'</code></pre>
+<h3 id="s-schedule-recurring-scans">Schedule Recurring Scans</h3>
+<pre tabindex="0"><code># Create weekly schedule (every Sunday at 2:00 AM UTC)
+gvm-cli socket --socketpath /run/gvmd/gvmd.sock --gmp-username admin --gmp-password &lt;password&gt; --xml \
+  '&lt;create_schedule&gt;
+    &lt;name&gt;Weekly Sunday 2AM&lt;/name&gt;
+    &lt;icalendar&gt;
+BEGIN:VCALENDAR
+VERSION:2.0
+BEGIN:VEVENT
+DTSTART:20240101T020000Z
+RRULE:FREQ=WEEKLY;BYDAY=SU
+DURATION:PT12H
+END:VEVENT
+END:VCALENDAR
+    &lt;/icalendar&gt;
+    &lt;timezone&gt;UTC&lt;/timezone&gt;
+  &lt;/create_schedule&gt;'</code></pre>
+<h2 id="s-exporting-results">Exporting Results</h2>
+<pre tabindex="0"><code># Export scan report as XML
+gvm-cli socket --socketpath /run/gvmd/gvmd.sock --gmp-username admin --gmp-password &lt;password&gt; --xml \
+  '&lt;get_reports report_id=&quot;REPORT_UUID&quot; format_id=&quot;a994b278-1f62-11e1-96ac-406186ea4fc5&quot;/&gt;'
+
+# Export as CSV
+gvm-cli socket --socketpath /run/gvmd/gvmd.sock --gmp-username admin --gmp-password &lt;password&gt; --xml \
+  '&lt;get_reports report_id=&quot;REPORT_UUID&quot; format_id=&quot;c1645568-627a-11e3-a660-406186ea4fc5&quot;/&gt;'
+
+# Use python-gvm for programmatic access
+python3 -c &quot;
+from gvm.connections import UnixSocketConnection
+from gvm.protocols.gmp import Gmp
+from gvm.transforms import EtreeCheckCommandTransform
+
+connection = UnixSocketConnection(path='/run/gvmd/gvmd.sock')
+transform = EtreeCheckCommandTransform()
+with Gmp(connection=connection, transform=transform) as gmp:
+    gmp.authenticate('admin', 'password')
+    reports = gmp.get_reports()
+    print(f'Total reports: {len(reports)}')
+&quot;</code></pre>
+<h2 id="s-validating-authentication-success">Validating Authentication Success</h2>
+<pre tabindex="0"><code># Check if credentials were accepted during scan
+# In the scan report, look for NVT &quot;Authentication tests&quot; results:
+# - OID 1.3.6.1.4.1.25623.1.0.103591 (SSH authentication successful)
+# - OID 1.3.6.1.4.1.25623.1.0.90023 (SMB authentication successful)
+
+# Verify via gvm-cli
+gvm-cli socket --socketpath /run/gvmd/gvmd.sock --gmp-username admin --gmp-password &lt;password&gt; --xml \
+  '&lt;get_results filter=&quot;name=SSH rows=10 sort-reverse=severity&quot;/&gt;'</code></pre>
+<h2 id="s-references">References</h2>
+<ul>
+<li><a href="https://www.openvas.org/" rel="nofollow noopener">OpenVAS Official Site</a></li>
+<li><a href="https://greenbone.github.io/docs/latest/" rel="nofollow noopener">Greenbone Community Edition Docs</a></li>
+<li><a href="https://github.com/greenbone/openvas-scanner" rel="nofollow noopener">GVM GitHub Repository</a></li>
+<li><a href="https://github.com/greenbone/python-gvm" rel="nofollow noopener">python-gvm Library</a></li>
+<li><a href="https://greenbone.github.io/docs/latest/22.4/container/" rel="nofollow noopener">GVM Docker Deployment</a></li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/vulnerability-management">Vulnerability management</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>performing-authenticated-scan-with-openvas</code></li>
+<li>MITRE ATT&amp;CK: T1190, T1203, T1068, T1003, T1110</li>
+<li>NIST CSF: ID.RA-01, ID.RA-02, ID.IM-02, ID.RA-06</li>
+<li><a href="/skills/performing-authenticated-scan-with-openvas/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/implementing-vulnerability-management-with-greenbone">Implementing Vulnerability Management with Greenbone</a></li><li><a href="/wiki/guides/building-vulnerability-scanning-workflow">Building Vulnerability Scanning Workflow</a></li><li><a href="/wiki/guides/implementing-rapid7-insightvm-for-scanning">Implementing Rapid7 InsightVM for Scanning</a></li><li><a href="/wiki/guides/implementing-aqua-security-for-container-scanning">Implementing Aqua Security for Container Scanning</a></li><li><a href="/wiki/guides/performing-container-security-scanning-with-trivy">Performing Container Security Scanning with Trivy</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

@@ -1,0 +1,392 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Securing AWS Lambda Execution Roles | risks.dev</title>
+<meta name="description" content="Hardens AWS Lambda execution roles by writing least-privilege IAM policies, applying permission boundaries, restricting resource-based policies,...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/securing-aws-lambda-execution-roles">
+<meta property="og:title" content="Securing AWS Lambda Execution Roles | risks.dev">
+<meta property="og:description" content="Hardens AWS Lambda execution roles by writing least-privilege IAM policies, applying permission boundaries, restricting resource-based policies,...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/securing-aws-lambda-execution-roles">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/cloud-security">Cloud security</a></nav>
+<h1>Securing AWS Lambda Execution Roles</h1>
+<p class="lead">Hardens AWS Lambda execution roles by writing least-privilege IAM policies, applying permission boundaries, restricting resource-based policies, validating permissions with IAM Access Analyzer, and enforcing role scoping through SCPs. Use when deploying new Lambda functions, remediating overly permissive Lambda roles found in an audit, or building reusable least-privilege IAM role templates for serverless teams.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 19, 2026: corrected AWS options that would be rejected.</p>
+</blockquote>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When deploying new Lambda functions and defining their IAM execution roles</li>
+<li>When remediating overly permissive Lambda roles discovered during security audits</li>
+<li>When implementing least-privilege access patterns for serverless architectures</li>
+<li>When building reusable IAM templates for Lambda functions across teams</li>
+<li>When Security Hub or Prowler reports Lambda functions with excessive permissions</li>
+</ul>
+<p><strong>Do not use</strong> for securing Lambda function invocation (use resource-based policies and API Gateway authorizers), for Lambda code security (use SAST tools), or for Lambda network security (use VPC configuration and security groups).</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>IAM permissions for policy creation, role modification, and Access Analyzer operations</li>
+<li>AWS IAM Access Analyzer enabled in the account</li>
+<li>CloudTrail data events enabled for Lambda to capture actual API usage</li>
+<li>Existing Lambda functions to audit and scope permissions for</li>
+<li>Understanding of each function&#39;s required AWS service interactions</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-audit-current-lambda-execution-role-permissions">Step 1: Audit Current Lambda Execution Role Permissions</h3>
+<p>Enumerate all Lambda functions and their associated IAM roles to identify over-privileged functions.</p>
+<pre tabindex="0"><code># List all Lambda functions with their execution roles
+aws lambda list-functions \
+  --query 'Functions[*].[FunctionName,Role]' --output table
+
+# For each function, analyze attached policies
+for func in $(aws lambda list-functions --query 'Functions[*].FunctionName' --output text); do
+  role_arn=$(aws lambda get-function-configuration --function-name &quot;$func&quot; --query 'Role' --output text)
+  role_name=$(echo &quot;$role_arn&quot; | awk -F'/' '{print $NF}')
+  echo &quot;=== $func -&gt; $role_name ===&quot;
+
+  # Check for AWS managed policies (often too broad)
+  aws iam list-attached-role-policies --role-name &quot;$role_name&quot; \
+    --query 'AttachedPolicies[*].[PolicyName,PolicyArn]' --output table
+
+  # Check inline policies
+  for policy in $(aws iam list-role-policies --role-name &quot;$role_name&quot; --query 'PolicyNames' --output text); do
+    echo &quot;  Inline: $policy&quot;
+    aws iam get-role-policy --role-name &quot;$role_name&quot; --policy-name &quot;$policy&quot; \
+      --query 'PolicyDocument' --output json
+  done
+done</code></pre>
+<h3 id="s-step-2-analyze-actual-api-usage-with-cloudtrail">Step 2: Analyze Actual API Usage with CloudTrail</h3>
+<p>Use CloudTrail and IAM Access Analyzer to determine which API actions the function actually uses.</p>
+<pre tabindex="0"><code># Query CloudTrail for actual API calls made by a Lambda execution role
+aws cloudtrail lookup-events \
+  --lookup-attributes AttributeKey=Username,AttributeValue=LAMBDA_ROLE_NAME \
+  --start-time 2026-01-23T00:00:00Z \
+  --end-time 2026-02-23T00:00:00Z \
+  --query 'Events[*].[EventTime,EventName,EventSource]' \
+  --output table | sort -k2 | uniq -f1
+
+# Use IAM Access Analyzer policy generation (based on CloudTrail activity)
+aws accessanalyzer start-policy-generation \
+  --policy-generation-details '{
+    &quot;principalArn&quot;: &quot;arn:aws:iam::ACCOUNT:role/lambda-execution-role&quot;
+  }' \
+  --cloud-trail-details '{
+    &quot;accessRole&quot;: &quot;arn:aws:iam::ACCOUNT:role/AccessAnalyzerCloudTrailRole&quot;,
+    &quot;trails&quot;: [{
+      &quot;cloudTrailArn&quot;: &quot;arn:aws:cloudtrail:us-east-1:ACCOUNT:trail/management-trail&quot;,
+      &quot;allRegions&quot;: true
+    }],
+    &quot;startTime&quot;: &quot;2026-01-23T00:00:00Z&quot;,
+    &quot;endTime&quot;: &quot;2026-02-23T00:00:00Z&quot;
+  }'
+
+# Check the generated policy
+aws accessanalyzer get-generated-policy \
+  --job-id JOB_ID \
+  --query 'generatedPolicyResult.generatedPolicies[*].policy'</code></pre>
+<h3 id="s-step-3-create-least-privilege-execution-policies">Step 3: Create Least-Privilege Execution Policies</h3>
+<p>Build scoped IAM policies that grant only the specific actions and resources each function needs.</p>
+<pre tabindex="0"><code># Example: Scoped policy for a function that reads from S3 and writes to DynamoDB
+cat &gt; lambda-scoped-policy.json &lt;&lt; 'EOF'
+{
+  &quot;Version&quot;: &quot;2012-10-17&quot;,
+  &quot;Statement&quot;: [
+    {
+      &quot;Sid&quot;: &quot;ReadInputBucket&quot;,
+      &quot;Effect&quot;: &quot;Allow&quot;,
+      &quot;Action&quot;: [
+        &quot;s3:GetObject&quot;,
+        &quot;s3:ListBucket&quot;
+      ],
+      &quot;Resource&quot;: [
+        &quot;arn:aws:s3:::input-data-bucket&quot;,
+        &quot;arn:aws:s3:::input-data-bucket/*&quot;
+      ]
+    },
+    {
+      &quot;Sid&quot;: &quot;WriteDynamoDB&quot;,
+      &quot;Effect&quot;: &quot;Allow&quot;,
+      &quot;Action&quot;: [
+        &quot;dynamodb:PutItem&quot;,
+        &quot;dynamodb:UpdateItem&quot;,
+        &quot;dynamodb:BatchWriteItem&quot;
+      ],
+      &quot;Resource&quot;: &quot;arn:aws:dynamodb:us-east-1:ACCOUNT:table/results-table&quot;
+    },
+    {
+      &quot;Sid&quot;: &quot;CloudWatchLogs&quot;,
+      &quot;Effect&quot;: &quot;Allow&quot;,
+      &quot;Action&quot;: [
+        &quot;logs:CreateLogGroup&quot;,
+        &quot;logs:CreateLogStream&quot;,
+        &quot;logs:PutLogEvents&quot;
+      ],
+      &quot;Resource&quot;: &quot;arn:aws:logs:us-east-1:ACCOUNT:log-group:/aws/lambda/my-function:*&quot;
+    }
+  ]
+}
+EOF
+
+# Create the policy
+aws iam create-policy \
+  --policy-name lambda-my-function-policy \
+  --policy-document file://lambda-scoped-policy.json
+
+# Create execution role with scoped trust policy
+cat &gt; lambda-trust-policy.json &lt;&lt; 'EOF'
+{
+  &quot;Version&quot;: &quot;2012-10-17&quot;,
+  &quot;Statement&quot;: [{
+    &quot;Effect&quot;: &quot;Allow&quot;,
+    &quot;Principal&quot;: {&quot;Service&quot;: &quot;lambda.amazonaws.com&quot;},
+    &quot;Action&quot;: &quot;sts:AssumeRole&quot;,
+    &quot;Condition&quot;: {
+      &quot;StringEquals&quot;: {
+        &quot;aws:SourceAccount&quot;: &quot;ACCOUNT_ID&quot;
+      }
+    }
+  }]
+}
+EOF
+
+aws iam create-role \
+  --role-name lambda-my-function-role \
+  --assume-role-policy-document file://lambda-trust-policy.json
+
+aws iam attach-role-policy \
+  --role-name lambda-my-function-role \
+  --policy-arn arn:aws:iam::ACCOUNT:policy/lambda-my-function-policy</code></pre>
+<h3 id="s-step-4-apply-permission-boundaries">Step 4: Apply Permission Boundaries</h3>
+<p>Implement permission boundaries to set maximum permissions for Lambda execution roles.</p>
+<pre tabindex="0"><code># Create a permission boundary that caps Lambda role capabilities
+cat &gt; lambda-permission-boundary.json &lt;&lt; 'EOF'
+{
+  &quot;Version&quot;: &quot;2012-10-17&quot;,
+  &quot;Statement&quot;: [
+    {
+      &quot;Sid&quot;: &quot;AllowedServices&quot;,
+      &quot;Effect&quot;: &quot;Allow&quot;,
+      &quot;Action&quot;: [
+        &quot;s3:GetObject&quot;, &quot;s3:PutObject&quot;, &quot;s3:ListBucket&quot;,
+        &quot;dynamodb:GetItem&quot;, &quot;dynamodb:PutItem&quot;, &quot;dynamodb:Query&quot;, &quot;dynamodb:UpdateItem&quot;,
+        &quot;sqs:SendMessage&quot;, &quot;sqs:ReceiveMessage&quot;, &quot;sqs:DeleteMessage&quot;,
+        &quot;sns:Publish&quot;,
+        &quot;secretsmanager:GetSecretValue&quot;,
+        &quot;kms:Decrypt&quot;, &quot;kms:GenerateDataKey&quot;,
+        &quot;logs:CreateLogGroup&quot;, &quot;logs:CreateLogStream&quot;, &quot;logs:PutLogEvents&quot;,
+        &quot;xray:PutTraceSegments&quot;, &quot;xray:PutTelemetryRecords&quot;
+      ],
+      &quot;Resource&quot;: &quot;*&quot;
+    },
+    {
+      &quot;Sid&quot;: &quot;DenyPrivilegeEscalation&quot;,
+      &quot;Effect&quot;: &quot;Deny&quot;,
+      &quot;Action&quot;: [
+        &quot;iam:CreateUser&quot;, &quot;iam:CreateRole&quot;, &quot;iam:CreatePolicy&quot;,
+        &quot;iam:AttachRolePolicy&quot;, &quot;iam:AttachUserPolicy&quot;,
+        &quot;iam:PutRolePolicy&quot;, &quot;iam:PutUserPolicy&quot;,
+        &quot;iam:CreateAccessKey&quot;, &quot;iam:PassRole&quot;,
+        &quot;lambda:CreateFunction&quot;, &quot;lambda:UpdateFunctionConfiguration&quot;,
+        &quot;sts:AssumeRole&quot;
+      ],
+      &quot;Resource&quot;: &quot;*&quot;
+    }
+  ]
+}
+EOF
+
+# Create and apply the boundary
+aws iam create-policy \
+  --policy-name lambda-permission-boundary \
+  --policy-document file://lambda-permission-boundary.json
+
+aws iam put-role-permissions-boundary \
+  --role-name lambda-my-function-role \
+  --permissions-boundary arn:aws:iam::ACCOUNT:policy/lambda-permission-boundary</code></pre>
+<h3 id="s-step-5-validate-policies-with-iam-access-analyzer">Step 5: Validate Policies with IAM Access Analyzer</h3>
+<p>Use Access Analyzer to validate policies for security best practices.</p>
+<pre tabindex="0"><code># Validate the scoped policy
+aws accessanalyzer validate-policy \
+  --policy-document file://lambda-scoped-policy.json \
+  --policy-type IDENTITY_POLICY \
+  --query 'findings[*].[findingType,issueCode,learnMoreLink]' --output table
+
+# Check for unused access
+aws accessanalyzer check-no-new-access \
+  --new-policy-document file://lambda-scoped-policy.json \
+  --existing-policy-document file://old-broad-policy.json \
+  --policy-type IDENTITY_POLICY
+
+# Verify the permission boundary effectiveness
+aws iam simulate-principal-policy \
+  --policy-source-arn arn:aws:iam::ACCOUNT:role/lambda-my-function-role \
+  --action-names iam:CreateUser iam:PassRole s3:GetObject dynamodb:PutItem \
+  --query 'EvaluationResults[*].[EvalActionName,EvalDecision]' --output table</code></pre>
+<h3 id="s-step-6-enforce-role-standards-with-scps">Step 6: Enforce Role Standards with SCPs</h3>
+<p>Apply Service Control Policies to prevent Lambda functions from using overly broad roles.</p>
+<pre tabindex="0"><code># SCP to deny Lambda functions using AdministratorAccess
+cat &gt; scp-deny-lambda-admin.json &lt;&lt; 'EOF'
+{
+  &quot;Version&quot;: &quot;2012-10-17&quot;,
+  &quot;Statement&quot;: [{
+    &quot;Sid&quot;: &quot;DenyLambdaAdminRole&quot;,
+    &quot;Effect&quot;: &quot;Deny&quot;,
+    &quot;Action&quot;: &quot;lambda:CreateFunction&quot;,
+    &quot;Resource&quot;: &quot;*&quot;,
+    &quot;Condition&quot;: {
+      &quot;ForAnyValue:StringLike&quot;: {
+        &quot;lambda:FunctionArn&quot;: &quot;*&quot;
+      },
+      &quot;ArnLike&quot;: {
+        &quot;iam:PassedToService&quot;: &quot;lambda.amazonaws.com&quot;
+      }
+    }
+  },
+  {
+    &quot;Sid&quot;: &quot;RequirePermissionBoundary&quot;,
+    &quot;Effect&quot;: &quot;Deny&quot;,
+    &quot;Action&quot;: [
+      &quot;iam:CreateRole&quot;,
+      &quot;iam:AttachRolePolicy&quot;,
+      &quot;iam:PutRolePolicy&quot;
+    ],
+    &quot;Resource&quot;: &quot;arn:aws:iam::*:role/lambda-*&quot;,
+    &quot;Condition&quot;: {
+      &quot;StringNotEquals&quot;: {
+        &quot;iam:PermissionsBoundary&quot;: &quot;arn:aws:iam::*:policy/lambda-permission-boundary&quot;
+      }
+    }
+  }]
+}
+EOF
+
+aws organizations create-policy \
+  --name &quot;lambda-role-guardrails&quot; \
+  --description &quot;Deny risky Lambda role changes&quot; \
+  --type SERVICE_CONTROL_POLICY \
+  --content file://scp-deny-lambda-admin.json</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Execution Role</td>
+<td>IAM role assumed by Lambda during function execution that defines all AWS API actions the function can perform</td>
+</tr>
+<tr>
+<td>Least Privilege</td>
+<td>Security principle of granting only the minimum permissions required for a function to perform its intended operations</td>
+</tr>
+<tr>
+<td>Permission Boundary</td>
+<td>IAM policy that sets the maximum permissions an execution role can have, even if identity policies grant broader access</td>
+</tr>
+<tr>
+<td>IAM Access Analyzer</td>
+<td>AWS service that generates least-privilege policies based on actual CloudTrail usage and validates policies for security issues</td>
+</tr>
+<tr>
+<td>Resource-Scoped Policy</td>
+<td>IAM policy that specifies exact resource ARNs rather than wildcards, limiting access to only the specific resources needed</td>
+</tr>
+<tr>
+<td>Confused Deputy Prevention</td>
+<td>Adding <code>aws:SourceAccount</code> or <code>aws:SourceArn</code> conditions to trust policies to prevent cross-account role assumption attacks</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>IAM Access Analyzer</strong>: Generates least-privilege policies from CloudTrail data and validates policy security</li>
+<li><strong>IAM Policy Simulator</strong>: Tests effective permissions for a role against specific API actions before deployment</li>
+<li><strong>CloudTrail</strong>: Audit log of all API calls used to determine actual function permission usage</li>
+<li><strong>Prowler</strong>: Security tool with Lambda-specific checks for role permissions and configuration</li>
+<li><strong>Checkov</strong>: Infrastructure-as-code scanner that validates Lambda IAM policies in CloudFormation/Terraform</li>
+</ul>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<h3 id="s-scenario-reducing-a-lambda-function-from-administratoraccess-to-least-privilege">Scenario: Reducing a Lambda Function from AdministratorAccess to Least Privilege</h3>
+<p><strong>Context</strong>: A security audit finds 12 Lambda functions using a shared execution role with <code>AdministratorAccess</code>. The team needs to scope each function to minimum required permissions without breaking production.</p>
+<p><strong>Approach</strong>:</p>
+<ol>
+<li>Enable CloudTrail data events for Lambda to capture actual API usage per function</li>
+<li>Wait 30 days to collect a representative sample of API calls</li>
+<li>Use IAM Access Analyzer policy generation for each function&#39;s role usage</li>
+<li>Create individual scoped policies for each function based on actual API usage</li>
+<li>Apply permission boundaries to cap maximum permissions</li>
+<li>Deploy scoped roles to staging and run integration tests</li>
+<li>Roll out to production with canary deployment and rollback plan</li>
+<li>Validate with IAM Policy Simulator before removing the old broad role</li>
+</ol>
+<p><strong>Pitfalls</strong>: Some Lambda functions may have infrequent code paths that only trigger monthly (batch jobs, error handlers). A 30-day observation window may miss rare API calls. Review the function code alongside CloudTrail data to identify all potential API calls. Use Access Analyzer&#39;s policy validation rather than relying solely on generated policies.</p>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>Lambda Execution Role Security Report
+========================================
+Account: 123456789012
+Review Date: 2026-02-23
+Functions Audited: 34
+
+ROLE PERMISSION SUMMARY:
+  Functions with AdministratorAccess:    3 (CRITICAL)
+  Functions with PowerUserAccess:        5 (HIGH)
+  Functions with wildcard actions:      12 (MEDIUM)
+  Functions with scoped policies:       14 (OK)
+
+REMEDIATION PROGRESS:
+  [x] payment-processor: Scoped to DynamoDB + S3 + KMS (3 actions)
+  [x] order-notification: Scoped to SNS + SES (2 actions)
+  [ ] data-pipeline: Generating policy from 30-day CloudTrail data
+  [ ] image-resizer: Awaiting staging validation
+
+PERMISSION BOUNDARY STATUS:
+  Functions with boundary applied:  14 / 34
+  Functions without boundary:       20 / 34
+
+POLICY VALIDATION RESULTS:
+  Policies with security warnings:   4
+  Policies with errors:              0
+  Policies with suggestions:        12</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/cloud-security">Cloud security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>securing-aws-lambda-execution-roles</code></li>
+<li>MITRE ATT&amp;CK: T1078.004, T1530, T1537, T1580</li>
+<li>NIST CSF: PR.IR-01, ID.AM-08, GV.SC-06, DE.CM-01</li>
+<li>Tools: <a href="/wiki/security-tools#t-iam-access-analyzer">IAM Access Analyzer</a>, <a href="/wiki/security-tools#t-iam-policy-simulator">IAM Policy Simulator</a>, <a href="/wiki/security-tools#t-cloudtrail">CloudTrail</a>, <a href="/wiki/security-tools#t-prowler">Prowler</a>, <a href="/wiki/security-tools#t-checkov">Checkov</a></li>
+<li><a href="/skills/securing-aws-lambda-execution-roles/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/detecting-aws-guardduty-findings-automation">Detecting AWS GuardDuty Findings Automation</a></li><li><a href="/wiki/guides/performing-serverless-function-security-review">Performing Serverless Function Security Review</a></li><li><a href="/wiki/guides/implementing-aws-iam-permission-boundaries">Implementing AWS IAM Permission Boundaries</a></li><li><a href="/wiki/guides/detecting-aws-iam-privilege-escalation">Detecting AWS IAM Privilege Escalation</a></li><li><a href="/wiki/guides/implementing-just-in-time-access-provisioning">Implementing Just-In-Time Access Provisioning</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

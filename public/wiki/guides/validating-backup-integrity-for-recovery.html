@@ -1,0 +1,236 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Validating Backup Integrity for Recovery | risks.dev</title>
+<meta name="description" content="Validates backup integrity through cryptographic hash verification, automated restore testing, corruption detection, and recoverability checks to...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/validating-backup-integrity-for-recovery">
+<meta property="og:title" content="Validating Backup Integrity for Recovery | risks.dev">
+<meta property="og:description" content="Validates backup integrity through cryptographic hash verification, automated restore testing, corruption detection, and recoverability checks to...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/validating-backup-integrity-for-recovery">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/incident-response">Incident response</a></nav>
+<h1>Validating Backup Integrity for Recovery</h1>
+<p class="lead">Validates backup integrity through cryptographic hash verification, automated restore testing, corruption detection, and recoverability checks to confirm backups are reliable for disaster recovery and ransomware response. Use before relying on backups for recovery, when building post-backup validation pipelines, auditing backup infrastructure for compliance, or checking immutable/air-gapped backups for silent corruption or tampering.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-pitfalls">Common Pitfalls</a></li><li><a href="#s-references">References</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> This guide mentions helper files that aren&#39;t included here. Get them from the <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills/tree/87435c9b130524649ac81fbc06a886d074600ba5/skills/validating-backup-integrity-for-recovery" rel="nofollow noopener">original library</a>, and review any script before you run it.</p>
+</blockquote>
+<h2 id="s-when-to-use">When to Use</h2>
+<p>Use this skill when:</p>
+<ul>
+<li>Verifying backup integrity before relying on backups for ransomware recovery</li>
+<li>Building automated backup validation pipelines that run after each backup job</li>
+<li>Auditing backup infrastructure to confirm recoverability for compliance (SOC 2, ISO 27001, NIST CSF RC.RP-03)</li>
+<li>Detecting silent data corruption (bit rot) in backup storage before a disaster occurs</li>
+<li>Validating that immutable or air-gapped backups have not been tampered with</li>
+</ul>
+<p><strong>Do not use</strong> for initial backup configuration or scheduling. This skill focuses on post-backup validation.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Access to backup storage (local, NAS, S3, Azure Blob, GCS)</li>
+<li>Python 3.9+ with <code>hashlib</code> (standard library)</li>
+<li>Backup manifests or baseline hash files for comparison</li>
+<li>Isolated restore environment for restore testing</li>
+<li>Backup tool CLI access (restic, borgbackup, rclone, or vendor-specific)</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-generate-baseline-hash-manifest">Step 1: Generate Baseline Hash Manifest</h3>
+<p>Create a cryptographic fingerprint of every file at backup time:</p>
+<pre tabindex="0"><code># Generate SHA-256 manifest for a directory
+find /data/production -type f -exec sha256sum {} \; &gt; /manifests/prod_baseline_$(date +%Y%m%d).sha256
+
+# Verify manifest format
+head -5 /manifests/prod_baseline_20260319.sha256
+# e3b0c44298fc1c149afbf4c8996fb924...  /data/production/config.yaml
+# a7ffc6f8bf1ed76651c14756a061d662...  /data/production/database.sql</code></pre>
+<h3 id="s-step-2-verify-backup-archive-integrity">Step 2: Verify Backup Archive Integrity</h3>
+<p>Check that the backup archive itself is not corrupted:</p>
+<pre tabindex="0"><code># Restic: verify backup repository integrity
+restic -r s3:s3.amazonaws.com/backup-bucket check --read-data
+
+# Borg: verify backup archive
+borg check --verify-data /backup/repo::archive-2026-03-19
+
+# Tar with gzip: verify archive integrity
+gzip -t backup_20260319.tar.gz &amp;&amp; echo &quot;Archive OK&quot; || echo &quot;Archive CORRUPTED&quot;
+
+# AWS S3: verify object checksums
+aws s3api head-object --bucket backup-bucket --key daily/2026-03-19.tar.gz \
+  --checksum-mode ENABLED</code></pre>
+<h3 id="s-step-3-perform-restore-test-to-isolated-environment">Step 3: Perform Restore Test to Isolated Environment</h3>
+<pre tabindex="0"><code># Restore to isolated test directory
+restic -r s3:s3.amazonaws.com/backup-bucket restore latest --target /restore-test/
+
+# Generate hash manifest of restored data
+find /restore-test -type f -exec sha256sum {} \; &gt; /manifests/restored_$(date +%Y%m%d).sha256
+
+# Compare baseline and restored manifests
+diff &lt;(sort /manifests/prod_baseline_20260319.sha256) \
+     &lt;(sort /manifests/restored_20260319.sha256)</code></pre>
+<h3 id="s-step-4-validate-data-completeness">Step 4: Validate Data Completeness</h3>
+<pre tabindex="0"><code># Count files in original vs restored
+echo &quot;Original: $(find /data/production -type f | wc -l) files&quot;
+echo &quot;Restored: $(find /restore-test -type f | wc -l) files&quot;
+
+# Check total size
+echo &quot;Original: $(du -sh /data/production | cut -f1)&quot;
+echo &quot;Restored: $(du -sh /restore-test | cut -f1)&quot;
+
+# Database consistency check after restore
+pg_restore --list backup.dump | wc -l  # Count objects in dump
+psql -c &quot;SELECT schemaname, tablename FROM pg_tables WHERE schemaname='public';&quot; restored_db</code></pre>
+<h3 id="s-step-5-detect-ransomware-artifacts-in-backups">Step 5: Detect Ransomware Artifacts in Backups</h3>
+<p>Before trusting a backup for recovery, scan for ransomware indicators:</p>
+<pre tabindex="0"><code># Check for common ransomware file extensions
+find /restore-test -type f \( \
+  -name &quot;*.encrypted&quot; -o -name &quot;*.locked&quot; -o -name &quot;*.crypt&quot; \
+  -o -name &quot;*.ransom&quot; -o -name &quot;*.pay&quot; -o -name &quot;*.wncry&quot; \
+  -o -name &quot;*.cerber&quot; -o -name &quot;*.locky&quot; -o -name &quot;*.zepto&quot; \
+\) -print
+
+# Check for ransom notes
+find /restore-test -type f \( \
+  -name &quot;README_TO_DECRYPT*&quot; -o -name &quot;HOW_TO_RECOVER*&quot; \
+  -o -name &quot;DECRYPT_INSTRUCTIONS*&quot; -o -name &quot;HELP_DECRYPT*&quot; \
+\) -print
+
+# Check file entropy (high entropy = possible encryption)
+# Files with entropy &gt; 7.9 out of 8.0 are likely encrypted
+python agent.py --entropy-scan /restore-test</code></pre>
+<h3 id="s-step-6-automate-and-schedule-validation">Step 6: Automate and Schedule Validation</h3>
+<pre tabindex="0"><code># cron-based validation schedule
+# Run nightly after backup window
+0 4 * * * /opt/backup-validator/agent.py --validate-latest --notify-on-failure
+# Weekly full restore test
+0 6 * * 0 /opt/backup-validator/agent.py --full-restore-test --config /etc/backup-validator/config.json</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>Hash Manifest</strong></td>
+<td>File containing cryptographic hashes (SHA-256) for every file in a dataset, used as integrity baseline</td>
+</tr>
+<tr>
+<td><strong>Bit Rot</strong></td>
+<td>Gradual data corruption on storage media that silently alters file contents</td>
+</tr>
+<tr>
+<td><strong>Immutable Backup</strong></td>
+<td>Backup that cannot be modified or deleted for a defined retention period</td>
+</tr>
+<tr>
+<td><strong>Restore Test</strong></td>
+<td>Process of recovering data from backup to an isolated environment to verify recoverability</td>
+</tr>
+<tr>
+<td><strong>File Entropy</strong></td>
+<td>Measure of randomness in file contents; encrypted files have entropy near 8.0 bits/byte</td>
+</tr>
+<tr>
+<td><strong>3-2-1 Rule</strong></td>
+<td>Keep 3 copies of data, on 2 different media types, with 1 offsite copy</td>
+</tr>
+<tr>
+<td><strong>Backup Chain</strong></td>
+<td>Sequence of full and incremental backups that must all be intact for recovery</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Tool</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Restic</td>
+<td>Encrypted, deduplicated backup with built-in integrity verification</td>
+</tr>
+<tr>
+<td>BorgBackup</td>
+<td>Deduplicating backup with archive verification</td>
+</tr>
+<tr>
+<td>Rclone</td>
+<td>Cloud storage sync with checksum verification</td>
+</tr>
+<tr>
+<td>AWS S3 Object Lock</td>
+<td>Immutable backup storage with WORM compliance</td>
+</tr>
+<tr>
+<td>Azure Immutable Blob</td>
+<td>Tamper-proof backup storage for compliance</td>
+</tr>
+<tr>
+<td>sha256sum</td>
+<td>Standard hash computation for file integrity</td>
+</tr>
+<tr>
+<td>pg_restore</td>
+<td>PostgreSQL backup validation and restore testing</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-common-pitfalls">Common Pitfalls</h2>
+<ul>
+<li><strong>Never testing restores</strong>: The most common failure mode. Backups that are never restored are untested assumptions.</li>
+<li><strong>Checking only archive integrity, not data integrity</strong>: A valid tar.gz can contain corrupted file contents. Always hash individual files.</li>
+<li><strong>Trusting last backup without scanning for ransomware</strong>: Backups may contain encrypted files if the infection predates the backup.</li>
+<li><strong>Ignoring incremental chain integrity</strong>: A single corrupted incremental backup can break the entire restore chain.</li>
+<li><strong>No alerting on validation failures</strong>: Backup validation must be monitored with alerts, not just logged silently.</li>
+<li><strong>Using MD5 for integrity</strong>: MD5 is cryptographically broken. Use SHA-256 or SHA-3 for integrity verification.</li>
+</ul>
+<h2 id="s-references">References</h2>
+<ul>
+<li>NIST SP 800-184: Guide for Cybersecurity Event Recovery</li>
+<li>NIST CSF 2.0 RC.RP-03: Backup Integrity Verification</li>
+<li>CIS Controls v8: Control 11 - Data Recovery</li>
+<li>CISA Ransomware Guide: <a href="https://www.cisa.gov/stopransomware" rel="nofollow noopener">https://www.cisa.gov/stopransomware</a></li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/incident-response">Incident response</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>validating-backup-integrity-for-recovery</code></li>
+<li>MITRE ATT&amp;CK: T1486, T1490, T1070, T1078, T1489</li>
+<li>NIST CSF: RS.MA-01, RS.MA-02, RS.AN-03, RC.RP-01</li>
+<li>Tools: <a href="/wiki/security-tools#t-restic">restic</a>, <a href="/wiki/security-tools#t-borgbackup">BorgBackup</a>, <a href="/wiki/security-tools#t-rclone">Rclone</a>, <a href="/wiki/security-tools#t-aws-s3-object-lock">AWS S3 Object Lock</a>, <a href="/wiki/security-tools#t-azure-immutable-blob">Azure Immutable Blob</a>, <a href="/wiki/security-tools#t-sha256sum">sha256sum</a>, <a href="/wiki/security-tools#t-pg-restore">pg_restore</a></li>
+<li><a href="/skills/validating-backup-integrity-for-recovery/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/testing-ransomware-recovery-procedures">Testing Ransomware Recovery Procedures</a></li><li><a href="/wiki/guides/acquiring-disk-image-with-dd-and-dcfldd">Acquiring Disk Image with dd and dcfldd</a></li><li><a href="/wiki/guides/implementing-digital-signatures-with-ed25519">Implementing Digital Signatures with Ed25519</a></li><li><a href="/wiki/guides/implementing-ransomware-backup-strategy">Implementing Ransomware Backup Strategy</a></li><li><a href="/wiki/guides/recovering-from-ransomware-attack">Recovering from Ransomware Attack</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

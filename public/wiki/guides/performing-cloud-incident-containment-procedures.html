@@ -1,0 +1,309 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Performing Cloud Incident Containment Procedures | risks.dev</title>
+<meta name="description" content="Execute cloud-native incident containment across AWS, Azure, and GCP using platform CLIs to revoke or disable compromised IAM credentials, isolate...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/performing-cloud-incident-containment-procedures">
+<meta property="og:title" content="Performing Cloud Incident Containment Procedures | risks.dev">
+<meta property="og:description" content="Execute cloud-native incident containment across AWS, Azure, and GCP using platform CLIs to revoke or disable compromised IAM credentials, isolate...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/performing-cloud-incident-containment-procedures">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/incident-response">Incident response</a></nav>
+<h1>Performing Cloud Incident Containment Procedures</h1>
+<p class="lead">Execute cloud-native incident containment across AWS, Azure, and GCP using platform CLIs to revoke or disable compromised IAM credentials, isolate resources with security groups and network ACLs, and preserve forensic evidence via snapshots. Use when responding to a cloud security incident that requires stopping lateral movement while keeping evidence intact for later investigation.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-aws-containment-procedures">AWS Containment Procedures</a></li><li><a href="#s-azure-containment-procedures">Azure Containment Procedures</a></li><li><a href="#s-gcp-containment-procedures">GCP Containment Procedures</a></li><li><a href="#s-evidence-preservation-best-practices">Evidence Preservation Best Practices</a></li><li><a href="#s-mitre-att-ck-cloud-techniques">MITRE ATT&amp;CK Cloud Techniques</a></li><li><a href="#s-references">References</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 19, 2026: replaced Microsoft&#39;s retired AzureAD and MSOnline commands with Microsoft Graph PowerShell.</p>
+</blockquote>
+<h2 id="s-overview">Overview</h2>
+<p>Cloud incident containment requires cloud-native approaches that differ significantly from traditional on-premises response. Containment procedures must leverage platform-specific controls including security groups, IAM policies, network ACLs, and service-level isolation to restrict compromised resources while preserving forensic evidence. According to the 2025 Unit 42 Global Incident Response Report, responding to cloud incidents requires understanding shared responsibility models, ephemeral infrastructure, and API-driven operations. Effective containment involves credential revocation, resource isolation, evidence snapshot creation, and automated response playbook execution.</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When conducting security assessments that involve performing cloud incident containment procedures</li>
+<li>When following incident response procedures for related security events</li>
+<li>When performing scheduled security testing or auditing activities</li>
+<li>When validating security controls through hands-on testing</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Familiarity with incident response concepts and tools</li>
+<li>Access to a test or lab environment for safe execution</li>
+<li>Python 3.8+ with required dependencies installed</li>
+<li>Appropriate authorization for any testing activities</li>
+</ul>
+<h2 id="s-aws-containment-procedures">AWS Containment Procedures</h2>
+<h3 id="s-1-credential-compromise-containment">1. Credential Compromise Containment</h3>
+<pre tabindex="0"><code># Disable compromised IAM user access keys
+aws iam update-access-key --user-name compromised-user \
+  --access-key-id AKIA... --status Inactive
+
+# List and disable all access keys for user
+aws iam list-access-keys --user-name compromised-user
+aws iam delete-access-key --user-name compromised-user --access-key-id AKIA...
+
+# Attach deny-all policy to compromised user
+aws iam put-user-policy --user-name compromised-user \
+  --policy-name DenyAll \
+  --policy-document '{
+    &quot;Version&quot;: &quot;2012-10-17&quot;,
+    &quot;Statement&quot;: [{
+      &quot;Effect&quot;: &quot;Deny&quot;,
+      &quot;Action&quot;: &quot;*&quot;,
+      &quot;Resource&quot;: &quot;*&quot;
+    }]
+  }'
+
+# Revoke all active sessions for IAM role
+aws iam put-role-policy --role-name compromised-role \
+  --policy-name RevokeOldSessions \
+  --policy-document '{
+    &quot;Version&quot;: &quot;2012-10-17&quot;,
+    &quot;Statement&quot;: [{
+      &quot;Effect&quot;: &quot;Deny&quot;,
+      &quot;Action&quot;: &quot;*&quot;,
+      &quot;Resource&quot;: &quot;*&quot;,
+      &quot;Condition&quot;: {
+        &quot;DateLessThan&quot;: {&quot;aws:TokenIssueTime&quot;: &quot;'$(date -u +%Y-%m-%dT%H:%M:%SZ)'&quot;}
+      }
+    }]
+  }'
+
+# Invalidate temporary credentials by updating role trust policy
+aws iam update-assume-role-policy --role-name compromised-role \
+  --policy-document '{&quot;Version&quot;:&quot;2012-10-17&quot;,&quot;Statement&quot;:[]}'</code></pre>
+<h3 id="s-2-ec2-instance-isolation">2. EC2 Instance Isolation</h3>
+<pre tabindex="0"><code># Create quarantine security group (no inbound, no outbound)
+aws ec2 create-security-group --group-name quarantine-sg \
+  --description &quot;Quarantine - No traffic allowed&quot; --vpc-id vpc-xxxxx
+
+# Remove all rules from quarantine SG (default allows outbound)
+aws ec2 revoke-security-group-egress --group-id sg-quarantine \
+  --ip-permissions '[{&quot;IpProtocol&quot;:&quot;-1&quot;,&quot;FromPort&quot;:-1,&quot;ToPort&quot;:-1,&quot;IpRanges&quot;:[{&quot;CidrIp&quot;:&quot;0.0.0.0/0&quot;}]}]'
+
+# Take forensic snapshot BEFORE containment
+aws ec2 create-snapshot --volume-id vol-xxxxx \
+  --description &quot;Forensic snapshot - IR Case 2025-001&quot; \
+  --tag-specifications 'ResourceType=snapshot,Tags=[{Key=IR-Case,Value=2025-001}]'
+
+# Apply quarantine security group to compromised instance
+aws ec2 modify-instance-attribute --instance-id i-xxxxx \
+  --groups sg-quarantine
+
+# Tag instance as compromised
+aws ec2 create-tags --resources i-xxxxx \
+  --tags Key=IR-Status,Value=Contained Key=IR-Case,Value=2025-001
+
+# Capture memory (if SSM agent available)
+aws ssm send-command --instance-ids i-xxxxx \
+  --document-name &quot;AWS-RunShellScript&quot; \
+  --parameters 'commands=[&quot;dd if=/dev/mem of=/tmp/memory.dump bs=1M&quot;]'</code></pre>
+<h3 id="s-3-s3-bucket-containment">3. S3 Bucket Containment</h3>
+<pre tabindex="0"><code># Block all public access
+aws s3api put-public-access-block --bucket compromised-bucket \
+  --public-access-block-configuration \
+  BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true
+
+# Apply deny policy to bucket
+aws s3api put-bucket-policy --bucket compromised-bucket \
+  --policy '{
+    &quot;Version&quot;: &quot;2012-10-17&quot;,
+    &quot;Statement&quot;: [{
+      &quot;Sid&quot;: &quot;DenyAllExceptForensics&quot;,
+      &quot;Effect&quot;: &quot;Deny&quot;,
+      &quot;NotPrincipal&quot;: {&quot;AWS&quot;: &quot;arn:aws:iam::ACCOUNT:role/IR-Forensics&quot;},
+      &quot;Action&quot;: &quot;s3:*&quot;,
+      &quot;Resource&quot;: [&quot;arn:aws:s3:::compromised-bucket&quot;,&quot;arn:aws:s3:::compromised-bucket/*&quot;]
+    }]
+  }'
+
+# Enable versioning to preserve evidence
+aws s3api put-bucket-versioning --bucket compromised-bucket \
+  --versioning-configuration Status=Enabled
+
+# Enable Object Lock for evidence preservation
+aws s3api put-object-lock-configuration --bucket evidence-bucket \
+  --object-lock-configuration '{
+    &quot;ObjectLockEnabled&quot;: &quot;Enabled&quot;,
+    &quot;Rule&quot;: {&quot;DefaultRetention&quot;: {&quot;Mode&quot;: &quot;COMPLIANCE&quot;, &quot;Days&quot;: 365}}
+  }'</code></pre>
+<h3 id="s-4-lambda-function-containment">4. Lambda Function Containment</h3>
+<pre tabindex="0"><code># Set reserved concurrency to 0 (stops all invocations)
+aws lambda put-function-concurrency --function-name compromised-function \
+  --reserved-concurrent-executions 0
+
+# Remove all event source mappings
+aws lambda list-event-source-mappings --function-name compromised-function
+aws lambda delete-event-source-mapping --uuid mapping-uuid</code></pre>
+<h2 id="s-azure-containment-procedures">Azure Containment Procedures</h2>
+<h3 id="s-1-identity-containment">1. Identity Containment</h3>
+<pre tabindex="0"><code># Needs the Microsoft Graph PowerShell modules; the old AzureAD and MSOnline modules are retired
+Connect-MgGraph -Scopes &quot;User.ReadWrite.All&quot;,&quot;Directory.AccessAsUser.All&quot;
+
+# Disable user account
+Update-MgUser -UserId &quot;user-object-id&quot; -AccountEnabled:$false
+
+# Reset user password
+$newPassword = Read-Host &quot;Temporary password&quot;
+Update-MgUser -UserId &quot;user-object-id&quot; -PasswordProfile @{ Password = $newPassword; ForceChangePasswordNextSignIn = $true }
+
+# Revoke all user sessions
+Revoke-MgUserSignInSession -UserId &quot;user-object-id&quot;
+
+# Block sign-in via Conditional Access (emergency policy)
+# Create policy blocking user from all cloud apps
+
+# Revoke Azure AD application consent
+# (also needs the AppRoleAssignment.ReadWrite.All scope)
+Remove-MgServicePrincipalAppRoleAssignment -ServicePrincipalId &quot;sp-object-id&quot; `
+  -AppRoleAssignmentId &quot;assignment-id&quot;</code></pre>
+<h3 id="s-2-vm-isolation">2. VM Isolation</h3>
+<pre tabindex="0"><code># Create Network Security Group with deny-all rules
+$nsg = New-AzNetworkSecurityGroup -ResourceGroupName &quot;rg&quot; -Location &quot;eastus&quot; `
+  -Name &quot;quarantine-nsg&quot; `
+  -SecurityRules @(
+    New-AzNetworkSecurityRuleConfig -Name &quot;DenyAllInbound&quot; -Protocol * `
+      -Direction Inbound -Priority 100 -SourceAddressPrefix * `
+      -SourcePortRange * -DestinationAddressPrefix * `
+      -DestinationPortRange * -Access Deny,
+    New-AzNetworkSecurityRuleConfig -Name &quot;DenyAllOutbound&quot; -Protocol * `
+      -Direction Outbound -Priority 100 -SourceAddressPrefix * `
+      -SourcePortRange * -DestinationAddressPrefix * `
+      -DestinationPortRange * -Access Deny
+  )
+
+# Take disk snapshot for forensics
+$vm = Get-AzVM -ResourceGroupName &quot;rg&quot; -Name &quot;compromised-vm&quot;
+$snapshotConfig = New-AzSnapshotConfig -SourceUri $vm.StorageProfile.OsDisk.ManagedDisk.Id `
+  -Location &quot;eastus&quot; -CreateOption Copy
+New-AzSnapshot -ResourceGroupName &quot;rg&quot; -SnapshotName &quot;forensic-snap&quot; -Snapshot $snapshotConfig
+
+# Apply quarantine NSG to VM NIC
+$nic = Get-AzNetworkInterface -ResourceGroupName &quot;rg&quot; -Name &quot;compromised-nic&quot;
+$nic.NetworkSecurityGroup = $nsg
+Set-AzNetworkInterface -NetworkInterface $nic</code></pre>
+<h3 id="s-3-storage-account-containment">3. Storage Account Containment</h3>
+<pre tabindex="0"><code># Remove network access
+Update-AzStorageAccountNetworkRuleSet -ResourceGroupName &quot;rg&quot; `
+  -Name &quot;storageaccount&quot; -DefaultAction Deny
+
+# Regenerate access keys
+New-AzStorageAccountKey -ResourceGroupName &quot;rg&quot; -Name &quot;storageaccount&quot; -KeyName key1
+New-AzStorageAccountKey -ResourceGroupName &quot;rg&quot; -Name &quot;storageaccount&quot; -KeyName key2
+
+# Revoke all SAS tokens (by rotating keys)
+# Enable immutability for evidence preservation</code></pre>
+<h2 id="s-gcp-containment-procedures">GCP Containment Procedures</h2>
+<h3 id="s-1-iam-containment">1. IAM Containment</h3>
+<pre tabindex="0"><code># Remove all IAM bindings for compromised service account
+gcloud projects get-iam-policy PROJECT_ID --format=json &gt; policy.json
+# Edit policy.json to remove compromised account bindings
+gcloud projects set-iam-policy PROJECT_ID policy.json
+
+# Disable service account
+gcloud iam service-accounts disable SA_EMAIL
+
+# Delete service account keys
+gcloud iam service-accounts keys list --iam-account SA_EMAIL
+gcloud iam service-accounts keys delete KEY_ID --iam-account SA_EMAIL</code></pre>
+<h3 id="s-2-compute-instance-isolation">2. Compute Instance Isolation</h3>
+<pre tabindex="0"><code># Create forensic snapshot
+gcloud compute disks snapshot compromised-disk \
+  --snapshot-names forensic-snap-$(date +%Y%m%d) \
+  --zone us-central1-a
+
+# Apply firewall rule to deny all traffic
+gcloud compute firewall-rules create quarantine-deny-all \
+  --network default --action DENY --rules all \
+  --target-tags quarantine --priority 0
+
+# Tag compromised instance
+gcloud compute instances add-tags compromised-instance \
+  --tags quarantine --zone us-central1-a
+
+# Remove external IP
+gcloud compute instances delete-access-config compromised-instance \
+  --access-config-name &quot;External NAT&quot; --zone us-central1-a</code></pre>
+<h2 id="s-evidence-preservation-best-practices">Evidence Preservation Best Practices</h2>
+<ol>
+<li><strong>Always snapshot before containment</strong> - Create disk/volume snapshots before network isolation</li>
+<li><strong>Preserve CloudTrail/Activity Logs</strong> - Copy logs to write-protected storage</li>
+<li><strong>Document all actions</strong> - Timestamp every containment step taken</li>
+<li><strong>Use break-glass procedures</strong> - Pre-establish emergency access for IR team</li>
+<li><strong>Maintain forensic chain of custody</strong> - Hash all evidence artifacts</li>
+</ol>
+<h2 id="s-mitre-att-ck-cloud-techniques">MITRE ATT&amp;CK Cloud Techniques</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Technique</th>
+<th>Containment Action</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>T1078 - Valid Accounts</td>
+<td>Disable accounts, revoke tokens</td>
+</tr>
+<tr>
+<td>T1530 - Data from Cloud Storage</td>
+<td>Lock down bucket/storage policies</td>
+</tr>
+<tr>
+<td>T1537 - Transfer to Cloud Account</td>
+<td>Block cross-account access</td>
+</tr>
+<tr>
+<td>T1578 - Modify Cloud Compute</td>
+<td>Isolate instances, snapshot disks</td>
+</tr>
+<tr>
+<td>T1552 - Unsecured Credentials</td>
+<td>Rotate all access keys and secrets</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-references">References</h2>
+<ul>
+<li><a href="https://www.sygnia.co/blog/incident-response-to-cloud-security-incidents-aws-azure-and-gcp-best-practices/" rel="nofollow noopener">Sygnia: Cloud Incident Response Best Practices</a></li>
+<li><a href="https://unit42.paloaltonetworks.com/responding-to-cloud-incidents/" rel="nofollow noopener">Unit 42: Responding to Cloud Incidents</a></li>
+<li><a href="https://www.wiz.io/academy/incident-response-checklist" rel="nofollow noopener">Wiz: Cloud Incident Response Checklist</a></li>
+<li><a href="https://learn.microsoft.com/en-us/security/benchmark/azure/mcsb-incident-response" rel="nofollow noopener">Microsoft Cloud Security Benchmark - IR</a></li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/incident-response">Incident response</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>performing-cloud-incident-containment-procedures</code></li>
+<li>MITRE ATT&amp;CK: T1486, T1490, T1070, T1078, T1021</li>
+<li>NIST CSF: RS.MA-01, RS.MA-02, RS.AN-03, RC.RP-01</li>
+<li><a href="/skills/performing-cloud-incident-containment-procedures/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/containing-active-breach">Containing Active Breaches</a></li><li><a href="/wiki/guides/performing-cloud-forensics-investigation">Performing Cloud Forensics Investigation</a></li><li><a href="/wiki/guides/performing-cloud-storage-forensic-acquisition">Performing Cloud Storage Forensic Acquisition</a></li><li><a href="/wiki/guides/deploying-cloud-deception-with-decoy-resources">Deploying Cloud Deception with Decoy Resources</a></li><li><a href="/wiki/guides/enumerating-cloud-with-cloudfox">Enumerating Cloud with CloudFox</a> <span class="badge">Authorized testing</span></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

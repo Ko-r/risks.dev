@@ -1,0 +1,297 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Acquiring Disk Image with dd and dcfldd | risks.dev</title>
+<meta name="description" content="Create forensically sound bit-for-bit disk images with dd or dcfldd on a Linux forensic workstation, preserving evidence integrity through hash...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/acquiring-disk-image-with-dd-and-dcfldd">
+<meta property="og:title" content="Acquiring Disk Image with dd and dcfldd | risks.dev">
+<meta property="og:description" content="Create forensically sound bit-for-bit disk images with dd or dcfldd on a Linux forensic workstation, preserving evidence integrity through hash...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/acquiring-disk-image-with-dd-and-dcfldd">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/digital-forensics">Digital forensics</a></nav>
+<h1>Acquiring Disk Image with dd and dcfldd</h1>
+<p class="lead">Create forensically sound bit-for-bit disk images with dd or dcfldd on a Linux forensic workstation, preserving evidence integrity through hash verification (MD5/SHA) during acquisition. Use when imaging a suspect drive, USB device, or memory card for investigation, preserving volatile disk evidence during incident response, or producing a verified copy for legal or law-enforcement proceedings before any destructive analysis.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When you need to create a forensic copy of a suspect drive for investigation</li>
+<li>During incident response when preserving volatile disk evidence before analysis</li>
+<li>When law enforcement or legal proceedings require a verified bit-for-bit copy</li>
+<li>Before performing any destructive analysis on a storage device</li>
+<li>When acquiring images from physical drives, USB devices, or memory cards</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Linux-based forensic workstation (SIFT, Kali, or any Linux distro)</li>
+<li><code>dd</code> (pre-installed on all Linux systems) or <code>dcfldd</code> (enhanced forensic version)</li>
+<li>Write-blocker hardware or software write-blocking configured</li>
+<li>Destination drive with sufficient storage (larger than source)</li>
+<li>Root/sudo privileges on the forensic workstation</li>
+<li>SHA-256 or MD5 hashing utilities (<code>sha256sum</code>, <code>md5sum</code>)</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-identify-the-target-device-and-enable-write-protection">Step 1: Identify the Target Device and Enable Write Protection</h3>
+<pre tabindex="0"><code># List all connected block devices to identify the target
+lsblk -o NAME,SIZE,TYPE,MOUNTPOINT,MODEL
+
+# Verify the device details
+fdisk -l /dev/sdb
+
+# Enable software write-blocking (if no hardware blocker)
+blockdev --setro /dev/sdb
+
+# Verify read-only status
+blockdev --getro /dev/sdb
+# Output: 1 (means read-only is enabled)
+
+# Alternatively, use udev rules for persistent write-blocking
+echo 'SUBSYSTEM==&quot;block&quot;, ATTRS{serial}==&quot;WD-WCAV5H861234&quot;, ATTR{ro}=&quot;1&quot;' &gt; /etc/udev/rules.d/99-writeblock.rules
+udevadm control --reload-rules</code></pre>
+<h3 id="s-step-2-prepare-the-destination-and-document-the-source">Step 2: Prepare the Destination and Document the Source</h3>
+<pre tabindex="0"><code># Create case directory structure
+mkdir -p /cases/case-2024-001/{images,hashes,logs,notes}
+
+# Document source drive information
+hdparm -I /dev/sdb &gt; /cases/case-2024-001/notes/source_drive_info.txt
+
+# Record the serial number and model
+smartctl -i /dev/sdb &gt;&gt; /cases/case-2024-001/notes/source_drive_info.txt
+
+# Pre-hash the source device
+sha256sum /dev/sdb | tee /cases/case-2024-001/hashes/source_hash_before.txt</code></pre>
+<h3 id="s-step-3-acquire-the-image-using-dd">Step 3: Acquire the Image Using dd</h3>
+<pre tabindex="0"><code># Basic dd acquisition with progress and error handling
+dd if=/dev/sdb of=/cases/case-2024-001/images/evidence.dd \
+   bs=4096 \
+   conv=noerror,sync \
+   status=progress 2&gt;&amp;1 | tee /cases/case-2024-001/logs/dd_acquisition.log
+
+# For compressed images to save space
+dd if=/dev/sdb bs=4096 conv=noerror,sync status=progress | \
+   gzip -c &gt; /cases/case-2024-001/images/evidence.dd.gz
+
+# Using dd with a specific count for partial acquisition
+dd if=/dev/sdb of=/cases/case-2024-001/images/first_1gb.dd \
+   bs=1M count=1024 status=progress</code></pre>
+<h3 id="s-step-4-acquire-using-dcfldd-preferred-forensic-method">Step 4: Acquire Using dcfldd (Preferred Forensic Method)</h3>
+<pre tabindex="0"><code># Install dcfldd if not present
+apt-get install dcfldd
+
+# Acquire image with built-in hashing and split output
+dcfldd if=/dev/sdb \
+   of=/cases/case-2024-001/images/evidence.dd \
+   hash=sha256,md5 \
+   hashwindow=1G \
+   hashlog=/cases/case-2024-001/hashes/acquisition_hashes.txt \
+   bs=4096 \
+   conv=noerror,sync \
+   errlog=/cases/case-2024-001/logs/dcfldd_errors.log
+
+# Split large images into manageable segments
+dcfldd if=/dev/sdb \
+   of=/cases/case-2024-001/images/evidence.dd \
+   hash=sha256 \
+   hashlog=/cases/case-2024-001/hashes/split_hashes.txt \
+   bs=4096 \
+   split=2G \
+   splitformat=aa
+
+# Acquire with verification pass
+dcfldd if=/dev/sdb \
+   of=/cases/case-2024-001/images/evidence.dd \
+   hash=sha256 \
+   hashlog=/cases/case-2024-001/hashes/verification.txt \
+   vf=/cases/case-2024-001/images/evidence.dd \
+   verifylog=/cases/case-2024-001/logs/verify.log</code></pre>
+<h3 id="s-step-5-verify-image-integrity">Step 5: Verify Image Integrity</h3>
+<pre tabindex="0"><code># Hash the acquired image
+sha256sum /cases/case-2024-001/images/evidence.dd | \
+   tee /cases/case-2024-001/hashes/image_hash.txt
+
+# Compare source and image hashes
+diff &lt;(sha256sum /dev/sdb | awk '{print $1}') \
+     &lt;(sha256sum /cases/case-2024-001/images/evidence.dd | awk '{print $1}')
+
+# If using split images, verify each segment
+sha256sum /cases/case-2024-001/images/evidence.dd.* | \
+   tee /cases/case-2024-001/hashes/split_image_hashes.txt
+
+# Re-hash source to confirm no changes occurred
+sha256sum /dev/sdb | tee /cases/case-2024-001/hashes/source_hash_after.txt
+diff /cases/case-2024-001/hashes/source_hash_before.txt \
+     /cases/case-2024-001/hashes/source_hash_after.txt</code></pre>
+<h3 id="s-step-6-document-the-acquisition-process">Step 6: Document the Acquisition Process</h3>
+<pre tabindex="0"><code># Generate acquisition report
+cat &lt;&lt; 'EOF' &gt; /cases/case-2024-001/notes/acquisition_report.txt
+DISK IMAGE ACQUISITION REPORT
+==============================
+Case Number: 2024-001
+Date/Time: $(date -u +&quot;%Y-%m-%d %H:%M:%S UTC&quot;)
+Examiner: [Name]
+
+Source Device: /dev/sdb
+Model: [from hdparm output]
+Serial: [from hdparm output]
+Size: [from fdisk output]
+
+Acquisition Tool: dcfldd v1.9.1
+Block Size: 4096
+Write Blocker: [Hardware/Software model]
+
+Image File: evidence.dd
+Image Hash (SHA-256): [from hash file]
+Source Hash (SHA-256): [from hash file]
+Hash Match: YES/NO
+
+Errors During Acquisition: [from error log]
+EOF
+
+# Compress logs for archival
+tar -czf /cases/case-2024-001/acquisition_package.tar.gz \
+   /cases/case-2024-001/hashes/ \
+   /cases/case-2024-001/logs/ \
+   /cases/case-2024-001/notes/</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Concept</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Bit-for-bit copy</td>
+<td>Exact replica of source including unallocated space and slack space</td>
+</tr>
+<tr>
+<td>Write blocker</td>
+<td>Hardware or software mechanism preventing writes to evidence media</td>
+</tr>
+<tr>
+<td>Hash verification</td>
+<td>Cryptographic hash comparing source and image to prove integrity</td>
+</tr>
+<tr>
+<td>Block size (bs)</td>
+<td>Transfer chunk size affecting speed; 4096 or 64K typical for forensics</td>
+</tr>
+<tr>
+<td>conv=noerror,sync</td>
+<td>Continue on read errors and pad with zeros to maintain offset alignment</td>
+</tr>
+<tr>
+<td>Chain of custody</td>
+<td>Documented trail proving evidence has not been tampered with</td>
+</tr>
+<tr>
+<td>Split imaging</td>
+<td>Breaking large images into smaller files for storage and transport</td>
+</tr>
+<tr>
+<td>Raw/dd format</td>
+<td>Bit-for-bit image format without metadata container overhead</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Tool</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>dd</td>
+<td>Standard Unix disk duplication utility for raw imaging</td>
+</tr>
+<tr>
+<td>dcfldd</td>
+<td>DoD Computer Forensics Laboratory enhanced version of dd with hashing</td>
+</tr>
+<tr>
+<td>dc3dd</td>
+<td>Another forensic dd variant from the DoD Cyber Crime Center</td>
+</tr>
+<tr>
+<td>sha256sum</td>
+<td>SHA-256 hash calculation for integrity verification</td>
+</tr>
+<tr>
+<td>blockdev</td>
+<td>Linux command to set block device read-only mode</td>
+</tr>
+<tr>
+<td>hdparm</td>
+<td>Drive identification and parameter reporting</td>
+</tr>
+<tr>
+<td>smartctl</td>
+<td>S.M.A.R.T. data retrieval for drive health and identification</td>
+</tr>
+<tr>
+<td>lsblk</td>
+<td>Block device enumeration and identification</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<p><strong>Scenario 1: Acquiring a Suspect Laptop Hard Drive</strong>
+Connect the drive via a Tableau T35u hardware write-blocker, identify as <code>/dev/sdb</code>, use dcfldd with SHA-256 hashing, split into 4GB segments for DVD archival, verify hashes match, document in case notes.</p>
+<p><strong>Scenario 2: Imaging a USB Flash Drive from a Compromised Workstation</strong>
+Use software write-blocking with <code>blockdev --setro</code>, acquire with dcfldd including MD5 and SHA-256 dual hashing, image is small enough for single file, verify and store on encrypted case drive.</p>
+<p><strong>Scenario 3: Remote Acquisition Over Network</strong>
+Use dd piped through netcat or ssh for remote acquisition: <code>ssh root@remote &quot;dd if=/dev/sda bs=4096&quot; | dd of=remote_image.dd bs=4096</code>, hash both ends independently to verify transfer integrity.</p>
+<p><strong>Scenario 4: Acquiring from a Failing Drive</strong>
+Use <code>ddrescue</code> first to recover readable sectors, then use dd with <code>conv=noerror,sync</code> to fill gaps with zeros, document which sectors were unreadable in the error log.</p>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>Acquisition Summary:
+  Source:       /dev/sdb (500GB Western Digital WD5000AAKX)
+  Destination:  /cases/case-2024-001/images/evidence.dd
+  Tool:         dcfldd 1.9.1
+  Block Size:   4096 bytes
+  Duration:     2h 15m 32s
+  Bytes Copied: 500,107,862,016
+  Errors:       0 bad sectors
+  Source SHA-256:  a3f2b8c9d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1
+  Image SHA-256:   a3f2b8c9d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1
+  Verification:    PASSED - Hashes match</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/digital-forensics">Digital forensics</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>acquiring-disk-image-with-dd-and-dcfldd</code></li>
+<li>MITRE ATT&amp;CK: T1006, T1005, T1025, T1074.001</li>
+<li>NIST CSF: RS.AN-03, DE.AE-02, RS.MA-01</li>
+<li>Tools: <a href="/wiki/security-tools#t-dd">dd</a>, <a href="/wiki/security-tools#t-dcfldd">dcfldd</a>, <a href="/wiki/security-tools#t-dc3dd">dc3dd</a>, <a href="/wiki/security-tools#t-sha256sum">sha256sum</a>, <a href="/wiki/security-tools#t-blockdev">blockdev</a>, <a href="/wiki/security-tools#t-hdparm">hdparm</a>, <a href="/wiki/security-tools#t-smartctl">smartctl</a>, <a href="/wiki/security-tools#t-lsblk">lsblk</a></li>
+<li><a href="/skills/acquiring-disk-image-with-dd-and-dcfldd/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/performing-endpoint-forensics-investigation">Performing Endpoint Forensics Investigation</a></li><li><a href="/wiki/guides/performing-disk-forensics-investigation">Performing Disk Forensics Investigation</a></li><li><a href="/wiki/guides/validating-backup-integrity-for-recovery">Validating Backup Integrity for Recovery</a></li><li><a href="/wiki/guides/analyzing-disk-image-with-autopsy">Analyzing Disk Image with Autopsy</a></li><li><a href="/wiki/guides/analyzing-docker-container-forensics">Analyzing Docker Container Forensics</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

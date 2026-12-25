@@ -1,0 +1,374 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Detecting Process Injection Techniques | risks.dev</title>
+<meta name="description" content="Detects and analyzes process injection techniques used by malware including classic DLL injection, process hollowing, APC injection, thread hijacking,...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/detecting-process-injection-techniques">
+<meta property="og:title" content="Detecting Process Injection Techniques | risks.dev">
+<meta property="og:description" content="Detects and analyzes process injection techniques used by malware including classic DLL injection, process hollowing, APC injection, thread hijacking,...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/detecting-process-injection-techniques">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/malware-analysis">Malware analysis</a></nav>
+<h1>Detecting Process Injection Techniques</h1>
+<p class="lead">Detects and analyzes process injection techniques used by malware including classic DLL injection, process hollowing, APC injection, thread hijacking, and reflective loading. Uses memory forensics, API monitoring, and behavioral analysis to identify injection artifacts. Activates for requests involving process injection detection, code injection analysis, hollowed process investigation, or in-memory threat detection.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 20, 2026: replaced Volatility plugins that don&#39;t exist in Volatility 3.</p>
+</blockquote>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>EDR alerts on suspicious API call sequences (VirtualAllocEx + WriteProcessMemory + CreateRemoteThread)</li>
+<li>A legitimate process (explorer.exe, svchost.exe) exhibits unexpected network connections or file operations</li>
+<li>Memory forensics reveals executable code in memory regions that should not contain it</li>
+<li>Investigating living-off-the-land attacks where malware hides inside trusted processes</li>
+<li>Building detection logic for specific injection techniques in EDR or SIEM rules</li>
+</ul>
+<p><strong>Do not use</strong> for standard DLL loading analysis; injection implies unauthorized code placement in a process without that process&#39;s cooperation.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Volatility 3 for memory forensics analysis of injection artifacts</li>
+<li>Sysmon configured with Event IDs 8 (CreateRemoteThread) and 10 (ProcessAccess)</li>
+<li>API Monitor or x64dbg for observing injection API calls in real-time</li>
+<li>Process Hacker or Process Explorer for inspecting process memory regions</li>
+<li>Understanding of Windows memory management (VirtualAlloc, VAD, page protections)</li>
+<li>Isolated analysis environment for safe malware execution and monitoring</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-identify-injection-via-memory-forensics">Step 1: Identify Injection via Memory Forensics</h3>
+<p>Use Volatility to detect injected code in process memory:</p>
+<pre tabindex="0"><code># malfind: Primary injection detection plugin
+vol3 -f memory.dmp windows.malfind
+
+# malfind detects:
+# - Memory regions with PAGE_EXECUTE_READWRITE (RWX) protection
+# - PE headers (MZ signature) in non-image VAD entries
+# - Executable memory not backed by a file on disk
+
+# Filter by specific process
+vol3 -f memory.dmp windows.malfind --pid 852
+
+# Dump injected memory regions for analysis
+vol3 -f memory.dmp windows.malfind --dump
+
+# Check VAD (Virtual Address Descriptor) tree for anomalies
+vol3 -f memory.dmp windows.vadinfo --pid 852
+
+# Detect hollowed processes (mapped image doesn't match disk)
+vol3 -f memory.dmp windows.hollowprocesses</code></pre>
+<h3 id="s-step-2-classify-the-injection-technique">Step 2: Classify the Injection Technique</h3>
+<p>Identify which injection method was used based on artifacts:</p>
+<pre tabindex="0"><code>Process Injection Techniques and Detection Artifacts:
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+1. Classic DLL Injection
+   APIs: OpenProcess -&gt; VirtualAllocEx -&gt; WriteProcessMemory -&gt; CreateRemoteThread
+   Artifact: Loaded DLL in target process not present in known-good baseline
+   Detection: New DLL in dlllist not matching disk hash, CreateRemoteThread event
+
+2. Process Hollowing (RunPE)
+   APIs: CreateProcess(SUSPENDED) -&gt; NtUnmapViewOfSection -&gt; VirtualAllocEx -&gt;
+         WriteProcessMemory -&gt; SetThreadContext -&gt; ResumeThread
+   Artifact: Process image in memory doesn't match file on disk
+   Detection: hollowprocesses plugin, mismatched PE headers vs disk file
+
+3. APC Injection
+   APIs: OpenProcess -&gt; VirtualAllocEx -&gt; WriteProcessMemory -&gt; QueueUserAPC
+   Artifact: Alertable thread has queued APC pointing to injected code
+   Detection: Thread start addresses outside known modules
+
+4. Thread Hijacking
+   APIs: OpenProcess -&gt; VirtualAllocEx -&gt; WriteProcessMemory -&gt;
+         SuspendThread -&gt; GetThreadContext -&gt; SetThreadContext -&gt; ResumeThread
+   Artifact: Thread instruction pointer changed to injected code
+   Detection: Thread context modification, EIP/RIP outside module boundaries
+
+5. Reflective DLL Injection
+   APIs: VirtualAllocEx -&gt; WriteProcessMemory -&gt; CreateRemoteThread (to reflective loader)
+   Artifact: DLL loaded in memory but NOT in loaded module list
+   Detection: malfind (PE in non-image memory), module not in ldrmodules
+
+6. Process Doppelganging
+   APIs: NtCreateTransaction -&gt; NtCreateFile(transacted) -&gt; NtWriteFile -&gt;
+         NtCreateSection -&gt; NtRollbackTransaction -&gt; NtCreateProcessEx
+   Artifact: Process created from transacted file that was rolled back
+   Detection: Process with no corresponding file on disk
+
+7. AtomBombing
+   APIs: GlobalAddAtom -&gt; NtQueueApcThread (with GlobalGetAtomName)
+   Artifact: Code stored in global atom table, APC triggers copy to target
+   Detection: Unusual atom table entries, APC injection indicators</code></pre>
+<h3 id="s-step-3-detect-injection-via-sysmon-events">Step 3: Detect Injection via Sysmon Events</h3>
+<p>Analyze Sysmon and Windows Event Log data:</p>
+<pre tabindex="0"><code># Sysmon Event ID 8: CreateRemoteThread
+# Detect when one process creates a thread in another
+wevtutil qe &quot;Microsoft-Windows-Sysmon/Operational&quot; \
+  /q:&quot;*[System[EventID=8]]&quot; /f:text /c:20
+
+# Sysmon Event ID 10: ProcessAccess
+# Detect suspicious access rights to other processes
+# DesiredAccess containing PROCESS_VM_WRITE (0x0020) + PROCESS_CREATE_THREAD (0x0002)
+wevtutil qe &quot;Microsoft-Windows-Sysmon/Operational&quot; \
+  /q:&quot;*[System[EventID=10]]&quot; /f:text /c:20
+
+# Sysmon Event ID 1: Process Creation
+# Detect process hollowing via suspicious parent-child relationships
+wevtutil qe &quot;Microsoft-Windows-Sysmon/Operational&quot; \
+  /q:&quot;*[System[EventID=1]]&quot; /f:text /c:20</code></pre>
+<pre tabindex="0"><code># Parse Sysmon events for injection indicators
+import xml.etree.ElementTree as ET
+import subprocess
+
+# Query CreateRemoteThread events
+result = subprocess.run(
+    [&quot;wevtutil&quot;, &quot;qe&quot;, &quot;Microsoft-Windows-Sysmon/Operational&quot;,
+     &quot;/q:*[System[EventID=8]]&quot;, &quot;/f:xml&quot;, &quot;/c:100&quot;],
+    capture_output=True, text=True
+)
+
+suspicious_injections = []
+for event_xml in result.stdout.split(&quot;&lt;/Event&gt;&quot;):
+    if not event_xml.strip():
+        continue
+    try:
+        root = ET.fromstring(event_xml + &quot;&lt;/Event&gt;&quot;)
+        ns = {&quot;e&quot;: &quot;http://schemas.microsoft.com/win/2004/08/events/event&quot;}
+        data = {}
+        for d in root.findall(&quot;.//e:EventData/e:Data&quot;, ns):
+            data[d.get(&quot;Name&quot;)] = d.text
+
+        source = data.get(&quot;SourceImage&quot;, &quot;&quot;)
+        target = data.get(&quot;TargetImage&quot;, &quot;&quot;)
+
+        # Flag injections from unusual sources into system processes
+        system_procs = [&quot;svchost.exe&quot;, &quot;explorer.exe&quot;, &quot;lsass.exe&quot;, &quot;winlogon.exe&quot;]
+        if any(p in target.lower() for p in system_procs):
+            if not any(p in source.lower() for p in [&quot;csrss.exe&quot;, &quot;services.exe&quot;, &quot;lsass.exe&quot;]):
+                print(f&quot;[!] Suspicious injection: {source} -&gt; {target}&quot;)
+                suspicious_injections.append(data)
+    except:
+        pass</code></pre>
+<h3 id="s-step-4-analyze-injected-code">Step 4: Analyze Injected Code</h3>
+<p>Examine the injected payload to understand its purpose:</p>
+<pre tabindex="0"><code># Dump injected code from Volatility malfind
+vol3 -f memory.dmp windows.malfind --pid 852 --dump
+
+# Analyze the dumped region
+file malfind.*.dmp
+
+# If it contains a PE (MZ header), analyze as a standalone executable
+python3 &lt;&lt; 'PYEOF'
+import pefile
+
+# Attempt to parse as PE
+try:
+    pe = pefile.PE(&quot;malfind.852.0x400000.dmp&quot;)
+    print(&quot;Injected PE detected!&quot;)
+    print(f&quot;  Architecture: {'x64' if pe.FILE_HEADER.Machine == 0x8664 else 'x86'}&quot;)
+    print(f&quot;  Imports:&quot;)
+    if hasattr(pe, 'DIRECTORY_ENTRY_IMPORT'):
+        for entry in pe.DIRECTORY_ENTRY_IMPORT:
+            print(f&quot;    {entry.dll.decode()}: {len(entry.imports)} functions&quot;)
+except:
+    print(&quot;Not a valid PE - likely shellcode&quot;)
+    # Analyze as shellcode
+    with open(&quot;malfind.852.0x400000.dmp&quot;, &quot;rb&quot;) as f:
+        shellcode = f.read()
+    print(f&quot;  Size: {len(shellcode)} bytes&quot;)
+    print(f&quot;  First bytes: {shellcode[:32].hex()}&quot;)
+PYEOF
+
+# Disassemble shellcode
+python3 -c &quot;
+from capstone import Cs, CS_ARCH_X86, CS_MODE_64
+with open('malfind.852.0x400000.dmp', 'rb') as f:
+    code = f.read()[:256]
+md = Cs(CS_ARCH_X86, CS_MODE_64)
+for insn in md.disasm(code, 0x400000):
+    print(f'  0x{insn.address:X}: {insn.mnemonic} {insn.op_str}')
+&quot;
+
+# Scan with YARA for known payloads
+vol3 -f memory.dmp windows.vadyarascan --pid 852 --yara-file malware_rules.yar</code></pre>
+<h3 id="s-step-5-map-to-mitre-att-ck">Step 5: Map to MITRE ATT&amp;CK</h3>
+<p>Classify detected techniques in the ATT&amp;CK framework:</p>
+<pre tabindex="0"><code>MITRE ATT&amp;CK Process Injection Sub-Techniques (T1055):
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+T1055.001  Dynamic-link Library Injection
+T1055.002  Portable Executable Injection
+T1055.003  Thread Execution Hijacking
+T1055.004  Asynchronous Procedure Call (APC)
+T1055.005  Thread Local Storage
+T1055.008  Ptrace System Calls (Linux)
+T1055.009  Proc Memory (/proc/pid/mem - Linux)
+T1055.011  Extra Window Memory Injection
+T1055.012  Process Hollowing
+T1055.013  Process Doppelganging
+T1055.014  VDSO Hijacking (Linux)
+T1055.015  ListPlanting</code></pre>
+<h3 id="s-step-6-create-detection-signatures">Step 6: Create Detection Signatures</h3>
+<p>Build detection rules for the identified technique:</p>
+<pre tabindex="0"><code># Sigma rule for CreateRemoteThread injection
+title: Suspicious CreateRemoteThread into System Process
+logsource:
+    product: windows
+    service: sysmon
+detection:
+    selection:
+        EventID: 8
+        TargetImage|endswith:
+            - '\svchost.exe'
+            - '\explorer.exe'
+            - '\lsass.exe'
+    filter:
+        SourceImage|endswith:
+            - '\csrss.exe'
+            - '\services.exe'
+            - '\svchost.exe'
+    condition: selection and not filter
+level: high</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>Process Injection</strong></td>
+<td>Technique of executing code within the address space of another process, typically to evade detection and inherit the target&#39;s trust level</td>
+</tr>
+<tr>
+<td><strong>Process Hollowing</strong></td>
+<td>Creating a legitimate process in suspended state, unmapping its memory, writing malicious code, and resuming execution to masquerade as the legitimate process</td>
+</tr>
+<tr>
+<td><strong>Reflective DLL Injection</strong></td>
+<td>Loading a DLL into a process&#39;s memory without using the Windows loader, so the DLL does not appear in the loaded module list</td>
+</tr>
+<tr>
+<td><strong>APC Injection</strong></td>
+<td>Queuing an Asynchronous Procedure Call to a thread in the target process, causing it to execute injected code when the thread enters an alertable state</td>
+</tr>
+<tr>
+<td><strong>VAD (Virtual Address Descriptor)</strong></td>
+<td>Windows kernel structure describing memory regions in a process; anomalous VAD entries (RWX permissions, non-image PE) indicate injection</td>
+</tr>
+<tr>
+<td><strong>CreateRemoteThread</strong></td>
+<td>Windows API creating a thread in another process; the primary mechanism for classic DLL injection and many other injection techniques</td>
+</tr>
+<tr>
+<td><strong>PAGE_EXECUTE_READWRITE</strong></td>
+<td>Memory protection allowing read, write, and execute; rarely used by legitimate applications, common indicator of injected code</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>Volatility (malfind)</strong>: Memory forensics plugin detecting injected code through VAD analysis and PE header scanning in non-image memory regions</li>
+<li><strong>Sysmon</strong>: System Monitor providing detailed Windows event logging including CreateRemoteThread (EID 8) and ProcessAccess (EID 10)</li>
+<li><strong>Process Hacker</strong>: Advanced process management tool showing detailed memory regions, thread stacks, and injected modules</li>
+<li><strong>API Monitor</strong>: Windows tool for monitoring and logging API calls made by processes, useful for observing injection sequences in real-time</li>
+<li><strong>pe-sieve</strong>: Tool scanning running processes for signs of code injection, hooking, and hollowing</li>
+</ul>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<h3 id="s-scenario-investigating-a-hollowed-svchost-exe-process">Scenario: Investigating a Hollowed svchost.exe Process</h3>
+<p><strong>Context</strong>: EDR alerts on svchost.exe making HTTPS connections to an external IP. Svchost.exe should only communicate with Microsoft services. Memory analysis is needed to confirm process hollowing.</p>
+<p><strong>Approach</strong>:</p>
+<ol>
+<li>Capture memory dump of the suspicious svchost.exe process</li>
+<li>Run Volatility <code>malfind</code> to detect injected PE in the process memory</li>
+<li>Compare the in-memory image base with the on-disk svchost.exe file hash</li>
+<li>Check the process parent (should be services.exe) and creation parameters</li>
+<li>Dump the hollowed executable from memory and analyze with Ghidra</li>
+<li>Run <code>netscan</code> to confirm the network connections from the hollowed process</li>
+<li>Scan dumped code with YARA for malware family identification</li>
+</ol>
+<p><strong>Pitfalls</strong>:</p>
+<ul>
+<li>Assuming all svchost.exe instances are identical (each loads different service DLLs)</li>
+<li>Not checking the parent process (hollowed processes often have wrong parents)</li>
+<li>Relying only on process name matching (attackers specifically target svchost.exe because multiple instances are expected)</li>
+<li>Missing the injection source process that may have already terminated</li>
+</ul>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>PROCESS INJECTION ANALYSIS REPORT
+====================================
+Dump File:        memory.dmp
+Analysis Tool:    Volatility 3.2 + Sysmon
+
+INJECTION DETECTED
+Target Process:   svchost.exe (PID: 852)
+Source Process:    malware.exe (PID: 2184) [terminated]
+Technique:        Process Hollowing (T1055.012)
+
+EVIDENCE
+malfind Results:
+  PID 852 (svchost.exe):
+    Address: 0x00400000
+    Size:    184,320 bytes
+    Protection: PAGE_EXECUTE_READWRITE
+    Header: MZ (PE32 executable)
+    NOT backed by disk file
+
+Process Verification:
+  Expected Image: C:\Windows\System32\svchost.exe (SHA-256: aaa...)
+  In-Memory Image: Unknown PE (SHA-256: bbb...)
+  Result: MISMATCH - HOLLOWED PROCESS
+
+Sysmon Events:
+  [4688] malware.exe (PID 2184) created svchost.exe (PID 852) SUSPENDED
+  [10]   malware.exe accessed svchost.exe with PROCESS_VM_WRITE
+  [8]    malware.exe created remote thread in svchost.exe
+
+INJECTED PAYLOAD ANALYSIS
+SHA-256:          bbb123def456...
+YARA Match:       CobaltStrike_Beacon_x64
+Type:             Cobalt Strike Beacon (HTTP)
+C2:               hxxps://185.220.101[.]42/updates
+
+MITRE ATT&amp;CK
+T1055.012  Process Hollowing
+T1071.001  Web Protocols (HTTPS C2)
+T1036.005  Match Legitimate Name (svchost.exe)</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/malware-analysis">Malware analysis</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>detecting-process-injection-techniques</code></li>
+<li>MITRE ATT&amp;CK: T1027, T1055, T1140, T1497, T1070</li>
+<li>NIST CSF: DE.AE-02, RS.AN-03, ID.RA-01, DE.CM-01</li>
+<li>Tools: <a href="/wiki/security-tools#t-volatility-malfind">Volatility (malfind)</a>, <a href="/wiki/security-tools#t-sysmon">Sysmon</a>, <a href="/wiki/security-tools#t-process-hacker">Process Hacker</a>, <a href="/wiki/security-tools#t-api-monitor">API Monitor</a>, <a href="/wiki/security-tools#t-pe-sieve">pe-sieve</a></li>
+<li><a href="/skills/detecting-process-injection-techniques/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/detecting-t1055-process-injection-with-sysmon">Detecting T1055 Process Injection with Sysmon</a></li><li><a href="/wiki/guides/performing-memory-forensics-with-volatility3-plugins">Performing Memory Forensics with Volatility3 Plugins</a></li><li><a href="/wiki/guides/conducting-memory-forensics-with-volatility">Conducting Memory Forensics with Volatility</a></li><li><a href="/wiki/guides/detecting-rootkit-activity">Detecting Rootkit Activity</a></li><li><a href="/wiki/guides/detecting-process-hollowing-technique">Detecting Process Hollowing Technique</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

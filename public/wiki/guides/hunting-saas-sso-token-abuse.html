@@ -1,0 +1,315 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hunting SaaS SSO Token Abuse | risks.dev</title>
+<meta name="description" content="Hunts for stolen-session and OAuth/PRT token replay (T1550.001) by correlating Microsoft Entra ID SigninLogs SessionId/UniqueTokenIdentifier fields and...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/hunting-saas-sso-token-abuse">
+<meta property="og:title" content="Hunting SaaS SSO Token Abuse | risks.dev">
+<meta property="og:description" content="Hunts for stolen-session and OAuth/PRT token replay (T1550.001) by correlating Microsoft Entra ID SigninLogs SessionId/UniqueTokenIdentifier fields and...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/hunting-saas-sso-token-abuse">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/soc-operations">SOC operations</a></nav>
+<h1>Hunting SaaS SSO Token Abuse</h1>
+<p class="lead">Hunts for stolen-session and OAuth/PRT token replay (T1550.001) by correlating Microsoft Entra ID SigninLogs SessionId/UniqueTokenIdentifier fields and Okta System Log sso/session events to spot impossible travel, refresh-token reuse, and token use from anomalous ASNs. Use when hunting MFA-bypass via stolen cookies/tokens, investigating impossible-travel alerts, or scoping SaaS lateral movement after phishing.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-objectives">Objectives</a></li><li><a href="#s-mitre-att-ck-mapping">MITRE ATT&amp;CK Mapping</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-tools-and-resources">Tools and Resources</a></li><li><a href="#s-preventive-controls-to-recommend">Preventive Controls to Recommend</a></li><li><a href="#s-false-positive-tuning">False-Positive Tuning</a></li><li><a href="#s-key-indicators">Key Indicators</a></li><li><a href="#s-validation-criteria">Validation Criteria</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> This guide mentions helper files that aren&#39;t included here. Get them from the <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills/tree/87435c9b130524649ac81fbc06a886d074600ba5/skills/hunting-saas-sso-token-abuse" rel="nofollow noopener">original library</a>, and review any script before you run it.</p>
+</blockquote>
+<h2 id="s-overview">Overview</h2>
+<p>Adversaries increasingly bypass MFA not by defeating it but by stealing the artifacts issued <em>after</em> a successful authentication — session cookies, OAuth access/refresh tokens, and Primary Refresh Tokens (PRTs). With a stolen token an attacker replays the existing session (&quot;pass-the-cookie&quot; / token replay), inheriting the victim&#39;s authenticated state across federated SaaS without ever prompting for credentials or MFA. Mandiant&#39;s M-Trends reporting and Microsoft/Okta incident data both highlight token theft as a dominant cloud lateral-movement technique, mapped to MITRE ATT&amp;CK <strong>T1550.001 Use Alternate Authentication Material: Application Access Token</strong>.</p>
+<p>Detection relies on correlating identity telemetry rather than watching for failed logins. In Microsoft Entra ID the key tables are <code>SigninLogs</code> (interactive), <code>AADNonInteractiveUserSignInLogs</code> (where replayed cookies/refresh tokens commonly surface), and <code>AADServicePrincipalSignInLogs</code>. Entra now exposes <em>linkable identifiers</em> — <code>SessionId</code> and <code>UniqueTokenIdentifier</code> — that let a hunter stitch every artifact derived from one root authentication event together and spot a single session being used from multiple IPs, ASNs, or device fingerprints. In Okta the System Log carries <code>authentication.sso</code>, <code>policy.evaluate_sign_on</code>, and <code>user.session.start</code> events with a <code>deviceToken</code>/session context; the same session token appearing from divergent IPs/user-agents is the tell. Okta Identity Threat Protection (ITP) can natively flag &quot;suspected session hijacking.&quot;</p>
+<p>This skill provides a hypothesis-driven hunt: baseline normal session behavior, then look for impossible travel within a single session, refresh-token reuse, token use from anomalous infrastructure (hosting/VPS ASNs), and SaaS access patterns inconsistent with the user&#39;s device. Source: MITRE ATT&amp;CK T1550.001; Microsoft Entra ID sign-in log documentation; Okta System Log reference; Mandiant M-Trends.</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>Threat hunting for MFA-bypass via stolen tokens/cookies across Entra ID and SaaS</li>
+<li>Investigating an alert for impossible travel, anomalous OAuth grant, or token reuse</li>
+<li>Validating detection coverage for T1550.001 after a phishing/AiTM incident</li>
+<li>Building Sentinel/Splunk/Okta detections for session-token replay</li>
+<li>Post-incident hunting to scope SaaS lateral movement from a compromised identity</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Entra ID sign-in logs flowing to a queryable store (Microsoft Sentinel / Log Analytics):<pre tabindex="0"><code># Confirm the diagnostic settings export SigninLogs + non-interactive logs to a workspace
+az monitor diagnostic-settings list --resource \
+  /providers/Microsoft.aadiam/diagnosticSettings -o table</code></pre>
+</li>
+<li>Okta System Log access via API or SIEM ingestion:<pre tabindex="0"><code>curl -s -H &quot;Authorization: SSWS $OKTA_API_TOKEN&quot; \
+  &quot;https://&lt;org&gt;.okta.com/api/v1/logs?filter=eventType eq \&quot;user.session.start\&quot;&amp;since=2026-06-01T00:00:00Z&quot;</code></pre>
+</li>
+<li>An IP enrichment source (GeoIP + ASN/hosting-provider classification)</li>
+<li>Read access to the SIEM (KQL for Sentinel, SPL for Splunk)</li>
+<li>Python 3.9+ for the helper script (<code>requests</code> for the Okta API)</li>
+</ul>
+<h2 id="s-objectives">Objectives</h2>
+<ul>
+<li>Baseline normal per-user session behavior (IPs, ASNs, devices, SaaS apps)</li>
+<li>Correlate Entra sign-in artifacts by <code>SessionId</code> / <code>UniqueTokenIdentifier</code></li>
+<li>Detect a single session used from multiple IPs/ASNs (token replay)</li>
+<li>Detect impossible travel within one authenticated session</li>
+<li>Detect refresh-token reuse and anomalous OAuth grants</li>
+<li>Hunt Okta System Log for reused session tokens across contexts</li>
+<li>Produce findings and feed confirmed patterns into standing detections</li>
+</ul>
+<h2 id="s-mitre-att-ck-mapping">MITRE ATT&amp;CK Mapping</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>ID</th>
+<th>Name</th>
+<th>Use in this skill</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>T1550.001</td>
+<td>Use Alternate Authentication Material: Application Access Token</td>
+<td>Core technique — replaying stolen OAuth tokens/cookies</td>
+</tr>
+<tr>
+<td>T1539</td>
+<td>Steal Web Session Cookie</td>
+<td>The cookie theft that precedes pass-the-cookie replay</td>
+</tr>
+<tr>
+<td>T1528</td>
+<td>Steal Application Access Token</td>
+<td>Acquisition of OAuth tokens via phishing/illicit consent</td>
+</tr>
+<tr>
+<td>T1078.004</td>
+<td>Valid Accounts: Cloud Accounts</td>
+<td>Replayed tokens grant valid-account access to SaaS</td>
+</tr>
+<tr>
+<td>T1098.001</td>
+<td>Account Manipulation: Additional Cloud Credentials</td>
+<td>Follow-on persistence after token abuse</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-1-correlate-entra-sign-in-artifacts-by-session">1. Correlate Entra sign-in artifacts by session</h3>
+<p>Stitch interactive, non-interactive, and SP sign-ins for one session to see the full chain.</p>
+<pre tabindex="0"><code>union SigninLogs, AADNonInteractiveUserSignInLogs
+| where TimeGenerated &gt; ago(7d)
+| where isnotempty(SessionId)
+| summarize IPs=make_set(IPAddress), Apps=make_set(AppDisplayName),
+            Locations=make_set(tostring(LocationDetails.countryOrRegion)),
+            Count=count() by SessionId, UserPrincipalName
+| where array_length(IPs) &gt; 1</code></pre>
+<h3 id="s-2-detect-a-single-session-used-from-multiple-asns-token-replay">2. Detect a single session used from multiple ASNs (token replay)</h3>
+<pre tabindex="0"><code>AADNonInteractiveUserSignInLogs
+| where TimeGenerated &gt; ago(24h)
+| extend ASN = tostring(parse_json(tostring(NetworkLocationDetails))[0].networkType)
+| summarize distinctIPs = dcount(IPAddress),
+            ipset = make_set(IPAddress) by SessionId, UserPrincipalName
+| where distinctIPs &gt;= 2</code></pre>
+<h3 id="s-3-detect-impossible-travel-within-one-authenticated-session">3. Detect impossible travel within one authenticated session</h3>
+<pre tabindex="0"><code>SigninLogs
+| where TimeGenerated &gt; ago(7d)
+| project TimeGenerated, UserPrincipalName, IPAddress,
+          City=tostring(LocationDetails.city),
+          Country=tostring(LocationDetails.countryOrRegion), SessionId
+| order by UserPrincipalName, TimeGenerated asc
+| serialize
+| extend prevCountry = prev(Country), prevTime = prev(TimeGenerated),
+         prevUser = prev(UserPrincipalName)
+| where UserPrincipalName == prevUser and Country != prevCountry
+        and datetime_diff('minute', TimeGenerated, prevTime) &lt; 60</code></pre>
+<h3 id="s-4-detect-token-use-from-hosting-vps-infrastructure">4. Detect token use from hosting/VPS infrastructure</h3>
+<p>Replayed tokens are frequently used from datacenter ASNs, unlike the user&#39;s residential/corporate ranges.</p>
+<pre tabindex="0"><code>AADNonInteractiveUserSignInLogs
+| where TimeGenerated &gt; ago(24h)
+| where ResultType == 0
+| extend asnOrg = tostring(parse_json(tostring(AutonomousSystemNumber)))
+| where IPAddress in (toscalar(externaldata(ip:string)[&quot;&lt;hosting-asn-iplist&gt;&quot;]))
+| project TimeGenerated, UserPrincipalName, AppDisplayName, IPAddress</code></pre>
+<h3 id="s-5-hunt-anomalous-oauth-grants-illicit-consent-token-theft-precursor">5. Hunt anomalous OAuth grants / illicit consent (token theft precursor)</h3>
+<pre tabindex="0"><code>AuditLogs
+| where TimeGenerated &gt; ago(30d)
+| where OperationName in (&quot;Consent to application&quot;, &quot;Add OAuth2PermissionGrant&quot;,
+                          &quot;Add delegated permission grant&quot;)
+| extend app = tostring(TargetResources[0].displayName)
+| project TimeGenerated, InitiatedBy, app, Result</code></pre>
+<h3 id="s-6-hunt-the-okta-system-log-for-reused-session-tokens">6. Hunt the Okta System Log for reused session tokens</h3>
+<p>A single Okta session (<code>deviceToken</code>) used from divergent IPs/clients indicates hijack.</p>
+<pre tabindex="0"><code>curl -s -H &quot;Authorization: SSWS $OKTA_API_TOKEN&quot; \
+  &quot;https://&lt;org&gt;.okta.com/api/v1/logs?filter=eventType eq \&quot;policy.evaluate_sign_on\&quot;&amp;since=2026-06-15T00:00:00Z&quot; \
+  | jq -r '.[] | [.authenticationContext.externalSessionId, .client.ipAddress, .client.userAgent.rawUserAgent] | @tsv' \
+  | sort | uniq -c | sort -rn</code></pre>
+<h3 id="s-7-splunk-equivalent-for-okta-session-reuse">7. Splunk equivalent for Okta session reuse</h3>
+<pre tabindex="0"><code>index=okta eventType=&quot;policy.evaluate_sign_on&quot;
+| stats dc(client.ipAddress) as ip_count
+        values(client.ipAddress) as ips
+        values(client.userAgent.rawUserAgent) as agents
+        by authenticationContext.externalSessionId actor.alternateId
+| where ip_count &gt; 1</code></pre>
+<h3 id="s-8-triage-and-respond">8. Triage and respond</h3>
+<p>For confirmed token abuse, revoke sessions and rotate, then promote the hunt to a rule.</p>
+<pre tabindex="0"><code># Revoke all refresh tokens / sessions for the user in Entra
+az rest --method POST \
+  --url &quot;https://graph.microsoft.com/v1.0/users/&lt;userId&gt;/revokeSignInSessions&quot;</code></pre>
+<p>See <code>scripts/agent.py</code> to pull Okta logs and flag reused session tokens automatically.</p>
+<h2 id="s-tools-and-resources">Tools and Resources</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Resource</th>
+<th>Purpose</th>
+<th>Link</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>MITRE ATT&amp;CK T1550.001</td>
+<td>Technique reference</td>
+<td><a href="https://attack.mitre.org/techniques/T1550/001/" rel="nofollow noopener">https://attack.mitre.org/techniques/T1550/001/</a></td>
+</tr>
+<tr>
+<td>Entra sign-in logs schema</td>
+<td>KQL hunting field reference</td>
+<td><a href="https://learn.microsoft.com/en-us/entra/identity/monitoring-health/reference-azure-monitor-sign-ins-log-schema" rel="nofollow noopener">https://learn.microsoft.com/en-us/entra/identity/monitoring-health/reference-azure-monitor-sign-ins-log-schema</a></td>
+</tr>
+<tr>
+<td>Azure-Sentinel hunting repo</td>
+<td>Community KQL detections</td>
+<td><a href="https://github.com/Azure/Azure-Sentinel" rel="nofollow noopener">https://github.com/Azure/Azure-Sentinel</a></td>
+</tr>
+<tr>
+<td>Okta System Log API</td>
+<td>Event hunting source</td>
+<td><a href="https://developer.okta.com/docs/reference/api/system-log/" rel="nofollow noopener">https://developer.okta.com/docs/reference/api/system-log/</a></td>
+</tr>
+<tr>
+<td>Mandiant M-Trends</td>
+<td>Token-theft threat landscape</td>
+<td><a href="https://www.mandiant.com/m-trends" rel="nofollow noopener">https://www.mandiant.com/m-trends</a></td>
+</tr>
+<tr>
+<td>AzureAD-Attack-Defense</td>
+<td>PRT/token replay detection guidance</td>
+<td><a href="https://github.com/Cloud-Architekt/AzureAD-Attack-Defense" rel="nofollow noopener">https://github.com/Cloud-Architekt/AzureAD-Attack-Defense</a></td>
+</tr>
+</tbody></table></div>
+<h2 id="s-preventive-controls-to-recommend">Preventive Controls to Recommend</h2>
+<p>Detection should pair with controls that make stolen tokens far less useful:</p>
+<ul>
+<li><strong>Entra Conditional Access &quot;token protection&quot;</strong> binds the sign-in session to the
+device, so an exfiltrated cookie/PRT cannot be replayed off-device.</li>
+<li><strong>Continuous Access Evaluation (CAE)</strong> revokes access in near-real-time on risk
+events instead of waiting for token expiry.</li>
+<li><strong>Phishing-resistant MFA (FIDO2/passkeys)</strong> blocks the AiTM proxy phishing that
+harvests tokens in the first place.</li>
+<li><strong>Short token lifetimes + refresh-token rotation</strong> shrink the replay window and turn
+refresh-token reuse into an unambiguous compromise signal.</li>
+<li><strong>Okta Identity Threat Protection (ITP)</strong> flags suspected session hijacking natively.</li>
+</ul>
+<h2 id="s-false-positive-tuning">False-Positive Tuning</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Benign cause</th>
+<th>Tuning</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Corporate VPN/proxy egress (many users, few IPs)</td>
+<td>Allowlist known egress IPs/ASNs</td>
+</tr>
+<tr>
+<td>Mobile carrier IP rotation</td>
+<td>Widen impossible-travel time/distance thresholds</td>
+</tr>
+<tr>
+<td>Legitimate multi-device users</td>
+<td>Correlate device IDs, not just IPs</td>
+</tr>
+<tr>
+<td>Backend/API calls within one session</td>
+<td>Exclude expected service principals</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-key-indicators">Key Indicators</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Indicator</th>
+<th>Signal</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>One <code>SessionId</code> across multiple IPs/ASNs</td>
+<td>Token/cookie replay</td>
+</tr>
+<tr>
+<td>Non-interactive sign-in from new datacenter IP</td>
+<td>Replayed refresh token</td>
+</tr>
+<tr>
+<td>Impossible travel within &lt; 1h</td>
+<td>Concurrent session use</td>
+</tr>
+<tr>
+<td>Refresh-token reuse after rotation</td>
+<td>Strong compromise signal</td>
+</tr>
+<tr>
+<td>New OAuth consent to unfamiliar app</td>
+<td>Illicit-consent token theft</td>
+</tr>
+<tr>
+<td>Okta session token from divergent user-agents</td>
+<td>Session hijack</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-validation-criteria">Validation Criteria</h2>
+<ul>
+<li><input disabled="" type="checkbox"> Entra <code>SigninLogs</code> and <code>AADNonInteractiveUserSignInLogs</code> queryable</li>
+<li><input disabled="" type="checkbox"> Okta System Log accessible via API or SIEM</li>
+<li><input disabled="" type="checkbox"> Per-session correlation by <code>SessionId</code> produces results</li>
+<li><input disabled="" type="checkbox"> Multi-IP / multi-ASN single-session query implemented</li>
+<li><input disabled="" type="checkbox"> Impossible-travel-within-session query implemented</li>
+<li><input disabled="" type="checkbox"> Anomalous OAuth consent hunt implemented</li>
+<li><input disabled="" type="checkbox"> Okta reused-session-token hunt implemented</li>
+<li><input disabled="" type="checkbox"> Confirmed findings triaged and sessions revoked</li>
+<li><input disabled="" type="checkbox"> Effective queries promoted to standing detection rules</li>
+<li><input disabled="" type="checkbox"> False-positive baseline (VPN/proxy egress) documented</li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/soc-operations">SOC operations</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>hunting-saas-sso-token-abuse</code></li>
+<li>MITRE ATT&amp;CK: T1550.001</li>
+<li>NIST CSF: DE.CM-01</li>
+<li>Tools: <a href="/wiki/security-tools#t-mitre-att-ck-t1550-001">MITRE ATT&amp;CK T1550.001</a>, <a href="/wiki/security-tools#t-entra-sign-in-logs-schema">Entra sign-in logs schema</a>, <a href="/wiki/security-tools#t-azure-sentinel-hunting-repo">Azure-Sentinel hunting repo</a>, <a href="/wiki/security-tools#t-okta-system-log-api">Okta System Log API</a>, <a href="/wiki/security-tools#t-mandiant-m-trends">Mandiant M-Trends</a>, <a href="/wiki/security-tools#t-azuread-attack-defense">AzureAD-Attack-Defense</a></li>
+<li><a href="/skills/hunting-saas-sso-token-abuse/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/attacking-oauth-with-device-code-phishing">Attacking OAuth with Device-Code Phishing</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/detecting-oauth-token-theft">Detecting OAuth Token Theft</a></li><li><a href="/wiki/guides/implementing-saml-sso-with-okta">Implementing SAML SSO with Okta</a></li><li><a href="/wiki/guides/implementing-scim-provisioning-with-okta">Implementing SCIM Provisioning with Okta</a></li><li><a href="/wiki/guides/building-identity-federation-with-saml-azure-ad">Building Identity Federation with SAML Azure AD</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

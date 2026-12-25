@@ -1,0 +1,391 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Analyzing Linux System Artifacts | risks.dev</title>
+<meta name="description" content="Examine Linux system artifacts (auth logs, cron/systemd persistence, shell history, SSH keys, and system configuration) to uncover evidence of...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/analyzing-linux-system-artifacts">
+<meta property="og:title" content="Analyzing Linux System Artifacts | risks.dev">
+<meta property="og:description" content="Examine Linux system artifacts (auth logs, cron/systemd persistence, shell history, SSH keys, and system configuration) to uncover evidence of...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/analyzing-linux-system-artifacts">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/digital-forensics">Digital forensics</a></nav>
+<h1>Analyzing Linux System Artifacts</h1>
+<p class="lead">Examine Linux system artifacts (auth logs, cron/systemd persistence, shell history, SSH keys, and system configuration) to uncover evidence of compromise, detect rootkits or backdoors, and reconstruct user/attacker activity. Use when investigating a compromised Linux server or workstation, hunting for persistence mechanisms, or scoping a Linux-based breach during incident response.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When investigating a compromised Linux server or workstation</li>
+<li>For identifying persistence mechanisms (cron, systemd, SSH keys)</li>
+<li>When tracing user activity through shell history and authentication logs</li>
+<li>During incident response to determine the scope of a Linux-based breach</li>
+<li>For detecting rootkits, backdoors, and unauthorized modifications</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Forensic image or live access to the Linux system (read-only)</li>
+<li>Understanding of Linux file system hierarchy (FHS)</li>
+<li>Knowledge of common Linux logging locations (/var/log/)</li>
+<li>Tools: chkrootkit, rkhunter, AIDE, auditd logs</li>
+<li>Familiarity with systemd, cron, and PAM configurations</li>
+<li>Root access for complete artifact collection</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-mount-and-collect-system-artifacts">Step 1: Mount and Collect System Artifacts</h3>
+<pre tabindex="0"><code># Mount forensic image read-only
+mount -o ro,loop,offset=$((2048*512)) /cases/case-2024-001/images/linux_evidence.dd /mnt/evidence
+
+# Create collection directories
+mkdir -p /cases/case-2024-001/linux/{logs,config,users,persistence,network}
+
+# Collect authentication logs
+cp /mnt/evidence/var/log/auth.log* /cases/case-2024-001/linux/logs/
+cp /mnt/evidence/var/log/secure* /cases/case-2024-001/linux/logs/
+cp /mnt/evidence/var/log/syslog* /cases/case-2024-001/linux/logs/
+cp /mnt/evidence/var/log/kern.log* /cases/case-2024-001/linux/logs/
+cp /mnt/evidence/var/log/audit/audit.log* /cases/case-2024-001/linux/logs/
+cp /mnt/evidence/var/log/wtmp /cases/case-2024-001/linux/logs/
+cp /mnt/evidence/var/log/btmp /cases/case-2024-001/linux/logs/
+cp /mnt/evidence/var/log/lastlog /cases/case-2024-001/linux/logs/
+cp /mnt/evidence/var/log/faillog /cases/case-2024-001/linux/logs/
+
+# Collect user artifacts
+for user_dir in /mnt/evidence/home/*/; do
+    username=$(basename &quot;$user_dir&quot;)
+    mkdir -p /cases/case-2024-001/linux/users/$username
+    cp &quot;$user_dir&quot;/.bash_history /cases/case-2024-001/linux/users/$username/ 2&gt;/dev/null
+    cp &quot;$user_dir&quot;/.zsh_history /cases/case-2024-001/linux/users/$username/ 2&gt;/dev/null
+    cp -r &quot;$user_dir&quot;/.ssh/ /cases/case-2024-001/linux/users/$username/ 2&gt;/dev/null
+    cp &quot;$user_dir&quot;/.bashrc /cases/case-2024-001/linux/users/$username/ 2&gt;/dev/null
+    cp &quot;$user_dir&quot;/.profile /cases/case-2024-001/linux/users/$username/ 2&gt;/dev/null
+    cp &quot;$user_dir&quot;/.viminfo /cases/case-2024-001/linux/users/$username/ 2&gt;/dev/null
+    cp &quot;$user_dir&quot;/.wget-hsts /cases/case-2024-001/linux/users/$username/ 2&gt;/dev/null
+    cp &quot;$user_dir&quot;/.python_history /cases/case-2024-001/linux/users/$username/ 2&gt;/dev/null
+done
+
+# Collect root user artifacts
+cp /mnt/evidence/root/.bash_history /cases/case-2024-001/linux/users/root/ 2&gt;/dev/null
+cp -r /mnt/evidence/root/.ssh/ /cases/case-2024-001/linux/users/root/ 2&gt;/dev/null
+
+# Collect system configuration
+cp /mnt/evidence/etc/passwd /cases/case-2024-001/linux/config/
+cp /mnt/evidence/etc/shadow /cases/case-2024-001/linux/config/
+cp /mnt/evidence/etc/group /cases/case-2024-001/linux/config/
+cp /mnt/evidence/etc/sudoers /cases/case-2024-001/linux/config/
+cp -r /mnt/evidence/etc/sudoers.d/ /cases/case-2024-001/linux/config/
+cp /mnt/evidence/etc/hosts /cases/case-2024-001/linux/config/
+cp /mnt/evidence/etc/resolv.conf /cases/case-2024-001/linux/config/
+cp -r /mnt/evidence/etc/ssh/ /cases/case-2024-001/linux/config/</code></pre>
+<h3 id="s-step-2-analyze-user-accounts-and-authentication">Step 2: Analyze User Accounts and Authentication</h3>
+<pre tabindex="0"><code># Analyze user accounts for anomalies
+python3 &lt;&lt; 'PYEOF'
+print(&quot;=== USER ACCOUNT ANALYSIS ===\n&quot;)
+
+# Parse /etc/passwd
+with open('/cases/case-2024-001/linux/config/passwd') as f:
+    for line in f:
+        parts = line.strip().split(':')
+        if len(parts) &gt;= 7:
+            username, _, uid, gid, comment, home, shell = parts[0], parts[1], int(parts[2]), int(parts[3]), parts[4], parts[5], parts[6]
+
+            # Flag accounts with UID 0 (root equivalent)
+            if uid == 0 and username != 'root':
+                print(f&quot;  ALERT: UID 0 account: {username} (shell: {shell})&quot;)
+
+            # Flag accounts with login shells that shouldn't have them
+            if shell not in ('/bin/false', '/usr/sbin/nologin', '/bin/sync') and uid &gt;= 1000:
+                print(f&quot;  User: {username} (UID:{uid}, Shell:{shell}, Home:{home})&quot;)
+
+            # Flag system accounts with login shells
+            if uid &lt; 1000 and uid &gt; 0 and shell in ('/bin/bash', '/bin/sh', '/bin/zsh'):
+                print(f&quot;  WARNING: System account with shell: {username} (UID:{uid}, Shell:{shell})&quot;)
+
+# Parse /etc/shadow for account status
+print(&quot;\n=== PASSWORD STATUS ===&quot;)
+with open('/cases/case-2024-001/linux/config/shadow') as f:
+    for line in f:
+        parts = line.strip().split(':')
+        if len(parts) &gt;= 3:
+            username = parts[0]
+            pwd_hash = parts[1]
+            last_change = parts[2]
+
+            if pwd_hash and pwd_hash not in ('*', '!', '!!', ''):
+                hash_type = 'Unknown'
+                if pwd_hash.startswith('$6$'): hash_type = 'SHA-512'
+                elif pwd_hash.startswith('$5$'): hash_type = 'SHA-256'
+                elif pwd_hash.startswith('$y$'): hash_type = 'yescrypt'
+                elif pwd_hash.startswith('$1$'): hash_type = 'MD5 (WEAK)'
+                print(f&quot;  {username}: {hash_type} hash, last changed: day {last_change}&quot;)
+PYEOF
+
+# Analyze login history
+last -f /cases/case-2024-001/linux/logs/wtmp &gt; /cases/case-2024-001/linux/analysis/login_history.txt
+lastb -f /cases/case-2024-001/linux/logs/btmp &gt; /cases/case-2024-001/linux/analysis/failed_logins.txt 2&gt;/dev/null</code></pre>
+<h3 id="s-step-3-examine-persistence-mechanisms">Step 3: Examine Persistence Mechanisms</h3>
+<pre tabindex="0"><code># Check cron jobs for all users
+echo &quot;=== CRON JOBS ===&quot; &gt; /cases/case-2024-001/linux/persistence/cron_analysis.txt
+
+# System cron
+for cronfile in /mnt/evidence/etc/crontab /mnt/evidence/etc/cron.d/*; do
+    echo &quot;--- $cronfile ---&quot; &gt;&gt; /cases/case-2024-001/linux/persistence/cron_analysis.txt
+    cat &quot;$cronfile&quot; 2&gt;/dev/null &gt;&gt; /cases/case-2024-001/linux/persistence/cron_analysis.txt
+    echo &quot;&quot; &gt;&gt; /cases/case-2024-001/linux/persistence/cron_analysis.txt
+done
+
+# User cron tabs
+for cronfile in /mnt/evidence/var/spool/cron/crontabs/*; do
+    echo &quot;--- User crontab: $(basename $cronfile) ---&quot; &gt;&gt; /cases/case-2024-001/linux/persistence/cron_analysis.txt
+    cat &quot;$cronfile&quot; 2&gt;/dev/null &gt;&gt; /cases/case-2024-001/linux/persistence/cron_analysis.txt
+    echo &quot;&quot; &gt;&gt; /cases/case-2024-001/linux/persistence/cron_analysis.txt
+done
+
+# Check systemd services for persistence
+echo &quot;=== SYSTEMD SERVICES ===&quot; &gt; /cases/case-2024-001/linux/persistence/systemd_analysis.txt
+find /mnt/evidence/etc/systemd/system/ -name &quot;*.service&quot; -newer /mnt/evidence/etc/os-release \
+   &gt;&gt; /cases/case-2024-001/linux/persistence/systemd_analysis.txt
+
+for svc in /mnt/evidence/etc/systemd/system/*.service; do
+    echo &quot;--- $(basename $svc) ---&quot; &gt;&gt; /cases/case-2024-001/linux/persistence/systemd_analysis.txt
+    cat &quot;$svc&quot; &gt;&gt; /cases/case-2024-001/linux/persistence/systemd_analysis.txt
+    echo &quot;&quot; &gt;&gt; /cases/case-2024-001/linux/persistence/systemd_analysis.txt
+done
+
+# Check authorized SSH keys (backdoor detection)
+echo &quot;=== SSH AUTHORIZED KEYS ===&quot; &gt; /cases/case-2024-001/linux/persistence/ssh_keys.txt
+find /mnt/evidence/home/ /mnt/evidence/root/ -name &quot;authorized_keys&quot; -exec sh -c \
+   'echo &quot;--- {} ---&quot;; cat {}; echo &quot;&quot;' \; &gt;&gt; /cases/case-2024-001/linux/persistence/ssh_keys.txt
+
+# Check rc.local and init scripts
+cat /mnt/evidence/etc/rc.local 2&gt;/dev/null &gt; /cases/case-2024-001/linux/persistence/rc_local.txt
+
+# Check /etc/profile.d/ for login-triggered scripts
+ls -la /mnt/evidence/etc/profile.d/ &gt; /cases/case-2024-001/linux/persistence/profile_scripts.txt
+
+# Check for LD_PRELOAD hijacking
+grep -r &quot;LD_PRELOAD&quot; /mnt/evidence/etc/ 2&gt;/dev/null &gt; /cases/case-2024-001/linux/persistence/ld_preload.txt
+cat /mnt/evidence/etc/ld.so.preload 2&gt;/dev/null &gt;&gt; /cases/case-2024-001/linux/persistence/ld_preload.txt</code></pre>
+<h3 id="s-step-4-analyze-shell-history-and-command-execution">Step 4: Analyze Shell History and Command Execution</h3>
+<pre tabindex="0"><code># Analyze bash history for each user
+python3 &lt;&lt; 'PYEOF'
+import os, glob
+
+print(&quot;=== SHELL HISTORY ANALYSIS ===\n&quot;)
+
+suspicious_commands = [
+    'wget', 'curl', 'nc ', 'ncat', 'netcat', 'python -c', 'python3 -c',
+    'perl -e', 'base64', 'chmod 777', 'chmod +s', '/dev/tcp', '/dev/udp',
+    'nmap', 'masscan', 'hydra', 'john', 'hashcat', 'passwd', 'useradd',
+    'iptables -F', 'ufw disable', 'history -c', 'rm -rf /', 'dd if=',
+    'crontab', 'at ', 'systemctl enable', 'ssh-keygen', 'scp ', 'rsync',
+    'tar czf', 'zip -r', 'openssl enc', 'gpg --encrypt', 'shred',
+    'chattr', 'setfacl', 'awk', '/tmp/', '/dev/shm/'
+]
+
+for hist_file in glob.glob('/cases/case-2024-001/linux/users/*/.bash_history'):
+    username = hist_file.split('/')[-2]
+    print(f&quot;User: {username}&quot;)
+
+    with open(hist_file, 'r', errors='ignore') as f:
+        lines = f.readlines()
+
+    print(f&quot;  Total commands: {len(lines)}&quot;)
+    flagged = []
+    for i, line in enumerate(lines):
+        line = line.strip()
+        for cmd in suspicious_commands:
+            if cmd in line.lower():
+                flagged.append((i+1, line))
+                break
+
+    if flagged:
+        print(f&quot;  Suspicious commands: {len(flagged)}&quot;)
+        for lineno, cmd in flagged:
+            print(f&quot;    Line {lineno}: {cmd[:120]}&quot;)
+    print()
+PYEOF</code></pre>
+<h3 id="s-step-5-check-for-rootkits-and-modified-binaries">Step 5: Check for Rootkits and Modified Binaries</h3>
+<pre tabindex="0"><code># Check for known rootkit indicators
+# Compare system binary hashes against known-good
+find /mnt/evidence/usr/bin/ /mnt/evidence/usr/sbin/ /mnt/evidence/bin/ /mnt/evidence/sbin/ \
+   -type f -executable -exec sha256sum {} \; &gt; /cases/case-2024-001/linux/analysis/binary_hashes.txt
+
+# Check for SUID/SGID binaries (potential privilege escalation)
+find /mnt/evidence/ -perm -4000 -type f 2&gt;/dev/null &gt; /cases/case-2024-001/linux/analysis/suid_files.txt
+find /mnt/evidence/ -perm -2000 -type f 2&gt;/dev/null &gt; /cases/case-2024-001/linux/analysis/sgid_files.txt
+
+# Check for suspicious files in /tmp and /dev/shm
+find /mnt/evidence/tmp/ /mnt/evidence/dev/shm/ -type f 2&gt;/dev/null \
+   -exec file {} \; &gt; /cases/case-2024-001/linux/analysis/tmp_files.txt
+
+# Check for hidden files and directories
+find /mnt/evidence/ -name &quot;.*&quot; -not -path &quot;*/\.&quot; -type f 2&gt;/dev/null | \
+   head -100 &gt; /cases/case-2024-001/linux/analysis/hidden_files.txt
+
+# Check kernel modules
+ls -la /mnt/evidence/lib/modules/$(ls /mnt/evidence/lib/modules/ | head -1)/extra/ 2&gt;/dev/null \
+   &gt; /cases/case-2024-001/linux/analysis/extra_modules.txt
+
+# Check for modified PAM configuration (authentication backdoors)
+diff /mnt/evidence/etc/pam.d/ /cases/baseline/pam.d/ 2&gt;/dev/null \
+   &gt; /cases/case-2024-001/linux/analysis/pam_changes.txt</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Concept</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>/var/log/auth.log</td>
+<td>Primary authentication log on Debian/Ubuntu systems</td>
+</tr>
+<tr>
+<td>/var/log/secure</td>
+<td>Primary authentication log on RHEL/CentOS systems</td>
+</tr>
+<tr>
+<td>wtmp/btmp</td>
+<td>Binary logs recording successful and failed login sessions</td>
+</tr>
+<tr>
+<td>.bash_history</td>
+<td>User command history file (can be cleared by attackers)</td>
+</tr>
+<tr>
+<td>crontab</td>
+<td>Scheduled task system commonly used for persistence</td>
+</tr>
+<tr>
+<td>authorized_keys</td>
+<td>SSH public keys granting passwordless access to an account</td>
+</tr>
+<tr>
+<td>SUID bit</td>
+<td>File permission allowing execution as the file owner (privilege escalation vector)</td>
+</tr>
+<tr>
+<td>LD_PRELOAD</td>
+<td>Environment variable that loads a shared library before all others (hooking technique)</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Tool</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>chkrootkit</td>
+<td>Rootkit detection scanner for Linux systems</td>
+</tr>
+<tr>
+<td>rkhunter</td>
+<td>Rootkit Hunter - checks for rootkits, backdoors, and local exploits</td>
+</tr>
+<tr>
+<td>AIDE</td>
+<td>Advanced Intrusion Detection Environment - file integrity monitor</td>
+</tr>
+<tr>
+<td>auditd</td>
+<td>Linux audit framework for system call and file access monitoring</td>
+</tr>
+<tr>
+<td>last/lastb</td>
+<td>Parse wtmp/btmp for login and failed login history</td>
+</tr>
+<tr>
+<td>Plaso/log2timeline</td>
+<td>Super-timeline creation including Linux artifacts</td>
+</tr>
+<tr>
+<td>osquery</td>
+<td>SQL-based system querying for live forensic investigation</td>
+</tr>
+<tr>
+<td>Velociraptor</td>
+<td>Endpoint agent with Linux artifact collection capabilities</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<p><strong>Scenario 1: SSH Brute Force Followed by Compromise</strong>
+Analyze auth.log for failed SSH attempts followed by success, identify the attacking IP, check .bash_history for post-compromise commands, examine authorized_keys for added backdoor keys, check crontab for persistence, review network connections.</p>
+<p><strong>Scenario 2: Web Server Compromise via Application Vulnerability</strong>
+Examine web server access and error logs for exploitation attempts, check /tmp and /dev/shm for webshells, analyze the web server user&#39;s activity (www-data), check for privilege escalation via SUID binaries or kernel exploits, review outbound connections.</p>
+<p><strong>Scenario 3: Insider Threat on Database Server</strong>
+Analyze the suspect user&#39;s bash_history for database dump commands, check for large tar/zip files in home directory or /tmp, examine scp/rsync commands for data transfer, review cron jobs for automated exfiltration, check USB device logs.</p>
+<p><strong>Scenario 4: Crypto-Miner on Cloud Instance</strong>
+Check for high-CPU processes in /proc (live) or systemd service files, examine crontab entries for miner restart scripts, check /tmp for mining binaries, analyze network connections for mining pool communications, review authorized_keys for attacker access.</p>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>Linux Forensics Summary:
+  System: webserver01 (Ubuntu 22.04 LTS)
+  Hostname: webserver01.corp.local
+  Kernel: 5.15.0-91-generic
+
+  User Accounts:
+    Total: 25 (3 with UID 0 - 1 ANOMALOUS)
+    Interactive shells: 8 users
+    Recently created: admin2 (created 2024-01-15)
+
+  Authentication Events:
+    Successful SSH logins: 456
+    Failed SSH attempts: 12,345 (from 23 unique IPs)
+    Sudo executions: 89
+
+  Persistence Mechanisms Found:
+    Cron jobs: 3 suspicious (reverse shell, miner restart)
+    Systemd services: 1 unknown (update-checker.service)
+    SSH keys: 2 unauthorized keys in root authorized_keys
+    rc.local: Modified with download cradle
+
+  Suspicious Activity:
+    - bash_history contains wget to pastebin URL
+    - SUID binary /tmp/.hidden/escalate found
+    - /dev/shm/ contains compiled ELF binary
+    - LD_PRELOAD in /etc/ld.so.preload pointing to /lib/.hidden.so
+
+  Report: /cases/case-2024-001/linux/analysis/</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/digital-forensics">Digital forensics</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>analyzing-linux-system-artifacts</code></li>
+<li>MITRE ATT&amp;CK: T1070, T1059.004, T1543.002, T1053.003</li>
+<li>NIST CSF: RS.AN-03, DE.AE-02, RS.MA-01</li>
+<li>Tools: <a href="/wiki/security-tools#t-chkrootkit">chkrootkit</a>, <a href="/wiki/security-tools#t-rkhunter">rkhunter</a>, <a href="/wiki/security-tools#t-aide">AIDE</a>, <a href="/wiki/security-tools#t-auditd">auditd</a>, <a href="/wiki/security-tools#t-last-lastb">last/lastb</a>, <a href="/wiki/security-tools#t-plaso-log2timeline-2">Plaso/log2timeline</a>, <a href="/wiki/security-tools#t-osquery">osquery</a>, <a href="/wiki/security-tools#t-velociraptor">Velociraptor</a></li>
+<li><a href="/skills/analyzing-linux-system-artifacts/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/performing-linux-log-forensics-investigation">Performing Linux Log Forensics Investigation</a></li><li><a href="/wiki/guides/analyzing-memory-forensics-with-lime-and-volatility">Analyzing Memory Forensics with LiME and Volatility</a></li><li><a href="/wiki/guides/performing-endpoint-forensics-investigation">Performing Endpoint Forensics Investigation</a></li><li><a href="/wiki/guides/building-incident-timeline-with-timesketch">Building Incident Timeline with Timesketch</a></li><li><a href="/wiki/guides/performing-cloud-native-threat-hunting-with-aws-detective">Performing Cloud-Native Threat Hunting with AWS Detective</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

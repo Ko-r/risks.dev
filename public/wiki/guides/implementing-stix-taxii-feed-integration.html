@@ -1,0 +1,312 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Implementing STIX/TAXII Feed Integration | risks.dev</title>
+<meta name="description" content="Implements a STIX 2.1/TAXII 2.1 threat-intelligence feed consumer and producer in Python, covering TAXII server discovery, collection polling, parsing...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/implementing-stix-taxii-feed-integration">
+<meta property="og:title" content="Implementing STIX/TAXII Feed Integration | risks.dev">
+<meta property="og:description" content="Implements a STIX 2.1/TAXII 2.1 threat-intelligence feed consumer and producer in Python, covering TAXII server discovery, collection polling, parsing...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/implementing-stix-taxii-feed-integration">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/threat-intelligence">Threat intelligence</a></nav>
+<h1>Implementing STIX/TAXII Feed Integration</h1>
+<p class="lead">Implements a STIX 2.1/TAXII 2.1 threat-intelligence feed consumer and producer in Python, covering TAXII server discovery, collection polling, parsing STIX bundles with the stix2 library, and standing up a local TAXII server with Medallion. Use when integrating a STIX/TAXII CTI feed into a SIEM or TIP, writing a TAXII client to poll for new indicators, or setting up TAXII collections for indicator exchange.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-validation-criteria">Validation Criteria</a></li><li><a href="#s-references">References</a></li></ul></details>
+<h2 id="s-overview">Overview</h2>
+<p>STIX (Structured Threat Information eXpression) and TAXII (Trusted Automated eXchange of Intelligence Information) are OASIS open standards for representing and transporting cyber threat intelligence. This skill covers implementing a STIX/TAXII 2.1 feed consumer and producer using Python, configuring TAXII server discovery, collection management, polling for new intelligence, parsing STIX 2.1 objects, and integrating feeds into SIEM and TIP platforms.</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When deploying or configuring implementing stix taxii feed integration capabilities in your environment</li>
+<li>When establishing security controls aligned to compliance requirements</li>
+<li>When building or improving security architecture for this domain</li>
+<li>When conducting security assessments that require this implementation</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Python 3.9+ with <code>taxii2-client</code>, <code>stix2</code>, <code>cti-taxii-client</code> libraries</li>
+<li>Understanding of STIX 2.1 data model (SDOs, SCOs, SROs)</li>
+<li>Understanding of TAXII 2.1 protocol (discovery, API roots, collections)</li>
+<li>Network access to TAXII servers (MITRE ATT&amp;CK TAXII, Anomali STAXX)</li>
+<li>Optional: medallion for running a local TAXII 2.1 server</li>
+</ul>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<h3 id="s-taxii-2-1-architecture">TAXII 2.1 Architecture</h3>
+<p>TAXII defines a RESTful API with three service types:</p>
+<ul>
+<li><strong>Discovery</strong>: Returns information about available API roots</li>
+<li><strong>API Root</strong>: Contains collections and serves as the main interaction point</li>
+<li><strong>Collection</strong>: A logical grouping of STIX objects accessible via GET/POST</li>
+</ul>
+<h3 id="s-stix-2-1-object-model">STIX 2.1 Object Model</h3>
+<p>STIX objects are categorized as:</p>
+<ul>
+<li><strong>SDOs (STIX Domain Objects)</strong>: Indicator, Malware, Threat Actor, Campaign, Attack Pattern, Tool, Infrastructure, Vulnerability, Identity, Location, Note, Opinion, Report, Grouping</li>
+<li><strong>SCOs (STIX Cyber Observables)</strong>: IPv4-Addr, Domain-Name, URL, File, Email-Addr, Process, Network-Traffic, Artifact</li>
+<li><strong>SROs (STIX Relationship Objects)</strong>: Relationship, Sighting</li>
+<li><strong>Meta Objects</strong>: Marking Definition (TLP), Language Content, Extension Definition</li>
+</ul>
+<h3 id="s-stix-bundle">STIX Bundle</h3>
+<p>A Bundle is a collection of STIX objects transmitted together. Bundles have a unique ID and contain an array of objects. TAXII collections serve bundles in response to GET requests.</p>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-taxii-server-discovery">Step 1: TAXII Server Discovery</h3>
+<pre tabindex="0"><code>from taxii2client.v21 import Server, Collection, as_pages
+
+# Connect to MITRE ATT&amp;CK TAXII server
+server = Server(&quot;https://cti-taxii.mitre.org/taxii2/&quot;, user=&quot;&quot;, password=&quot;&quot;)
+
+print(f&quot;Title: {server.title}&quot;)
+print(f&quot;Description: {server.description}&quot;)
+
+# List API roots
+for api_root in server.api_roots:
+    print(f&quot;\nAPI Root: {api_root.title}&quot;)
+    print(f&quot;  URL: {api_root.url}&quot;)
+
+    # List collections
+    for collection in api_root.collections:
+        print(f&quot;  Collection: {collection.title} (ID: {collection.id})&quot;)
+        print(f&quot;    Can Read: {collection.can_read}&quot;)
+        print(f&quot;    Can Write: {collection.can_write}&quot;)</code></pre>
+<h3 id="s-step-2-fetch-stix-objects-from-collection">Step 2: Fetch STIX Objects from Collection</h3>
+<pre tabindex="0"><code>from taxii2client.v21 import Collection, as_pages
+import json
+
+# Connect to Enterprise ATT&amp;CK collection
+ENTERPRISE_ATTACK_ID = &quot;95ecc380-afe9-11e4-9b6c-751b66dd541e&quot;
+collection = Collection(
+    f&quot;https://cti-taxii.mitre.org/stix/collections/{ENTERPRISE_ATTACK_ID}/&quot;,
+    user=&quot;&quot;,
+    password=&quot;&quot;,
+)
+
+print(f&quot;Collection: {collection.title}&quot;)
+
+# Fetch all objects (paginated)
+all_objects = []
+for envelope in as_pages(collection.get_objects, per_request=50):
+    objects = envelope.get(&quot;objects&quot;, [])
+    all_objects.extend(objects)
+    print(f&quot;  Fetched {len(objects)} objects (total: {len(all_objects)})&quot;)
+
+print(f&quot;\nTotal objects retrieved: {len(all_objects)}&quot;)
+
+# Categorize by type
+type_counts = {}
+for obj in all_objects:
+    obj_type = obj.get(&quot;type&quot;, &quot;unknown&quot;)
+    type_counts[obj_type] = type_counts.get(obj_type, 0) + 1
+
+for obj_type, count in sorted(type_counts.items()):
+    print(f&quot;  {obj_type}: {count}&quot;)</code></pre>
+<h3 id="s-step-3-parse-stix-2-1-objects-with-stix2-library">Step 3: Parse STIX 2.1 Objects with stix2 Library</h3>
+<pre tabindex="0"><code>from stix2 import parse, Filter, MemoryStore
+
+# Load objects into a MemoryStore for querying
+store = MemoryStore(stix_data=all_objects)
+
+# Query for all indicators
+indicators = store.query([Filter(&quot;type&quot;, &quot;=&quot;, &quot;indicator&quot;)])
+print(f&quot;Indicators: {len(indicators)}&quot;)
+
+for ind in indicators[:5]:
+    print(f&quot;  {ind.name}: {ind.pattern}&quot;)
+
+# Query for malware
+malware_list = store.query([Filter(&quot;type&quot;, &quot;=&quot;, &quot;malware&quot;)])
+print(f&quot;\nMalware families: {len(malware_list)}&quot;)
+
+# Query for threat actors
+actors = store.query([Filter(&quot;type&quot;, &quot;=&quot;, &quot;intrusion-set&quot;)])
+print(f&quot;Threat actors: {len(actors)}&quot;)
+
+# Find relationships for a specific object
+def get_related(store, source_id):
+    relationships = store.query([
+        Filter(&quot;type&quot;, &quot;=&quot;, &quot;relationship&quot;),
+        Filter(&quot;source_ref&quot;, &quot;=&quot;, source_id),
+    ])
+    return relationships
+
+# Example: Get all techniques used by APT28
+apt28 = store.query([
+    Filter(&quot;type&quot;, &quot;=&quot;, &quot;intrusion-set&quot;),
+    Filter(&quot;name&quot;, &quot;=&quot;, &quot;APT28&quot;),
+])
+if apt28:
+    rels = get_related(store, apt28[0].id)
+    for rel in rels:
+        target = store.get(rel.target_ref)
+        if target:
+            print(f&quot;  {rel.relationship_type} -&gt; {target.name} ({target.type})&quot;)</code></pre>
+<h3 id="s-step-4-implement-custom-taxii-consumer">Step 4: Implement Custom TAXII Consumer</h3>
+<pre tabindex="0"><code>from taxii2client.v21 import Collection, as_pages
+from stix2 import parse, Bundle
+from datetime import datetime, timedelta
+import json
+
+class TAXIIConsumer:
+    &quot;&quot;&quot;Consume STIX/TAXII 2.1 feeds and extract IOCs.&quot;&quot;&quot;
+
+    def __init__(self, collection_url, user=&quot;&quot;, password=&quot;&quot;):
+        self.collection = Collection(collection_url, user=user, password=password)
+        self.last_poll = None
+
+    def poll_new_objects(self, added_after=None):
+        &quot;&quot;&quot;Poll for objects added after a specific timestamp.&quot;&quot;&quot;
+        if added_after is None:
+            added_after = (
+                self.last_poll or
+                (datetime.utcnow() - timedelta(days=1)).strftime(
+                    &quot;%Y-%m-%dT%H:%M:%S.000Z&quot;
+                )
+            )
+
+        all_objects = []
+        kwargs = {&quot;added_after&quot;: added_after}
+
+        for envelope in as_pages(
+            self.collection.get_objects, per_request=100, **kwargs
+        ):
+            objects = envelope.get(&quot;objects&quot;, [])
+            all_objects.extend(objects)
+
+        self.last_poll = datetime.utcnow().strftime(&quot;%Y-%m-%dT%H:%M:%S.000Z&quot;)
+        return all_objects
+
+    def extract_indicators(self, objects):
+        &quot;&quot;&quot;Extract actionable indicators from STIX objects.&quot;&quot;&quot;
+        indicators = []
+        for obj in objects:
+            if obj.get(&quot;type&quot;) == &quot;indicator&quot;:
+                indicators.append({
+                    &quot;id&quot;: obj.get(&quot;id&quot;),
+                    &quot;name&quot;: obj.get(&quot;name&quot;, &quot;&quot;),
+                    &quot;pattern&quot;: obj.get(&quot;pattern&quot;, &quot;&quot;),
+                    &quot;pattern_type&quot;: obj.get(&quot;pattern_type&quot;, &quot;&quot;),
+                    &quot;valid_from&quot;: obj.get(&quot;valid_from&quot;, &quot;&quot;),
+                    &quot;valid_until&quot;: obj.get(&quot;valid_until&quot;, &quot;&quot;),
+                    &quot;indicator_types&quot;: obj.get(&quot;indicator_types&quot;, []),
+                    &quot;confidence&quot;: obj.get(&quot;confidence&quot;, 0),
+                    &quot;labels&quot;: obj.get(&quot;labels&quot;, []),
+                })
+        return indicators
+
+    def extract_observables(self, objects):
+        &quot;&quot;&quot;Extract STIX Cyber Observables.&quot;&quot;&quot;
+        observables = []
+        observable_types = {
+            &quot;ipv4-addr&quot;, &quot;ipv6-addr&quot;, &quot;domain-name&quot;, &quot;url&quot;,
+            &quot;file&quot;, &quot;email-addr&quot;, &quot;network-traffic&quot;,
+        }
+        for obj in objects:
+            if obj.get(&quot;type&quot;) in observable_types:
+                observables.append({
+                    &quot;type&quot;: obj[&quot;type&quot;],
+                    &quot;value&quot;: obj.get(&quot;value&quot;, &quot;&quot;),
+                    &quot;id&quot;: obj.get(&quot;id&quot;),
+                })
+        return observables
+
+
+# Usage
+consumer = TAXIIConsumer(
+    f&quot;https://cti-taxii.mitre.org/stix/collections/{ENTERPRISE_ATTACK_ID}/&quot;
+)
+new_objects = consumer.poll_new_objects()
+indicators = consumer.extract_indicators(new_objects)
+print(f&quot;New indicators: {len(indicators)}&quot;)</code></pre>
+<h3 id="s-step-5-set-up-local-taxii-server-with-medallion">Step 5: Set Up Local TAXII Server with Medallion</h3>
+<pre tabindex="0"><code># medallion configuration (medallion.conf)
+TAXII_CONFIG = {
+    &quot;backend&quot;: {
+        &quot;module_class&quot;: &quot;MemoryBackend&quot;,
+    },
+    &quot;users&quot;: {
+        &quot;admin&quot;: &quot;admin_password&quot;,
+        &quot;readonly&quot;: &quot;readonly_password&quot;,
+    },
+    &quot;taxii&quot;: {
+        &quot;max_content_length&quot;: 10485760,
+    },
+}
+
+# Run medallion server:
+# pip install medallion
+# python -m medallion --config medallion.conf --port 5000
+
+# Add objects to local TAXII server
+import requests
+
+def push_to_taxii(server_url, collection_id, stix_bundle, user, password):
+    &quot;&quot;&quot;Push STIX bundle to a TAXII 2.1 collection.&quot;&quot;&quot;
+    url = f&quot;{server_url}/collections/{collection_id}/objects/&quot;
+    headers = {
+        &quot;Content-Type&quot;: &quot;application/stix+json;version=2.1&quot;,
+        &quot;Accept&quot;: &quot;application/taxii+json;version=2.1&quot;,
+    }
+    response = requests.post(
+        url,
+        json=stix_bundle,
+        headers=headers,
+        auth=(user, password),
+        timeout=30,
+    )
+    return response.json()</code></pre>
+<h2 id="s-validation-criteria">Validation Criteria</h2>
+<ul>
+<li>TAXII server discovery returns valid API roots and collections</li>
+<li>STIX objects fetched and parsed correctly from TAXII collections</li>
+<li>Indicators extracted with valid STIX patterns</li>
+<li>Pagination handled correctly for large collections</li>
+<li>Consumer tracks polling state for incremental updates</li>
+<li>Local TAXII server accepts and serves STIX bundles</li>
+</ul>
+<h2 id="s-references">References</h2>
+<ul>
+<li><a href="https://docs.oasis-open.org/cti/stix/v2.1/stix-v2.1.html" rel="nofollow noopener">STIX 2.1 Specification</a></li>
+<li><a href="https://docs.oasis-open.org/cti/taxii/v2.1/taxii-v2.1.html" rel="nofollow noopener">TAXII 2.1 Specification</a></li>
+<li><a href="https://pypi.org/project/taxii2-client/" rel="nofollow noopener">taxii2-client PyPI</a></li>
+<li><a href="https://stix2.readthedocs.io/" rel="nofollow noopener">stix2 Python Library</a></li>
+<li><a href="https://cti-taxii.mitre.org/taxii2/" rel="nofollow noopener">MITRE ATT&amp;CK TAXII Server</a></li>
+<li><a href="https://github.com/oasis-open/cti-taxii-server" rel="nofollow noopener">Medallion TAXII Server</a></li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/threat-intelligence">Threat intelligence</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>implementing-stix-taxii-feed-integration</code></li>
+<li>MITRE ATT&amp;CK: T1591, T1592, T1593, T1589</li>
+<li>NIST CSF: ID.RA-01, ID.RA-05, DE.CM-01, DE.AE-02</li>
+<li><a href="/skills/implementing-stix-taxii-feed-integration/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/processing-stix-taxii-feeds">Processing STIX/TAXII Feeds</a></li><li><a href="/wiki/guides/collecting-threat-intelligence-with-misp">Collecting Threat Intelligence with MISP</a></li><li><a href="/wiki/guides/analyzing-threat-intelligence-feeds">Analyzing Threat Intelligence Feeds</a></li><li><a href="/wiki/guides/building-threat-intelligence-feed-integration">Building Threat Intelligence Feed Integration</a></li><li><a href="/wiki/guides/implementing-taxii-server-with-opentaxii">Implementing TAXII Server with OpenTAXII</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

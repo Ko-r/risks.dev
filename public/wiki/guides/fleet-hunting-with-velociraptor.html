@@ -1,0 +1,265 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fleet Hunting with Velociraptor | risks.dev</title>
+<meta name="description" content="Deploy a Velociraptor server and agents, then author VQL (Velociraptor Query Language) artifacts and run them as fleet-wide hunts, on-demand forensic...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/fleet-hunting-with-velociraptor">
+<meta property="og:title" content="Fleet Hunting with Velociraptor | risks.dev">
+<meta property="og:description" content="Deploy a Velociraptor server and agents, then author VQL (Velociraptor Query Language) artifacts and run them as fleet-wide hunts, on-demand forensic...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/fleet-hunting-with-velociraptor">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/threat-hunting">Threat hunting</a></nav>
+<h1>Fleet Hunting with Velociraptor</h1>
+<p class="lead">Deploy a Velociraptor server and agents, then author VQL (Velociraptor Query Language) artifacts and run them as fleet-wide hunts, on-demand forensic collections, or standalone offline collectors. Use when hunting a TTP across hundreds or thousands of endpoints, collecting forensic artifacts during incident response without re-imaging, or generating collectors for unmanaged/air-gapped hosts.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-objectives">Objectives</a></li><li><a href="#s-mitre-att-ck-mapping">MITRE ATT&amp;CK Mapping</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-tools-and-resources">Tools and Resources</a></li><li><a href="#s-key-commands">Key Commands</a></li><li><a href="#s-validation-criteria">Validation Criteria</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 20, 2026: corrected the name of a Velociraptor artifact.</p>
+</blockquote>
+<blockquote>
+<p><strong>Authorized Use Only:</strong> Velociraptor agents provide deep endpoint visibility and remote collection. Deploy only on assets you own or are authorized to monitor, in accordance with your monitoring policy and applicable law.</p>
+</blockquote>
+<h2 id="s-overview">Overview</h2>
+<p>Velociraptor is an open-source endpoint visibility and digital-forensics platform from Rapid7/Velocidex. A single Go binary acts as server, client (agent), and CLI depending on how it is invoked and configured. Its power comes from <strong>VQL (Velociraptor Query Language)</strong> — an SQL-like language whose plugins query the live state of an endpoint (processes, files, registry, event logs, WMI, network connections, prefetch, etc.). VQL queries are packaged into reusable <strong>Artifacts</strong>, and Artifacts are run at scale as <strong>Hunts</strong> that fan out across every connected client and stream results back to the server as structured rows.</p>
+<p>This makes Velociraptor ideal for fleet-wide threat hunting: a hypothesis (&quot;are any hosts running suspicious PowerShell?&quot;) becomes a VQL artifact, deployed as a hunt, with results aggregated centrally in minutes. It also supports offline collectors (standalone executables that collect and bundle artifacts on air-gapped or unmanaged hosts) and live forensic notebooks.</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>Hunting for a TTP across hundreds or thousands of endpoints from a single console.</li>
+<li>Collecting forensic artifacts on demand during incident response without re-imaging.</li>
+<li>Continuously monitoring for an indicator using client-side event artifacts.</li>
+<li>Generating standalone offline collectors for hosts you cannot enroll.</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>A Linux or Windows host for the server (Linux recommended for production).</li>
+<li>The Velociraptor binary from the official release page: <a href="https://github.com/Velocidex/velociraptor/releases" rel="nofollow noopener">https://github.com/Velocidex/velociraptor/releases</a></li>
+<li>Outbound/inbound connectivity from clients to the server frontend port (default 8000) and admin GUI (default 8889).</li>
+<li>Make the binary executable on Linux:<pre tabindex="0"><code>chmod +x velociraptor-v0.*-linux-amd64
+sudo mv velociraptor-v0.*-linux-amd64 /usr/local/bin/velociraptor</code></pre>
+</li>
+</ul>
+<h2 id="s-objectives">Objectives</h2>
+<ul>
+<li>Generate server and client configurations.</li>
+<li>Run the server frontend and admin GUI.</li>
+<li>Enroll clients across the fleet.</li>
+<li>Author and test VQL hunts.</li>
+<li>Launch a fleet-wide hunt and collect results.</li>
+<li>Produce an offline collector for unmanaged hosts.</li>
+</ul>
+<h2 id="s-mitre-att-ck-mapping">MITRE ATT&amp;CK Mapping</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>ID</th>
+<th>Official Technique Name</th>
+<th>Relevance to this skill</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>T1059</td>
+<td>Command and Scripting Interpreter</td>
+<td>A primary hunt target — VQL artifacts surface anomalous interpreter execution (PowerShell, cmd, wscript) across the fleet for detection and triage.</td>
+</tr>
+</tbody></table></div>
+<p>Velociraptor is a defensive hunting platform; the mapping reflects the adversary behavior the hunts are designed to detect.</p>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-1-generate-the-server-configuration">1. Generate the server configuration</h3>
+<p>The interactive generator writes a server config (TLS, datastore paths, GUI users, frontend URL). Use <code>config generate</code> for a self-signed lab build or the interactive <code>-i</code> wizard for production.</p>
+<pre tabindex="0"><code># Non-interactive: dump a default server config
+velociraptor config generate &gt; server.config.yaml
+
+# Interactive wizard (recommended for production deployments)
+velociraptor config generate -i</code></pre>
+<h3 id="s-2-add-a-gui-admin-user">2. Add a GUI admin user</h3>
+<p>Create at least one administrator to log into the console.</p>
+<pre tabindex="0"><code>velociraptor --config server.config.yaml user add admin --role administrator</code></pre>
+<h3 id="s-3-start-the-server-frontend-and-gui">3. Start the server frontend and GUI</h3>
+<p>The frontend accepts client connections; the GUI is served per the config (default <a href="https://127.0.0.1:8889" rel="nofollow noopener">https://127.0.0.1:8889</a>).</p>
+<pre tabindex="0"><code>velociraptor --config server.config.yaml frontend -v</code></pre>
+<p>For a quick all-in-one local lab (server + frontend + a local client in one process):</p>
+<pre tabindex="0"><code>velociraptor gui</code></pre>
+<h3 id="s-4-generate-the-client-configuration-and-deploy-agents">4. Generate the client configuration and deploy agents</h3>
+<p>Derive the client config from the server config and run it as the client on each endpoint.</p>
+<pre tabindex="0"><code># Produce the client config (embeds server URL + CA)
+velociraptor --config server.config.yaml config client &gt; client.config.yaml
+
+# On a Linux endpoint, run as a client (or install as a service)
+velociraptor --config client.config.yaml client -v</code></pre>
+<p>On Windows, build an MSI/service installer from the GUI (&quot;Server Artifacts&quot; &gt; deployment) or run:</p>
+<pre tabindex="0"><code>velociraptor.exe --config client.config.yaml service install</code></pre>
+<h3 id="s-5-test-vql-interactively-before-hunting">5. Test VQL interactively before hunting</h3>
+<p>Validate a query locally with <code>query</code> (<code>-q</code>) before deploying it fleet-wide. VQL is SQL-like: <code>SELECT ... FROM plugin(...) WHERE ...</code>.</p>
+<pre tabindex="0"><code># List running processes with their command lines
+velociraptor query &quot;SELECT Pid, Name, CommandLine FROM pslist()&quot;
+
+# Hunt for suspicious PowerShell command lines
+velociraptor query &quot;
+SELECT Pid, Name, CommandLine
+FROM pslist()
+WHERE Name =~ 'powershell'
+  AND CommandLine =~ '(?i)(-enc|frombase64string|downloadstring|-w hidden|iex)'
+&quot;</code></pre>
+<h3 id="s-6-list-and-run-a-built-in-artifact">6. List and run a built-in artifact</h3>
+<p>Artifacts wrap VQL into reusable, parameterized collections.</p>
+<pre tabindex="0"><code># Show available artifacts
+velociraptor artifacts list
+
+# Collect a built-in artifact and write results to a directory
+velociraptor artifacts collect Windows.System.Pslist --output results.zip</code></pre>
+<h3 id="s-7-launch-a-fleet-wide-hunt-gui-workflow">7. Launch a fleet-wide hunt (GUI workflow)</h3>
+<p>In the GUI: <strong>Hunt Manager</strong> &gt; <strong>New Hunt</strong> &gt; select the artifact (e.g. <code>Windows.EventLogs.PowershellScriptblock</code> or a custom one) and parameters &gt; <strong>Launch</strong>. The hunt fans out to every matching client; results stream into the hunt&#39;s results table and can be exported as CSV/JSON. Equivalent server-side VQL:</p>
+<pre tabindex="0"><code>-- Create a hunt programmatically via a server VQL notebook
+SELECT hunt(
+    description=&quot;Suspicious PowerShell fleet sweep&quot;,
+    artifacts=&quot;Windows.EventLogs.PowershellScriptblock&quot;
+) FROM scope()</code></pre>
+<h3 id="s-8-build-a-custom-artifact">8. Build a custom artifact</h3>
+<p>Custom artifacts are YAML documents containing parameters and VQL <code>sources</code>. Save in the GUI&#39;s Artifact editor or import via <code>artifacts</code>:</p>
+<pre tabindex="0"><code>name: Custom.Hunt.SuspiciousPowershell
+description: Find encoded / download-cradle PowerShell across the fleet.
+parameters:
+  - name: regex
+    default: &quot;(?i)(-enc|frombase64string|downloadstring|-w hidden|iex)&quot;
+sources:
+  - query: |
+      SELECT Pid, Name, CommandLine, timestamp(epoch=now()) AS Collected
+      FROM pslist()
+      WHERE Name =~ &quot;powershell&quot; AND CommandLine =~ regex</code></pre>
+<h3 id="s-9-generate-an-offline-collector">9. Generate an offline collector</h3>
+<p>For unmanaged/air-gapped hosts, build a standalone collector from the GUI (&quot;Server Artifacts&quot; &gt; <code>Server.Utils.CreateCollector</code>) or via VQL; it produces a single executable that collects chosen artifacts into a ZIP for later import.</p>
+<h2 id="s-tools-and-resources">Tools and Resources</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Resource</th>
+<th>Purpose</th>
+<th>Link</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Velociraptor releases</td>
+<td>Official binaries</td>
+<td><a href="https://github.com/Velocidex/velociraptor/releases" rel="nofollow noopener">https://github.com/Velocidex/velociraptor/releases</a></td>
+</tr>
+<tr>
+<td>Documentation</td>
+<td>Deployment, VQL, artifacts</td>
+<td><a href="https://docs.velociraptor.app/" rel="nofollow noopener">https://docs.velociraptor.app/</a></td>
+</tr>
+<tr>
+<td>VQL reference</td>
+<td>Plugin/function reference</td>
+<td><a href="https://docs.velociraptor.app/vql_reference/" rel="nofollow noopener">https://docs.velociraptor.app/vql_reference/</a></td>
+</tr>
+<tr>
+<td>Artifact Exchange</td>
+<td>Community artifacts</td>
+<td><a href="https://docs.velociraptor.app/exchange/" rel="nofollow noopener">https://docs.velociraptor.app/exchange/</a></td>
+</tr>
+<tr>
+<td>Source</td>
+<td>GitHub repository</td>
+<td><a href="https://github.com/Velocidex/velociraptor" rel="nofollow noopener">https://github.com/Velocidex/velociraptor</a></td>
+</tr>
+</tbody></table></div>
+<h2 id="s-key-commands">Key Commands</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Command</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>config generate [-i]</code></td>
+<td>Create server config (interactive optional)</td>
+</tr>
+<tr>
+<td><code>config client</code></td>
+<td>Derive client config from server config</td>
+</tr>
+<tr>
+<td><code>user add &lt;name&gt; --role administrator</code></td>
+<td>Add a GUI admin</td>
+</tr>
+<tr>
+<td><code>frontend -v</code></td>
+<td>Start server frontend (client comms + GUI)</td>
+</tr>
+<tr>
+<td><code>gui</code></td>
+<td>All-in-one local lab instance</td>
+</tr>
+<tr>
+<td><code>client -v</code></td>
+<td>Run as an endpoint agent</td>
+</tr>
+<tr>
+<td><code>service install</code></td>
+<td>Install the agent as a service</td>
+</tr>
+<tr>
+<td><code>query &quot;&lt;VQL&gt;&quot;</code></td>
+<td>Run VQL ad hoc</td>
+</tr>
+<tr>
+<td><code>artifacts list</code></td>
+<td>List available artifacts</td>
+</tr>
+<tr>
+<td><code>artifacts collect &lt;name&gt; --output &lt;zip&gt;</code></td>
+<td>Collect an artifact locally</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-validation-criteria">Validation Criteria</h2>
+<ul>
+<li><input disabled="" type="checkbox"> Server config generated and GUI admin created</li>
+<li><input disabled="" type="checkbox"> Frontend running and GUI reachable over TLS</li>
+<li><input disabled="" type="checkbox"> Client config generated and at least one agent enrolled</li>
+<li><input disabled="" type="checkbox"> VQL query validated locally with <code>query</code></li>
+<li><input disabled="" type="checkbox"> Built-in artifact collected successfully</li>
+<li><input disabled="" type="checkbox"> Fleet-wide hunt launched and results aggregated</li>
+<li><input disabled="" type="checkbox"> Custom VQL artifact authored and tested</li>
+<li><input disabled="" type="checkbox"> Offline collector produced for unmanaged hosts where needed</li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/threat-hunting">Threat hunting</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>fleet-hunting-with-velociraptor</code></li>
+<li>MITRE ATT&amp;CK: T1059</li>
+<li>NIST CSF: DE.CM-01</li>
+<li>Tools: <a href="/wiki/security-tools#t-velociraptor-releases">Velociraptor releases</a>, <a href="/wiki/security-tools#t-documentation">Documentation</a>, <a href="/wiki/security-tools#t-vql-reference">VQL reference</a>, <a href="/wiki/security-tools#t-artifact-exchange">Artifact Exchange</a>, <a href="/wiki/security-tools#t-source">Source</a></li>
+<li><a href="/skills/fleet-hunting-with-velociraptor/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/implementing-velociraptor-for-ir-collection">Implementing Velociraptor for IR Collection</a></li><li><a href="/wiki/guides/hunting-advanced-persistent-threats">Hunting Advanced Persistent Threats</a></li><li><a href="/wiki/guides/building-super-timelines-with-plaso">Building Super Timelines with Plaso</a></li><li><a href="/wiki/guides/triaging-windows-with-kape">Triaging Windows with KAPE</a></li><li><a href="/wiki/guides/parsing-artifacts-with-eric-zimmerman-tools">Parsing Artifacts with Eric Zimmerman Tools</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

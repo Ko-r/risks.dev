@@ -1,0 +1,271 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Operationalizing MISP Threat Feeds | risks.dev</title>
+<meta name="description" content="Stand up MISP, enable and cache curated threat feeds (CIRCL, abuse.ch, Feodo Tracker), apply warninglists to suppress false positives, query indicators...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/operationalizing-misp-threat-feeds">
+<meta property="og:title" content="Operationalizing MISP Threat Feeds | risks.dev">
+<meta property="og:description" content="Stand up MISP, enable and cache curated threat feeds (CIRCL, abuse.ch, Feodo Tracker), apply warninglists to suppress false positives, query indicators...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/operationalizing-misp-threat-feeds">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/threat-intelligence">Threat intelligence</a></nav>
+<h1>Operationalizing MISP Threat Feeds</h1>
+<p class="lead">Stand up MISP, enable and cache curated threat feeds (CIRCL, abuse.ch, Feodo Tracker), apply warninglists to suppress false positives, query indicators with PyMISP, and export attributes as auto-generated Suricata/Sigma/Wazuh detection rules. Use when maturing a MISP instance to actively drive detection, curating threat feeds with quality controls, or automating IOC-to-detection pipelines for the SIEM/IDS.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-objectives">Objectives</a></li><li><a href="#s-mitre-att-ck-mapping">MITRE ATT&amp;CK Mapping</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-tools-and-resources">Tools and Resources</a></li><li><a href="#s-validation-criteria">Validation Criteria</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 20, 2026: corrected a Sigma target name. It mentions helper files that aren&#39;t included here. Get them from the <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills/tree/87435c9b130524649ac81fbc06a886d074600ba5/skills/operationalizing-misp-threat-feeds" rel="nofollow noopener">original library</a>, and review any script before you run it.</p>
+</blockquote>
+<blockquote>
+<p><strong>Note:</strong> This skill covers a defensive threat-intelligence platform. Handle ingested intelligence according to its Traffic Light Protocol (TLP) marking and your sharing agreements. Treat ingested IOCs as potentially sensitive.</p>
+</blockquote>
+<h2 id="s-overview">Overview</h2>
+<p>MISP (Malware Information Sharing Platform) is the de-facto open-source threat-intelligence platform for storing, correlating, and sharing structured indicators (IOCs), events, galaxies (threat-actor/technique knowledge), and objects. Running a MISP instance is only the first step; the value comes from <em>operationalizing</em> it — curating high-quality feeds, suppressing false positives with warninglists, and pushing the resulting IOCs into detection tooling so intelligence actually drives blocking and alerting.</p>
+<p>A feed in MISP is a remote source (another MISP, a CSV/freetext list, or a structured collection) that you <strong>enable</strong> and optionally <strong>cache</strong>. Caching pulls the feed&#39;s IOCs into the instance&#39;s Redis-backed cache so values can be correlated and looked up in real time (e.g., a SIEM asking &quot;have you seen this domain?&quot;) without importing every event. Curation matters: enabling every public feed produces noise and false positives, so you select reputable feeds (CIRCL OSINT, abuse.ch, Feodo Tracker, etc.), apply <strong>warninglists</strong> (known-good ranges like RFC1918, Alexa/Tranco top sites, public DNS resolvers) to flag non-actionable indicators, and use taxonomies/tags (TLP, confidence) to scope what gets exported.</p>
+<p>The detection-engineering payoff comes from MISP&#39;s export formats and PyMISP. MISP can render matching attributes directly as <strong>Suricata</strong> and <strong>Snort</strong> rules via the REST API, and PyMISP lets you script extraction of fresh IOCs to generate <strong>Sigma</strong> rules and <strong>Wazuh</strong> CDB lists / rules on a schedule. This skill walks the full lifecycle: feed enablement and caching, warninglist-based FP reduction, PyMISP-driven search, and automated generation of Suricata, Sigma, and Wazuh detections.</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>Standing up or maturing a MISP instance into a feed that drives detection, not just a repository.</li>
+<li>Curating and caching public/commercial threat feeds with quality controls.</li>
+<li>Reducing IOC false positives with warninglists before they reach the SIEM/IDS.</li>
+<li>Automating generation of Suricata/Sigma/Wazuh detections from MISP attributes.</li>
+<li>Integrating MISP with a SOC so DNS/IP/hash lookups can be enriched against current intel.</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>A running MISP instance (the maintained container images are the fastest path):<pre tabindex="0"><code>git clone https://github.com/MISP/misp-docker.git
+cd misp-docker &amp;&amp; cp template.env .env
+docker compose up -d
+# Web UI on https://localhost; default admin: admin@admin.test / admin</code></pre>
+</li>
+<li>A MISP <strong>Auth Key</strong> (UI: Administration -&gt; List Auth Keys -&gt; Add).</li>
+<li>PyMISP:<pre tabindex="0"><code>pip install pymisp</code></pre>
+</li>
+<li>Target detection tooling reachable: Suricata, a Sigma toolchain (<code>pip install sigma-cli</code>), and/or Wazuh manager.</li>
+</ul>
+<h2 id="s-objectives">Objectives</h2>
+<ul>
+<li>Enable and cache curated threat feeds in MISP.</li>
+<li>Apply warninglists to suppress known-good / non-actionable indicators.</li>
+<li>Authenticate and query MISP with PyMISP to pull fresh, scoped IOCs.</li>
+<li>Export matching attributes as Suricata/Snort rules via the REST API.</li>
+<li>Generate Sigma rules and Wazuh CDB lists from MISP attributes on a schedule.</li>
+<li>Validate that generated detections load and fire in the target tooling.</li>
+</ul>
+<h2 id="s-mitre-att-ck-mapping">MITRE ATT&amp;CK Mapping</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Technique ID</th>
+<th>Technique Name</th>
+<th>Relevance</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>T1589</td>
+<td>Gather Victim Identity Information</td>
+<td>Feeds capture adversary reconnaissance indicators; operationalizing them detects/contextualizes such activity.</td>
+</tr>
+<tr>
+<td>T1071.001</td>
+<td>Application Layer Protocol: Web Protocols</td>
+<td>C2 domain/URL IOCs from feeds become Suricata/Sigma detections for malicious HTTP(S).</td>
+</tr>
+<tr>
+<td>T1071.004</td>
+<td>Application Layer Protocol: DNS</td>
+<td>Malicious-domain IOCs feed DNS-based detection (Wazuh/Suricata).</td>
+</tr>
+<tr>
+<td>T1105</td>
+<td>Ingress Tool Transfer</td>
+<td>File-hash IOCs from feeds detect known malicious payload delivery.</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-1-add-and-enable-a-feed">1. Add and enable a feed</h3>
+<p>Register a reputable source and turn it on.</p>
+<pre tabindex="0"><code># add_feed.py (PyMISP) — register the CIRCL OSINT feed
+from pymisp import PyMISP, MISPFeed
+misp = PyMISP(&quot;https://localhost&quot;, &quot;YOUR_AUTH_KEY&quot;, ssl=False)
+feed = MISPFeed()
+feed.name = &quot;CIRCL OSINT Feed&quot;
+feed.provider = &quot;CIRCL&quot;
+feed.url = &quot;https://www.circl.lu/doc/misp/feed-osint&quot;
+feed.source_format = &quot;misp&quot;
+feed.input_source = &quot;network&quot;
+feed.enabled = True
+print(misp.add_feed(feed, pythonify=True))</code></pre>
+<h3 id="s-2-cache-enabled-feeds-for-real-time-correlation">2. Cache enabled feeds for real-time correlation</h3>
+<p>Caching loads feed IOCs into Redis so lookups are instant.</p>
+<pre tabindex="0"><code># Cache all enabled feeds (equivalent to &quot;Enable caching&quot; in the UI)
+print(misp.cache_all_feeds())
+# Or fetch a single feed's events into the instance by feed id:
+print(misp.fetch_feed(1))</code></pre>
+<h3 id="s-3-enable-warninglists-to-reduce-false-positives">3. Enable warninglists to reduce false positives</h3>
+<p>Turn on known-good lists so non-actionable indicators are flagged.</p>
+<pre tabindex="0"><code># Enable the common false-positive warninglists
+for wl in misp.warninglists(pythonify=True):
+    if wl.name in (&quot;List of RFC 1918 CIDR blocks&quot;,
+                   &quot;Top 1000 website from Cisco Umbrella&quot;,
+                   &quot;List of known public DNS resolvers&quot;):
+        misp.toggle_warninglist(warninglist_id=wl.id, force_enable=True)</code></pre>
+<h3 id="s-4-authenticate-and-search-for-fresh-iocs">4. Authenticate and search for fresh IOCs</h3>
+<p>Pull recently published, TLP-scoped, to-IDS attributes only.</p>
+<pre tabindex="0"><code>from pymisp import PyMISP
+misp = PyMISP(&quot;https://localhost&quot;, &quot;YOUR_AUTH_KEY&quot;, ssl=False)
+# Only export attributes flagged to_ids=1, published, last 7 days, IP/domain/url/hash
+attrs = misp.search(
+    controller=&quot;attributes&quot;,
+    type_attribute=[&quot;ip-dst&quot;, &quot;domain&quot;, &quot;url&quot;, &quot;md5&quot;, &quot;sha256&quot;],
+    to_ids=True, published=True, last=&quot;7d&quot;,
+    enforce_warninglist=True,   # drop warninglisted (known-good) values
+    pythonify=True,
+)
+print(f&quot;{len(attrs)} actionable IOCs&quot;)</code></pre>
+<h3 id="s-5-export-suricata-snort-rules-via-the-rest-api">5. Export Suricata/Snort rules via the REST API</h3>
+<p>MISP renders matching attributes directly as IDS rules.</p>
+<pre tabindex="0"><code># Suricata rules for all to_ids network IOCs (NIDS export)
+curl -s -k -H &quot;Authorization: YOUR_AUTH_KEY&quot; -H &quot;Accept: application/json&quot; \
+  &quot;https://localhost/attributes/restSearch/returnFormat:suricata/to_ids:1/type:domain%7Cip-dst%7Curl&quot; \
+  -o misp_suricata.rules
+
+# Snort equivalent
+curl -s -k -H &quot;Authorization: YOUR_AUTH_KEY&quot; -H &quot;Accept: application/json&quot; \
+  &quot;https://localhost/attributes/restSearch/returnFormat:snort/to_ids:1&quot; -o misp_snort.rules</code></pre>
+<h3 id="s-6-deploy-the-suricata-rules">6. Deploy the Suricata rules</h3>
+<p>Load and reload.</p>
+<pre tabindex="0"><code>cp misp_suricata.rules /etc/suricata/rules/
+suricata -T -c /etc/suricata/suricata.yaml   # validate config + rules
+suricatasc -c reload-rules                    # hot reload</code></pre>
+<h3 id="s-7-generate-wazuh-cdb-lists-from-iocs">7. Generate Wazuh CDB lists from IOCs</h3>
+<p>Convert MISP domains/IPs into a Wazuh CDB lookup list referenced by a rule.</p>
+<pre tabindex="0"><code># Build a Wazuh CDB list (key:value per line) from the searched attributes
+with open(&quot;misp_iocs.cdb&quot;, &quot;w&quot;) as fh:
+    for a in attrs:
+        if a.type in (&quot;domain&quot;, &quot;ip-dst&quot;):
+            fh.write(f&quot;{a.value}:\n&quot;)
+# On the Wazuh manager: place under /var/ossec/etc/lists/, reference in ossec.conf:
+#   &lt;list&gt;etc/lists/misp_iocs&lt;/list&gt;
+# then compile and restart:
+#   /var/ossec/bin/wazuh-control restart</code></pre>
+<h3 id="s-8-generate-sigma-rules-from-misp-intelligence">8. Generate Sigma rules from MISP intelligence</h3>
+<p>Emit a Sigma rule matching the exported domains.</p>
+<pre tabindex="0"><code>import yaml
+domains = [a.value for a in attrs if a.type == &quot;domain&quot;]
+sigma = {
+    &quot;title&quot;: &quot;MISP feed malicious domain contact&quot;,
+    &quot;status&quot;: &quot;experimental&quot;,
+    &quot;logsource&quot;: {&quot;category&quot;: &quot;dns&quot;},
+    &quot;detection&quot;: {&quot;selection&quot;: {&quot;query|contains&quot;: domains}, &quot;condition&quot;: &quot;selection&quot;},
+    &quot;level&quot;: &quot;high&quot;,
+    &quot;tags&quot;: [&quot;attack.command_and_control&quot;, &quot;attack.t1071.004&quot;],
+}
+with open(&quot;misp_domains.yml&quot;, &quot;w&quot;) as fh:
+    yaml.safe_dump(sigma, fh, sort_keys=False)</code></pre>
+<h3 id="s-9-convert-and-deploy-sigma-to-your-siem-backend">9. Convert and deploy Sigma to your SIEM backend</h3>
+<p>Use <code>sigma-cli</code> to compile to the target backend (Splunk, Elastic, etc.).</p>
+<pre tabindex="0"><code>sigma convert -t splunk -p splunk_windows misp_domains.yml &gt; misp_domains.spl
+sigma convert -t eql -p ecs_windows misp_domains.yml &gt; misp_domains.eql</code></pre>
+<h3 id="s-10-schedule-the-pipeline-and-run-the-bundled-helper">10. Schedule the pipeline and run the bundled helper</h3>
+<p><code>agent.py</code> searches MISP and writes Suricata/Sigma/Wazuh artifacts in one pass; schedule it via cron.</p>
+<pre tabindex="0"><code>python scripts/agent.py --url https://localhost --key YOUR_AUTH_KEY \
+  --last 7d --outdir ./detections --insecure
+# crontab: 0 * * * * /usr/bin/python /path/scripts/agent.py ... &gt;&gt; /var/log/misp_pipeline.log 2&gt;&amp;1</code></pre>
+<h2 id="s-tools-and-resources">Tools and Resources</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Tool</th>
+<th>Purpose</th>
+<th>Source</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>MISP</td>
+<td>Threat-intelligence platform</td>
+<td><a href="https://www.misp-project.org/" rel="nofollow noopener">https://www.misp-project.org/</a></td>
+</tr>
+<tr>
+<td>misp-docker</td>
+<td>Maintained container deployment</td>
+<td><a href="https://github.com/MISP/misp-docker" rel="nofollow noopener">https://github.com/MISP/misp-docker</a></td>
+</tr>
+<tr>
+<td>PyMISP</td>
+<td>Python client for the MISP REST API</td>
+<td><a href="https://github.com/MISP/PyMISP" rel="nofollow noopener">https://github.com/MISP/PyMISP</a></td>
+</tr>
+<tr>
+<td>MISP warninglists</td>
+<td>Known-good lists for FP reduction</td>
+<td><a href="https://github.com/MISP/misp-warninglists" rel="nofollow noopener">https://github.com/MISP/misp-warninglists</a></td>
+</tr>
+<tr>
+<td>MISP automation docs</td>
+<td>REST API + export formats</td>
+<td><a href="https://www.circl.lu/doc/misp/automation/" rel="nofollow noopener">https://www.circl.lu/doc/misp/automation/</a></td>
+</tr>
+<tr>
+<td>sigma-cli</td>
+<td>Sigma rule conversion</td>
+<td><a href="https://github.com/SigmaHQ/sigma-cli" rel="nofollow noopener">https://github.com/SigmaHQ/sigma-cli</a></td>
+</tr>
+<tr>
+<td>Wazuh CDB lists</td>
+<td>IOC lookup lists for Wazuh</td>
+<td><a href="https://documentation.wazuh.com/" rel="nofollow noopener">https://documentation.wazuh.com/</a></td>
+</tr>
+</tbody></table></div>
+<h2 id="s-validation-criteria">Validation Criteria</h2>
+<ul>
+<li><input disabled="" type="checkbox"> MISP instance reachable and an Auth Key created.</li>
+<li><input disabled="" type="checkbox"> At least one reputable feed enabled and cached.</li>
+<li><input disabled="" type="checkbox"> Relevant warninglists enabled and <code>enforce_warninglist</code> applied to searches.</li>
+<li><input disabled="" type="checkbox"> PyMISP search returns scoped, to_ids, non-warninglisted IOCs.</li>
+<li><input disabled="" type="checkbox"> Suricata/Snort rules exported via REST and validated with <code>suricata -T</code>.</li>
+<li><input disabled="" type="checkbox"> Wazuh CDB list generated and loaded by the manager.</li>
+<li><input disabled="" type="checkbox"> Sigma rule generated and converted to the SIEM backend.</li>
+<li><input disabled="" type="checkbox"> Generated detections confirmed to load (and fire on a test IOC).</li>
+<li><input disabled="" type="checkbox"> Pipeline scheduled and logging successfully.</li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/threat-intelligence">Threat intelligence</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>operationalizing-misp-threat-feeds</code></li>
+<li>MITRE ATT&amp;CK: T1589</li>
+<li>NIST CSF: ID.RA-02</li>
+<li>Tools: <a href="/wiki/security-tools#t-misp">MISP</a>, <a href="/wiki/security-tools#t-misp-docker">misp-docker</a>, <a href="/wiki/security-tools#t-pymisp">PyMISP</a>, <a href="/wiki/security-tools#t-misp-warninglists">MISP warninglists</a>, <a href="/wiki/security-tools#t-misp-automation-docs">MISP automation docs</a>, <a href="/wiki/security-tools#t-sigma-cli">sigma-cli</a>, <a href="/wiki/security-tools#t-wazuh-cdb-lists">Wazuh CDB lists</a></li>
+<li><a href="/skills/operationalizing-misp-threat-feeds/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/performing-threat-intelligence-sharing-with-misp">Performing Threat Intelligence Sharing with MISP</a></li><li><a href="/wiki/guides/mapping-mitre-attack-techniques">Mapping MITRE ATT&amp;CK Techniques</a></li><li><a href="/wiki/guides/building-detection-rules-with-sigma">Building Detection Rules with Sigma</a></li><li><a href="/wiki/guides/configuring-suricata-for-network-monitoring">Configuring Suricata for Network Monitoring</a></li><li><a href="/wiki/guides/detecting-network-scanning-with-ids-signatures">Detecting Network Scanning with IDS Signatures</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

@@ -1,0 +1,471 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Implementing Purdue Model Network Segmentation | risks.dev</title>
+<meta name="description" content="Implement network segmentation based on the Purdue Enterprise Reference Architecture (PERA) model, separating ICS networks into hierarchical security...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/implementing-purdue-model-network-segmentation">
+<meta property="og:title" content="Implementing Purdue Model Network Segmentation | risks.dev">
+<meta property="og:description" content="Implement network segmentation based on the Purdue Enterprise Reference Architecture (PERA) model, separating ICS networks into hierarchical security...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/implementing-purdue-model-network-segmentation">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/ot-ics-security">OT and ICS security</a></nav>
+<h1>Implementing Purdue Model Network Segmentation</h1>
+<p class="lead">Implement network segmentation based on the Purdue Enterprise Reference Architecture (PERA) model, separating ICS networks into hierarchical security zones from Level 0 physical process through Level 5 enterprise and enforcing strict traffic control through IEC 62443-aligned DMZs between OT and IT domains. Use when designing ICS/SCADA network zones or segmenting OT from IT networks.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When designing or retrofitting network architecture for an ICS/SCADA environment</li>
+<li>When implementing IEC 62443 zone and conduit requirements in a brownfield plant</li>
+<li>When creating the IT/OT DMZ (Level 3.5) to control data flow between enterprise and control networks</li>
+<li>When remediating audit findings about flat OT networks or direct IT-to-OT connectivity</li>
+<li>When segmenting a converged IT/OT network after an acquisition or merger</li>
+</ul>
+<p><strong>Do not use</strong> for micro-segmentation within a single Purdue level (see implementing-zone-conduit-model-for-ics), for cloud-native environments without traditional ICS networks, or for network segmentation in purely IT environments.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Complete OT asset inventory with Purdue level classification for each device</li>
+<li>Network architecture diagram showing current topology, VLANs, and firewall placements</li>
+<li>Industrial firewalls capable of deep packet inspection for OT protocols (Palo Alto, Fortinet, Cisco)</li>
+<li>Understanding of required data flows between Purdue levels (historian replication, remote access, patch distribution)</li>
+<li>Change management approval from plant operations for network modifications</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-map-current-architecture-to-purdue-levels">Step 1: Map Current Architecture to Purdue Levels</h3>
+<p>Classify all network assets and data flows according to the Purdue Model hierarchy.</p>
+<pre tabindex="0"><code>#!/usr/bin/env python3
+&quot;&quot;&quot;Purdue Model Network Segmentation Planner.
+
+Maps existing OT/IT network assets to Purdue Model levels and generates
+segmentation recommendations including firewall rules and VLAN assignments.
+&quot;&quot;&quot;
+
+import json
+import csv
+import sys
+from collections import defaultdict
+from datetime import datetime
+from typing import Dict, List
+
+
+PURDUE_LEVELS = {
+    0: {
+        &quot;name&quot;: &quot;Physical Process&quot;,
+        &quot;description&quot;: &quot;Sensors, actuators, field instruments&quot;,
+        &quot;typical_devices&quot;: [&quot;Sensors&quot;, &quot;Actuators&quot;, &quot;Drives&quot;, &quot;Motor starters&quot;],
+        &quot;vlan_range&quot;: &quot;100-109&quot;,
+        &quot;allowed_protocols&quot;: [&quot;HART&quot;, &quot;Profibus&quot;, &quot;Foundation Fieldbus&quot;, &quot;IO-Link&quot;],
+    },
+    1: {
+        &quot;name&quot;: &quot;Basic Control&quot;,
+        &quot;description&quot;: &quot;PLCs, RTUs, safety controllers&quot;,
+        &quot;typical_devices&quot;: [&quot;PLC&quot;, &quot;RTU&quot;, &quot;Safety Controller&quot;, &quot;DCS Controller&quot;],
+        &quot;vlan_range&quot;: &quot;110-119&quot;,
+        &quot;allowed_protocols&quot;: [&quot;EtherNet/IP&quot;, &quot;Profinet&quot;, &quot;Modbus/TCP&quot;, &quot;S7comm&quot;, &quot;OPC UA&quot;],
+    },
+    2: {
+        &quot;name&quot;: &quot;Supervisory Control&quot;,
+        &quot;description&quot;: &quot;HMI, SCADA servers, engineering workstations&quot;,
+        &quot;typical_devices&quot;: [&quot;HMI&quot;, &quot;SCADA Server&quot;, &quot;Engineering Workstation&quot;, &quot;Batch Server&quot;],
+        &quot;vlan_range&quot;: &quot;120-129&quot;,
+        &quot;allowed_protocols&quot;: [&quot;OPC UA&quot;, &quot;OPC DA&quot;, &quot;Modbus/TCP&quot;, &quot;DNP3&quot;, &quot;HTTPS&quot;],
+    },
+    3: {
+        &quot;name&quot;: &quot;Site Operations&quot;,
+        &quot;description&quot;: &quot;Historian, MES, asset management&quot;,
+        &quot;typical_devices&quot;: [&quot;Historian&quot;, &quot;MES Server&quot;, &quot;Asset Management&quot;, &quot;Alarm Server&quot;],
+        &quot;vlan_range&quot;: &quot;130-139&quot;,
+        &quot;allowed_protocols&quot;: [&quot;OPC UA&quot;, &quot;SQL&quot;, &quot;HTTPS&quot;, &quot;MQTT&quot;],
+    },
+    3.5: {
+        &quot;name&quot;: &quot;IT/OT DMZ&quot;,
+        &quot;description&quot;: &quot;Demilitarized zone between IT and OT&quot;,
+        &quot;typical_devices&quot;: [&quot;Jump Server&quot;, &quot;Historian Mirror&quot;, &quot;Patch Server&quot;, &quot;AV Update Server&quot;, &quot;Remote Access Gateway&quot;],
+        &quot;vlan_range&quot;: &quot;150-159&quot;,
+        &quot;allowed_protocols&quot;: [&quot;HTTPS&quot;, &quot;RDP (to jump server only)&quot;, &quot;SSH&quot;, &quot;SQL (read replica)&quot;],
+    },
+    4: {
+        &quot;name&quot;: &quot;Enterprise IT&quot;,
+        &quot;description&quot;: &quot;Enterprise applications, email, ERP&quot;,
+        &quot;typical_devices&quot;: [&quot;ERP Server&quot;, &quot;Email Server&quot;, &quot;Business Applications&quot;, &quot;Active Directory&quot;],
+        &quot;vlan_range&quot;: &quot;200-249&quot;,
+        &quot;allowed_protocols&quot;: [&quot;HTTPS&quot;, &quot;LDAPS&quot;, &quot;SMTP&quot;, &quot;SQL&quot;],
+    },
+    5: {
+        &quot;name&quot;: &quot;Enterprise Network / Internet&quot;,
+        &quot;description&quot;: &quot;External connections, cloud services, partner networks&quot;,
+        &quot;typical_devices&quot;: [&quot;Internet Gateway&quot;, &quot;VPN Concentrator&quot;, &quot;Cloud Services&quot;],
+        &quot;vlan_range&quot;: &quot;250-254&quot;,
+        &quot;allowed_protocols&quot;: [&quot;HTTPS&quot;, &quot;IPsec VPN&quot;],
+    },
+}
+
+
+class PurdueSegmentationPlanner:
+    &quot;&quot;&quot;Plans Purdue Model network segmentation.&quot;&quot;&quot;
+
+    def __init__(self):
+        self.assets = []
+        self.data_flows = []
+        self.firewall_rules = []
+
+    def load_asset_inventory(self, filepath: str):
+        &quot;&quot;&quot;Load asset inventory from CSV.&quot;&quot;&quot;
+        with open(filepath, &quot;r&quot;) as f:
+            self.assets = list(csv.DictReader(f))
+        print(f&quot;[*] Loaded {len(self.assets)} assets&quot;)
+
+    def classify_assets(self):
+        &quot;&quot;&quot;Classify assets into Purdue levels based on type and function.&quot;&quot;&quot;
+        classification = defaultdict(list)
+        for asset in self.assets:
+            level = asset.get(&quot;purdue_level&quot;, &quot;&quot;)
+            try:
+                level = float(level)
+            except (ValueError, TypeError):
+                level = self._infer_purdue_level(asset)
+
+            classification[level].append(asset)
+            asset[&quot;assigned_level&quot;] = level
+
+        return classification
+
+    def _infer_purdue_level(self, asset: dict) -&gt; float:
+        &quot;&quot;&quot;Infer Purdue level from device type if not explicitly assigned.&quot;&quot;&quot;
+        device_type = asset.get(&quot;type&quot;, &quot;&quot;).lower()
+        mapping = {
+            &quot;sensor&quot;: 0, &quot;actuator&quot;: 0, &quot;drive&quot;: 0,
+            &quot;plc&quot;: 1, &quot;rtu&quot;: 1, &quot;safety&quot;: 1, &quot;dcs&quot;: 1,
+            &quot;hmi&quot;: 2, &quot;scada&quot;: 2, &quot;engineering&quot;: 2,
+            &quot;historian&quot;: 3, &quot;mes&quot;: 3, &quot;alarm&quot;: 3,
+            &quot;jump&quot;: 3.5, &quot;patch&quot;: 3.5, &quot;remote_access&quot;: 3.5,
+            &quot;erp&quot;: 4, &quot;email&quot;: 4, &quot;directory&quot;: 4,
+        }
+        for keyword, level in mapping.items():
+            if keyword in device_type:
+                return level
+        return -1
+
+    def generate_vlan_plan(self, classification: dict) -&gt; list:
+        &quot;&quot;&quot;Generate VLAN assignment plan based on Purdue levels.&quot;&quot;&quot;
+        vlan_plan = []
+        for level, info in PURDUE_LEVELS.items():
+            assets_at_level = classification.get(level, [])
+            vlan_plan.append({
+                &quot;purdue_level&quot;: level,
+                &quot;level_name&quot;: info[&quot;name&quot;],
+                &quot;vlan_range&quot;: info[&quot;vlan_range&quot;],
+                &quot;asset_count&quot;: len(assets_at_level),
+                &quot;allowed_protocols&quot;: info[&quot;allowed_protocols&quot;],
+            })
+        return vlan_plan
+
+    def generate_firewall_rules(self) -&gt; list:
+        &quot;&quot;&quot;Generate inter-level firewall rules enforcing Purdue Model boundaries.&quot;&quot;&quot;
+        rules = [
+            {
+                &quot;rule_id&quot;: 1,
+                &quot;name&quot;: &quot;Block direct IT-to-Level1&quot;,
+                &quot;action&quot;: &quot;DENY&quot;,
+                &quot;source_zone&quot;: &quot;Level_4_Enterprise&quot;,
+                &quot;dest_zone&quot;: &quot;Level_1_Control&quot;,
+                &quot;service&quot;: &quot;ANY&quot;,
+                &quot;log&quot;: True,
+                &quot;description&quot;: &quot;No direct access from enterprise IT to basic control PLCs&quot;,
+            },
+            {
+                &quot;rule_id&quot;: 2,
+                &quot;name&quot;: &quot;Block direct IT-to-Level2&quot;,
+                &quot;action&quot;: &quot;DENY&quot;,
+                &quot;source_zone&quot;: &quot;Level_4_Enterprise&quot;,
+                &quot;dest_zone&quot;: &quot;Level_2_Supervisory&quot;,
+                &quot;service&quot;: &quot;ANY&quot;,
+                &quot;log&quot;: True,
+                &quot;description&quot;: &quot;No direct access from enterprise IT to HMI/SCADA&quot;,
+            },
+            {
+                &quot;rule_id&quot;: 3,
+                &quot;name&quot;: &quot;Allow DMZ-to-Historian-Replica&quot;,
+                &quot;action&quot;: &quot;ALLOW&quot;,
+                &quot;source_zone&quot;: &quot;Level_3_Operations&quot;,
+                &quot;dest_zone&quot;: &quot;Level_35_DMZ&quot;,
+                &quot;service&quot;: &quot;SQL/1433 (read replica push)&quot;,
+                &quot;log&quot;: True,
+                &quot;description&quot;: &quot;Historian pushes data to DMZ replica for IT consumption&quot;,
+            },
+            {
+                &quot;rule_id&quot;: 4,
+                &quot;name&quot;: &quot;Allow IT-to-DMZ-JumpServer&quot;,
+                &quot;action&quot;: &quot;ALLOW&quot;,
+                &quot;source_zone&quot;: &quot;Level_4_Enterprise&quot;,
+                &quot;dest_zone&quot;: &quot;Level_35_DMZ&quot;,
+                &quot;service&quot;: &quot;RDP/3389, SSH/22&quot;,
+                &quot;log&quot;: True,
+                &quot;description&quot;: &quot;IT users access OT via jump server in DMZ only&quot;,
+            },
+            {
+                &quot;rule_id&quot;: 5,
+                &quot;name&quot;: &quot;Allow DMZ-JumpServer-to-Level2&quot;,
+                &quot;action&quot;: &quot;ALLOW&quot;,
+                &quot;source_zone&quot;: &quot;Level_35_DMZ&quot;,
+                &quot;dest_zone&quot;: &quot;Level_2_Supervisory&quot;,
+                &quot;service&quot;: &quot;RDP/3389 (from jump server IP only)&quot;,
+                &quot;log&quot;: True,
+                &quot;description&quot;: &quot;Jump server provides controlled access to HMI/SCADA&quot;,
+            },
+            {
+                &quot;rule_id&quot;: 6,
+                &quot;name&quot;: &quot;Allow Level2-to-Level1&quot;,
+                &quot;action&quot;: &quot;ALLOW&quot;,
+                &quot;source_zone&quot;: &quot;Level_2_Supervisory&quot;,
+                &quot;dest_zone&quot;: &quot;Level_1_Control&quot;,
+                &quot;service&quot;: &quot;Modbus/502, EtherNet-IP/44818, S7comm/102&quot;,
+                &quot;log&quot;: True,
+                &quot;description&quot;: &quot;HMI/SCADA communicates with PLCs using industrial protocols&quot;,
+            },
+            {
+                &quot;rule_id&quot;: 7,
+                &quot;name&quot;: &quot;Block Level1-outbound-internet&quot;,
+                &quot;action&quot;: &quot;DENY&quot;,
+                &quot;source_zone&quot;: &quot;Level_1_Control&quot;,
+                &quot;dest_zone&quot;: &quot;Level_5_Internet&quot;,
+                &quot;service&quot;: &quot;ANY&quot;,
+                &quot;log&quot;: True,
+                &quot;description&quot;: &quot;PLCs must never reach the internet directly&quot;,
+            },
+            {
+                &quot;rule_id&quot;: 8,
+                &quot;name&quot;: &quot;Allow patch distribution DMZ-to-Level2&quot;,
+                &quot;action&quot;: &quot;ALLOW&quot;,
+                &quot;source_zone&quot;: &quot;Level_35_DMZ&quot;,
+                &quot;dest_zone&quot;: &quot;Level_2_Supervisory&quot;,
+                &quot;service&quot;: &quot;WSUS/8530&quot;,
+                &quot;log&quot;: True,
+                &quot;description&quot;: &quot;Patch server in DMZ distributes updates to supervisory systems&quot;,
+            },
+            {
+                &quot;rule_id&quot;: 9,
+                &quot;name&quot;: &quot;Default deny all inter-zone&quot;,
+                &quot;action&quot;: &quot;DENY&quot;,
+                &quot;source_zone&quot;: &quot;ANY&quot;,
+                &quot;dest_zone&quot;: &quot;ANY&quot;,
+                &quot;service&quot;: &quot;ANY&quot;,
+                &quot;log&quot;: True,
+                &quot;description&quot;: &quot;Default deny all traffic not explicitly permitted&quot;,
+            },
+        ]
+        self.firewall_rules = rules
+        return rules
+
+    def print_segmentation_plan(self, classification: dict):
+        &quot;&quot;&quot;Print the complete segmentation plan.&quot;&quot;&quot;
+        print(f&quot;\n{'='*70}&quot;)
+        print(&quot;PURDUE MODEL NETWORK SEGMENTATION PLAN&quot;)
+        print(f&quot;{'='*70}&quot;)
+        print(f&quot;Generated: {datetime.now().isoformat()}&quot;)
+
+        vlan_plan = self.generate_vlan_plan(classification)
+        print(f&quot;\n--- VLAN ASSIGNMENT ---&quot;)
+        for v in vlan_plan:
+            print(f&quot;\n  {v['level_name']} (Purdue {v['purdue_level']})&quot;)
+            print(f&quot;    VLAN Range: {v['vlan_range']}&quot;)
+            print(f&quot;    Assets: {v['asset_count']}&quot;)
+            print(f&quot;    Allowed Protocols: {', '.join(v['allowed_protocols'])}&quot;)
+
+        print(f&quot;\n--- INTER-ZONE FIREWALL RULES ---&quot;)
+        rules = self.generate_firewall_rules()
+        for rule in rules:
+            action_symbol = &quot;+&quot; if rule[&quot;action&quot;] == &quot;ALLOW&quot; else &quot;X&quot;
+            print(f&quot;\n  [{action_symbol}] Rule {rule['rule_id']}: {rule['name']}&quot;)
+            print(f&quot;      {rule['source_zone']} -&gt; {rule['dest_zone']}&quot;)
+            print(f&quot;      Service: {rule['service']}&quot;)
+            print(f&quot;      Reason: {rule['description']}&quot;)
+
+
+if __name__ == &quot;__main__&quot;:
+    planner = PurdueSegmentationPlanner()
+    if len(sys.argv) &gt;= 2:
+        planner.load_asset_inventory(sys.argv[1])
+    classification = planner.classify_assets()
+    planner.print_segmentation_plan(classification)</code></pre>
+<h3 id="s-step-2-configure-industrial-dmz-level-3-5">Step 2: Configure Industrial DMZ (Level 3.5)</h3>
+<p>The DMZ is the critical boundary between IT and OT. All data exchange must traverse it -- no direct connections are permitted.</p>
+<pre tabindex="0"><code># Level 3.5 DMZ Architecture Configuration
+# All IT-OT data exchange flows through the DMZ
+
+dmz_architecture:
+  zone_name: &quot;IT_OT_DMZ&quot;
+  purdue_level: 3.5
+  vlan: 150
+
+  components:
+    historian_replica:
+      purpose: &quot;Read-only copy of OT historian data for IT/business access&quot;
+      direction: &quot;OT pushes data TO DMZ (unidirectional)&quot;
+      ip: &quot;10.10.150.10&quot;
+      services:
+        - port: 1433
+          protocol: &quot;SQL&quot;
+          direction: &quot;inbound from Level 3 historian only&quot;
+        - port: 443
+          protocol: &quot;HTTPS&quot;
+          direction: &quot;outbound to Level 4 for IT consumers&quot;
+
+    jump_server:
+      purpose: &quot;Controlled remote access point for OT maintenance&quot;
+      ip: &quot;10.10.150.20&quot;
+      services:
+        - port: 3389
+          protocol: &quot;RDP&quot;
+          direction: &quot;inbound from Level 4 with MFA&quot;
+        - port: 3389
+          protocol: &quot;RDP&quot;
+          direction: &quot;outbound to Level 2 HMIs only&quot;
+      security_controls:
+        - &quot;Multi-factor authentication required&quot;
+        - &quot;Session recording enabled&quot;
+        - &quot;Maximum session duration: 4 hours&quot;
+        - &quot;Approval-based access workflow&quot;
+
+    patch_server:
+      purpose: &quot;Staging area for tested patches before OT deployment&quot;
+      ip: &quot;10.10.150.30&quot;
+      services:
+        - port: 8530
+          protocol: &quot;WSUS&quot;
+          direction: &quot;pulls from Level 4 WSUS, pushes to Level 2-3&quot;
+
+    antivirus_relay:
+      purpose: &quot;AV signature distribution to OT endpoints&quot;
+      ip: &quot;10.10.150.40&quot;
+      services:
+        - port: 443
+          protocol: &quot;HTTPS&quot;
+          direction: &quot;pulls definitions from Level 4, distributes to Level 2-3&quot;
+
+  firewall_rules:
+    north_firewall:  # Between DMZ and Level 4 Enterprise
+      - allow: &quot;Level 4 -&gt; DMZ jump server:3389 (with MFA)&quot;
+      - allow: &quot;Level 4 -&gt; DMZ historian replica:443 (read-only)&quot;
+      - allow: &quot;DMZ patch server -&gt; Level 4 WSUS:8530 (pull only)&quot;
+      - deny: &quot;ALL other traffic&quot;
+
+    south_firewall:  # Between DMZ and Level 3 Operations
+      - allow: &quot;Level 3 historian -&gt; DMZ replica:1433 (push direction)&quot;
+      - allow: &quot;DMZ jump server -&gt; Level 2 HMI:3389 (session-limited)&quot;
+      - allow: &quot;DMZ patch server -&gt; Level 2/3:8530 (scheduled)&quot;
+      - deny: &quot;ALL other traffic&quot;
+
+    critical_rule: &quot;NO traffic passes through DMZ end-to-end. DMZ breaks all connections.&quot;</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Purdue Model (PERA)</td>
+<td>Hierarchical reference architecture organizing industrial networks into levels 0-5 based on function and trust</td>
+</tr>
+<tr>
+<td>Level 3.5 DMZ</td>
+<td>Demilitarized zone between IT (Level 4) and OT (Level 3), where all cross-boundary data exchange occurs</td>
+</tr>
+<tr>
+<td>Defense in Depth</td>
+<td>Layered security approach requiring attackers to breach multiple boundaries to reach critical control systems</td>
+</tr>
+<tr>
+<td>Data Diode</td>
+<td>Hardware-enforced unidirectional communication device ensuring data flows only from OT to IT, never reverse</td>
+</tr>
+<tr>
+<td>Zone</td>
+<td>Logical grouping of assets sharing common security requirements as defined by IEC 62443</td>
+</tr>
+<tr>
+<td>Conduit</td>
+<td>Controlled communication path between zones with defined security policies</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<h3 id="s-scenario-flat-ot-network-remediation">Scenario: Flat OT Network Remediation</h3>
+<p><strong>Context</strong>: An audit reveals that enterprise IT systems can directly communicate with PLCs on the control network. There is no DMZ and no firewall between IT and OT.</p>
+<p><strong>Approach</strong>:</p>
+<ol>
+<li>Perform full traffic analysis to identify all legitimate data flows crossing IT/OT boundary</li>
+<li>Design DMZ architecture with historian replica, jump server, and patch staging</li>
+<li>Deploy industrial firewall between IT and DMZ (north firewall) and between DMZ and OT (south firewall)</li>
+<li>Migrate data flows one at a time: start with historian replication through DMZ</li>
+<li>Implement jump server for remote access, deprecating direct RDP to OT systems</li>
+<li>Block direct IT-to-OT traffic on the north firewall after all flows migrate through DMZ</li>
+<li>Validate with penetration test from IT network confirming no direct path to Level 1 controllers</li>
+</ol>
+<p><strong>Pitfalls</strong>: Do not cut over all traffic simultaneously -- migrate flow by flow with rollback plans. Legacy OT systems may use protocols that cannot traverse firewalls doing DPI; test thoroughly in a lab first. Never deploy the DMZ during active production without an agreed maintenance window.</p>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>PURDUE MODEL SEGMENTATION REPORT
+====================================
+Assessment Date: YYYY-MM-DD
+Facility: [Plant Name]
+
+CURRENT STATE:
+  Network Type: [Flat/Partially segmented/Fully segmented]
+  IT-OT Boundary: [None/Firewall/DMZ with dual firewall]
+  Direct IT-to-PLC paths: [count]
+
+RECOMMENDED ARCHITECTURE:
+  Level 0-1: VLAN 110 (Control Network)
+  Level 2:   VLAN 120 (Supervisory Network)
+  Level 3:   VLAN 130 (Operations Network)
+  Level 3.5: VLAN 150 (IT/OT DMZ)
+  Level 4-5: VLAN 200+ (Enterprise)
+
+DMZ COMPONENTS:
+  - Historian Replica Server
+  - Jump Server (MFA-enabled)
+  - Patch Staging Server
+  - AV Relay Server
+
+FIREWALL RULES: [count] rules generated
+MIGRATION STEPS: [count] phases planned</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/ot-ics-security">OT and ICS security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>implementing-purdue-model-network-segmentation</code></li>
+<li>MITRE ATT&amp;CK: T1078, T1190, T1059, T0816, T0836</li>
+<li>NIST CSF: PR.IR-01, DE.CM-01, ID.AM-05, GV.OC-02</li>
+<li><a href="/skills/implementing-purdue-model-network-segmentation/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/analyzing-cyber-kill-chain">Analyzing Cyber Kill Chain</a></li><li><a href="/wiki/guides/implementing-iec-62443-security-zones">Implementing IEC 62443 Security Zones</a></li><li><a href="/wiki/guides/implementing-network-segmentation-for-ot">Implementing Network Segmentation for OT</a></li><li><a href="/wiki/guides/detecting-anomalies-in-industrial-control-systems">Detecting Anomalies in Industrial Control Systems</a></li><li><a href="/wiki/guides/detecting-attacks-on-scada-systems">Detecting Attacks on SCADA Systems</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

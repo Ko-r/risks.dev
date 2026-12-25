@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Implementing Immutable Backup with Restic | risks.dev</title>
+<meta name="description" content="Implements ransomware-resistant backups using restic with S3-compatible Object Lock (AWS S3, MinIO, Backblaze B2), automating backup creation,...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/implementing-immutable-backup-with-restic">
+<meta property="og:title" content="Implementing Immutable Backup with Restic | risks.dev">
+<meta property="og:description" content="Implements ransomware-resistant backups using restic with S3-compatible Object Lock (AWS S3, MinIO, Backblaze B2), automating backup creation,...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/implementing-immutable-backup-with-restic">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/guides?filter=ransomware-defense">Ransomware defense</a></nav>
+<h1>Implementing Immutable Backup with Restic</h1>
+<p class="lead">Implements ransomware-resistant backups using restic with S3-compatible Object Lock (AWS S3, MinIO, Backblaze B2), automating backup creation, integrity checks via restic check --read-data, retention enforcement, and restore testing. Use when building immutable backup infrastructure, adding a WORM copy to a 3-2-1-1-0 strategy, or automating scheduled backup-verification workflows.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>Establishing ransomware-resistant backup infrastructure with cryptographic integrity verification</li>
+<li>Implementing 3-2-1-1-0 backup strategy where the extra 1 is an immutable copy</li>
+<li>Automating backup verification workflows that test restore capability on a schedule</li>
+<li>Protecting backup repositories from deletion or modification by compromised admin accounts</li>
+<li>Meeting compliance requirements for data retention with tamper-proof storage</li>
+</ul>
+<p><strong>Do not use</strong> as the sole backup solution without also maintaining offline/air-gapped copies. Object lock protects against logical deletion but not physical storage failure.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>restic binary installed (<a href="https://restic.readthedocs.io/" rel="nofollow noopener">https://restic.readthedocs.io/</a>)</li>
+<li>S3-compatible storage with Object Lock enabled (AWS S3, MinIO, Backblaze B2)</li>
+<li>Python 3.8+ with subprocess module</li>
+<li>AWS CLI or MinIO client (mc) configured for bucket access</li>
+<li>Sufficient storage for backup repository (typically 2-3x source data with deduplication)</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-initialize-restic-repository-with-encryption">Step 1: Initialize Restic Repository with Encryption</h3>
+<p>Create an encrypted restic repository on S3-compatible storage with object lock enabled. Restic uses AES-256-CTR for encryption with Poly1305-AES for authentication, ensuring backup data is both confidential and tamper-evident.</p>
+<h3 id="s-step-2-configure-object-lock-retention">Step 2: Configure Object Lock Retention</h3>
+<p>Enable S3 Object Lock in Compliance mode on the backup bucket to prevent any principal (including root) from deleting or modifying objects during the retention period. Set retention to match your backup window requirements (typically 30-90 days).</p>
+<h3 id="s-step-3-automate-backup-and-verification">Step 3: Automate Backup and Verification</h3>
+<p>Schedule backup operations with post-backup integrity verification using <code>restic check --read-data</code> which downloads and verifies every data blob against its stored checksum. Log results and alert on any integrity failures.</p>
+<h3 id="s-step-4-test-restore-procedures">Step 4: Test Restore Procedures</h3>
+<p>Periodically restore random files from backup snapshots to a temporary location and compare checksums against the original to validate end-to-end backup integrity. Document restore times for RTO planning.</p>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>Object Lock</strong></td>
+<td>S3 feature that prevents object deletion or overwrite for a specified retention period</td>
+</tr>
+<tr>
+<td><strong>Compliance Mode</strong></td>
+<td>Object Lock mode where even the root account cannot delete objects before retention expires</td>
+</tr>
+<tr>
+<td><strong>Deduplication</strong></td>
+<td>Restic stores data in content-addressable chunks, deduplicating across all snapshots</td>
+</tr>
+<tr>
+<td><strong>3-2-1-1-0</strong></td>
+<td>3 copies, 2 media types, 1 offsite, 1 immutable, 0 errors in verification</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>restic</strong>: Fast, secure, cross-platform backup tool with built-in encryption and deduplication</li>
+<li><strong>resticpy</strong>: Python wrapper for restic CLI operations</li>
+<li><strong>AWS S3 Object Lock</strong>: WORM storage for tamper-proof backup retention</li>
+<li><strong>MinIO</strong>: Self-hosted S3-compatible storage with Object Lock support</li>
+</ul>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>BACKUP VERIFICATION REPORT
+===========================
+Repository: s3:s3.amazonaws.com/company-backups-immutable
+Snapshots: 45
+Total Size: 2.3 TiB (deduplicated from 8.7 TiB)
+Last Backup: 2026-03-11T02:00:00Z
+Integrity Check: PASSED (all packs verified)
+Object Lock: Compliance mode, 90-day retention
+Restore Test: PASSED (15 files verified)</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/guides?filter=ransomware-defense">Ransomware defense</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>implementing-immutable-backup-with-restic</code></li>
+<li>MITRE ATT&amp;CK: T1078, T1190, T1059, T1486, T1490</li>
+<li>NIST CSF: PR.DS-11, RS.MA-01, RC.RP-01, PR.IR-01</li>
+<li>Tools: <a href="/wiki/security-tools#t-restic">restic</a>, <a href="/wiki/security-tools#t-resticpy">resticpy</a>, <a href="/wiki/security-tools#t-aws-s3-object-lock">AWS S3 Object Lock</a>, <a href="/wiki/security-tools#t-minio">MinIO</a></li>
+<li><a href="/skills/implementing-immutable-backup-with-restic/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/implementing-ransomware-backup-strategy">Implementing Ransomware Backup Strategy</a></li><li><a href="/wiki/guides/recovering-from-ransomware-attack">Recovering from Ransomware Attack</a></li><li><a href="/wiki/guides/testing-ransomware-recovery-procedures">Testing Ransomware Recovery Procedures</a></li><li><a href="/wiki/guides/auditing-aws-s3-bucket-permissions">Auditing AWS S3 Bucket Permissions</a></li><li><a href="/wiki/guides/detecting-s3-data-exfiltration-attempts">Detecting S3 Data Exfiltration Attempts</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

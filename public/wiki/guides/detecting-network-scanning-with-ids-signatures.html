@@ -1,0 +1,403 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Detecting Network Scanning with IDS Signatures | risks.dev</title>
+<meta name="description" content="Detect network reconnaissance and port scanning using Suricata and Snort IDS signatures, threshold-based detection rules, and traffic anomaly analysis...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/detecting-network-scanning-with-ids-signatures">
+<meta property="og:title" content="Detecting Network Scanning with IDS Signatures | risks.dev">
+<meta property="og:description" content="Detect network reconnaissance and port scanning using Suricata and Snort IDS signatures, threshold-based detection rules, and traffic anomaly analysis...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/detecting-network-scanning-with-ids-signatures">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/network-security">Network security</a></nav>
+<h1>Detecting Network Scanning with IDS Signatures</h1>
+<p class="lead">Detect network reconnaissance and port scanning using Suricata and Snort IDS signatures, threshold-based detection rules, and traffic anomaly analysis to identify Nmap, Masscan, and custom scanning activity.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-core-concepts">Core Concepts</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-response-playbook">Response Playbook</a></li><li><a href="#s-best-practices">Best Practices</a></li><li><a href="#s-references">References</a></li></ul></details>
+<h2 id="s-overview">Overview</h2>
+<p>Network scanning is typically the first phase of an attack, where adversaries enumerate live hosts, open ports, running services, and OS versions using tools like Nmap, Masscan, ZMap, and custom scanners. Detecting this reconnaissance activity provides early warning of potential attacks. IDS/IPS systems like Suricata and Snort can identify scanning through signature-based detection (matching known scanner packet patterns), threshold-based detection (counting connection attempts over time), and anomaly detection (identifying unusual traffic patterns). This skill covers writing and deploying IDS signatures for scan detection, configuring threshold-based alerting, and correlating scan activity with downstream attack indicators.</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When investigating security incidents that require detecting network scanning with ids signatures</li>
+<li>When building detection rules or threat hunting queries for this domain</li>
+<li>When SOC analysts need structured procedures for this analysis type</li>
+<li>When validating security monitoring coverage for related attack techniques</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Suricata 7.0+ or Snort 3.0+ deployed in IDS/IPS mode</li>
+<li>Network TAP or SPAN port for traffic visibility</li>
+<li>Emerging Threats ruleset enabled</li>
+<li>Logging infrastructure for alert analysis (ELK Stack, Splunk)</li>
+<li>Baseline understanding of normal network traffic patterns</li>
+</ul>
+<h2 id="s-core-concepts">Core Concepts</h2>
+<h3 id="s-scanning-techniques-and-detection-indicators">Scanning Techniques and Detection Indicators</h3>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Scan Type</th>
+<th>Nmap Flag</th>
+<th>Packet Characteristics</th>
+<th>Detection Method</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>TCP SYN</strong></td>
+<td><code>-sS</code></td>
+<td>SYN flag only, no completion</td>
+<td>SYN without SYN/ACK response pattern</td>
+</tr>
+<tr>
+<td><strong>TCP Connect</strong></td>
+<td><code>-sT</code></td>
+<td>Full 3-way handshake</td>
+<td>Multiple connections from single source</td>
+</tr>
+<tr>
+<td><strong>TCP FIN</strong></td>
+<td><code>-sF</code></td>
+<td>FIN flag only</td>
+<td>FIN to closed port (RST response)</td>
+</tr>
+<tr>
+<td><strong>TCP Xmas</strong></td>
+<td><code>-sX</code></td>
+<td>FIN+PSH+URG flags</td>
+<td>Unusual flag combination</td>
+</tr>
+<tr>
+<td><strong>TCP NULL</strong></td>
+<td><code>-sN</code></td>
+<td>No flags set</td>
+<td>Zero-flag TCP packet</td>
+</tr>
+<tr>
+<td><strong>UDP Scan</strong></td>
+<td><code>-sU</code></td>
+<td>UDP to many ports</td>
+<td>ICMP port unreachable responses</td>
+</tr>
+<tr>
+<td><strong>ACK Scan</strong></td>
+<td><code>-sA</code></td>
+<td>ACK flag only (firewall probing)</td>
+<td>Unsolicited ACK packets</td>
+</tr>
+<tr>
+<td><strong>SYN/ACK Scan</strong></td>
+<td>Custom</td>
+<td>SYN+ACK without prior SYN</td>
+<td>State violation</td>
+</tr>
+<tr>
+<td><strong>OS Fingerprint</strong></td>
+<td><code>-O</code></td>
+<td>Unusual TCP options/window sizes</td>
+<td>Specific option combinations</td>
+</tr>
+<tr>
+<td><strong>Version Detect</strong></td>
+<td><code>-sV</code></td>
+<td>Service probe strings</td>
+<td>Known probe payloads</td>
+</tr>
+</tbody></table></div>
+<h3 id="s-nmap-timing-templates">Nmap Timing Templates</h3>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Template</th>
+<th>Nmap Flag</th>
+<th>Speed</th>
+<th>Detection Difficulty</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Paranoid</td>
+<td><code>-T0</code></td>
+<td>1 probe/5 min</td>
+<td>Very difficult</td>
+</tr>
+<tr>
+<td>Sneaky</td>
+<td><code>-T1</code></td>
+<td>1 probe/15 sec</td>
+<td>Difficult</td>
+</tr>
+<tr>
+<td>Polite</td>
+<td><code>-T2</code></td>
+<td>1 probe/0.4 sec</td>
+<td>Moderate</td>
+</tr>
+<tr>
+<td>Normal</td>
+<td><code>-T3</code></td>
+<td>Default parallelism</td>
+<td>Easy</td>
+</tr>
+<tr>
+<td>Aggressive</td>
+<td><code>-T4</code></td>
+<td>Parallel, 1.25s timeout</td>
+<td>Very easy</td>
+</tr>
+<tr>
+<td>Insane</td>
+<td><code>-T5</code></td>
+<td>Maximum parallelism</td>
+<td>Trivial</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-deploy-suricata-scan-detection-rules">Step 1: Deploy Suricata Scan Detection Rules</h3>
+<p>Create <code>/var/lib/suricata/rules/scan-detection.rules</code>:</p>
+<pre tabindex="0"><code># === TCP Scan Detection ===
+
+# Detect TCP SYN scan (high volume SYN without completion)
+alert tcp $EXTERNAL_NET any -&gt; $HOME_NET any (msg:&quot;SCAN TCP SYN Scan Detected&quot;; flags:S,12; threshold:type both,track by_src,count 30,seconds 10; classtype:attempted-recon; sid:5000001; rev:2;)
+
+# Detect TCP FIN scan
+alert tcp $EXTERNAL_NET any -&gt; $HOME_NET any (msg:&quot;SCAN TCP FIN Scan&quot;; flags:F,12; threshold:type both,track by_src,count 20,seconds 60; classtype:attempted-recon; sid:5000002; rev:1;)
+
+# Detect TCP Xmas scan (FIN+PSH+URG)
+alert tcp $EXTERNAL_NET any -&gt; $HOME_NET any (msg:&quot;SCAN TCP Xmas Tree Scan&quot;; flags:FPU,12; classtype:attempted-recon; sid:5000003; rev:1;)
+
+# Detect TCP NULL scan (no flags)
+alert tcp $EXTERNAL_NET any -&gt; $HOME_NET any (msg:&quot;SCAN TCP NULL Scan&quot;; flags:0,12; classtype:attempted-recon; sid:5000004; rev:1;)
+
+# Detect ACK scan (firewall probing)
+alert tcp $EXTERNAL_NET any -&gt; $HOME_NET any (msg:&quot;SCAN TCP ACK Scan&quot;; flags:A,12; flow:stateless; threshold:type both,track by_src,count 50,seconds 30; classtype:attempted-recon; sid:5000005; rev:1;)
+
+# Detect SYN+ACK scan (unusual stateless probe)
+alert tcp $EXTERNAL_NET any -&gt; $HOME_NET any (msg:&quot;SCAN TCP SYN-ACK Scan&quot;; flags:SA,12; flow:stateless; threshold:type both,track by_src,count 30,seconds 30; classtype:attempted-recon; sid:5000006; rev:1;)
+
+# === UDP Scan Detection ===
+
+# Detect UDP port scan
+alert udp $EXTERNAL_NET any -&gt; $HOME_NET any (msg:&quot;SCAN UDP Port Scan&quot;; threshold:type both,track by_src,count 30,seconds 10; classtype:attempted-recon; sid:5000010; rev:1;)
+
+# === Nmap Specific Detection ===
+
+# Detect Nmap OS fingerprinting (T1 probe - ECN SYN)
+alert tcp $EXTERNAL_NET any -&gt; $HOME_NET any (msg:&quot;SCAN Nmap OS Fingerprint Probe&quot;; flags:SEC,12; window:1; classtype:attempted-recon; sid:5000020; rev:1;)
+
+# Detect Nmap window scan (specific window size patterns)
+alert tcp $EXTERNAL_NET any -&gt; $HOME_NET any (msg:&quot;SCAN Nmap Window Size Probe&quot;; flags:A,12; flow:stateless; window:1024; threshold:type both,track by_src,count 10,seconds 30; classtype:attempted-recon; sid:5000021; rev:1;)
+
+# Detect Nmap version detection probes
+alert tcp $EXTERNAL_NET any -&gt; $HOME_NET any (msg:&quot;SCAN Nmap Service Version Probe&quot;; flow:established; content:&quot;HELP&quot;; depth:4; threshold:type both,track by_src,count 5,seconds 60; classtype:attempted-recon; sid:5000022; rev:1;)
+
+# Detect Nmap scripting engine (NSE)
+alert http $EXTERNAL_NET any -&gt; $HOME_NET any (msg:&quot;SCAN Nmap NSE HTTP Script&quot;; http.user_agent; content:&quot;Nmap Scripting Engine&quot;; classtype:attempted-recon; sid:5000023; rev:1;)
+
+# === Masscan Detection ===
+
+# Detect Masscan SYN scan (specific window size)
+alert tcp $EXTERNAL_NET any -&gt; $HOME_NET any (msg:&quot;SCAN Masscan SYN Scan Detected&quot;; flags:S,12; window:1024; threshold:type both,track by_src,count 100,seconds 10; classtype:attempted-recon; sid:5000030; rev:1;)
+
+# === Internal Scan Detection ===
+
+# Detect internal host scanning (lateral movement recon)
+alert tcp $HOME_NET any -&gt; $HOME_NET any (msg:&quot;SCAN Internal Network Scan Detected&quot;; flags:S,12; threshold:type both,track by_src,count 50,seconds 30; classtype:attempted-recon; sid:5000040; rev:1;)
+
+# Detect internal ICMP sweep
+alert icmp $HOME_NET any -&gt; $HOME_NET any (msg:&quot;SCAN Internal ICMP Sweep&quot;; itype:8; threshold:type both,track by_src,count 30,seconds 10; classtype:attempted-recon; sid:5000041; rev:1;)</code></pre>
+<h3 id="s-step-2-configure-threshold-based-detection">Step 2: Configure Threshold-Based Detection</h3>
+<p>Edit <code>/etc/suricata/threshold.config</code>:</p>
+<pre tabindex="0"><code># Suppress scan alerts from authorized vulnerability scanners
+suppress gen_id 1, sig_id 5000001, track by_src, ip 10.0.5.100
+suppress gen_id 1, sig_id 5000001, track by_src, ip 10.0.5.101
+
+# Rate-limit scan alerts to prevent log flooding
+rate_filter gen_id 1, sig_id 5000001, track by_src, count 5, seconds 300, new_action alert, timeout 600
+rate_filter gen_id 1, sig_id 5000040, track by_src, count 3, seconds 300, new_action alert, timeout 600
+
+# Event filter for critical internal scans
+event_filter gen_id 1, sig_id 5000040, type both, track by_src, count 1, seconds 60</code></pre>
+<h3 id="s-step-3-scan-detection-analysis-script">Step 3: Scan Detection Analysis Script</h3>
+<pre tabindex="0"><code>#!/usr/bin/env python3
+&quot;&quot;&quot;Analyze IDS alerts for network scanning activity and generate reports.&quot;&quot;&quot;
+
+import json
+import sys
+from collections import defaultdict
+from datetime import datetime
+
+
+class ScanDetector:
+    &quot;&quot;&quot;Correlate IDS alerts to identify scanning campaigns.&quot;&quot;&quot;
+
+    def __init__(self):
+        self.scan_events = defaultdict(lambda: {
+            'source_ip': '',
+            'target_ips': set(),
+            'target_ports': set(),
+            'scan_types': set(),
+            'alert_count': 0,
+            'first_seen': None,
+            'last_seen': None,
+            'signatures': defaultdict(int),
+        })
+
+    def process_eve_json(self, filepath: str):
+        &quot;&quot;&quot;Process Suricata EVE JSON alert log.&quot;&quot;&quot;
+        with open(filepath, 'r') as f:
+            for line in f:
+                try:
+                    event = json.loads(line)
+                    if event.get('event_type') != 'alert':
+                        continue
+
+                    alert = event.get('alert', {})
+                    sig = alert.get('signature', '')
+
+                    if 'SCAN' not in sig:
+                        continue
+
+                    src_ip = event.get('src_ip', '')
+                    dst_ip = event.get('dest_ip', '')
+                    dst_port = event.get('dest_port', 0)
+                    ts = datetime.fromisoformat(
+                        event['timestamp'].replace('Z', '+00:00')
+                    )
+
+                    scanner = self.scan_events[src_ip]
+                    scanner['source_ip'] = src_ip
+                    scanner['target_ips'].add(dst_ip)
+                    scanner['target_ports'].add(dst_port)
+                    scanner['alert_count'] += 1
+                    scanner['signatures'][sig] += 1
+
+                    if 'SYN' in sig:
+                        scanner['scan_types'].add('SYN Scan')
+                    elif 'FIN' in sig:
+                        scanner['scan_types'].add('FIN Scan')
+                    elif 'Xmas' in sig:
+                        scanner['scan_types'].add('Xmas Scan')
+                    elif 'NULL' in sig:
+                        scanner['scan_types'].add('NULL Scan')
+                    elif 'UDP' in sig:
+                        scanner['scan_types'].add('UDP Scan')
+                    elif 'Nmap' in sig:
+                        scanner['scan_types'].add('Nmap Detected')
+                    elif 'Masscan' in sig:
+                        scanner['scan_types'].add('Masscan Detected')
+                    elif 'Internal' in sig:
+                        scanner['scan_types'].add('Internal Scan')
+
+                    if scanner['first_seen'] is None or ts &lt; scanner['first_seen']:
+                        scanner['first_seen'] = ts
+                    if scanner['last_seen'] is None or ts &gt; scanner['last_seen']:
+                        scanner['last_seen'] = ts
+
+                except (json.JSONDecodeError, KeyError, ValueError):
+                    continue
+
+    def generate_report(self):
+        &quot;&quot;&quot;Generate scan detection report.&quot;&quot;&quot;
+        scanners = sorted(
+            self.scan_events.values(),
+            key=lambda x: x['alert_count'],
+            reverse=True
+        )
+
+        print(f&quot;\n{'='*70}&quot;)
+        print(&quot;NETWORK SCAN DETECTION REPORT&quot;)
+        print(f&quot;{'='*70}&quot;)
+        print(f&quot;Unique Scanning Sources: {len(scanners)}\n&quot;)
+
+        for scanner in scanners:
+            targets = len(scanner['target_ips'])
+            ports = len(scanner['target_ports'])
+            duration = (scanner['last_seen'] - scanner['first_seen']).total_seconds() \
+                if scanner['first_seen'] and scanner['last_seen'] else 0
+
+            is_internal = scanner['source_ip'].startswith(('10.', '172.', '192.168.'))
+            severity = &quot;CRITICAL&quot; if is_internal else \
+                       &quot;HIGH&quot; if targets &gt; 50 or ports &gt; 100 else &quot;MEDIUM&quot;
+
+            print(f&quot;[{severity}] Scanner: {scanner['source_ip']}&quot;)
+            print(f&quot;  Type: {'INTERNAL' if is_internal else 'EXTERNAL'}&quot;)
+            print(f&quot;  Scan Types: {', '.join(scanner['scan_types'])}&quot;)
+            print(f&quot;  Target Hosts: {targets}, Target Ports: {ports}&quot;)
+            print(f&quot;  Total Alerts: {scanner['alert_count']}&quot;)
+            print(f&quot;  Duration: {duration:.0f}s&quot;)
+            print(f&quot;  First Seen: {scanner['first_seen']}&quot;)
+            print(f&quot;  Top Signatures:&quot;)
+            for sig, count in sorted(
+                scanner['signatures'].items(), key=lambda x: x[1], reverse=True
+            )[:5]:
+                print(f&quot;    - {sig}: {count}&quot;)
+            print()
+
+
+if __name__ == '__main__':
+    detector = ScanDetector()
+    log_file = sys.argv[1] if len(sys.argv) &gt; 1 else '/var/log/suricata/eve.json'
+    detector.process_eve_json(log_file)
+    detector.generate_report()</code></pre>
+<h2 id="s-response-playbook">Response Playbook</h2>
+<ol>
+<li><strong>Triage</strong> - Determine if scan is from authorized scanner or unknown source</li>
+<li><strong>Enrich</strong> - Look up source IP in threat intelligence feeds</li>
+<li><strong>Assess Scope</strong> - Count unique targets and ports to gauge scan breadth</li>
+<li><strong>Block</strong> - Add aggressive external scanners to firewall block list</li>
+<li><strong>Investigate Internal</strong> - Internal scans may indicate compromised host; isolate and investigate</li>
+<li><strong>Correlate</strong> - Check if scan was followed by exploitation attempts</li>
+</ol>
+<h2 id="s-best-practices">Best Practices</h2>
+<ul>
+<li><strong>Whitelist Authorized Scanners</strong> - Suppress alerts from known vulnerability scanner IPs</li>
+<li><strong>Focus on Internal Scans</strong> - Internal scanning is higher severity than external (indicates compromise)</li>
+<li><strong>Threshold Tuning</strong> - Adjust thresholds based on environment; a /16 network sees more scan noise</li>
+<li><strong>Correlate with Other Alerts</strong> - Combine scan detection with exploitation alerts for kill chain visibility</li>
+<li><strong>Time-Based Analysis</strong> - Scans at unusual hours (3 AM) warrant higher priority</li>
+<li><strong>Rate Limit Alerts</strong> - Prevent scan floods from overwhelming the SIEM with noise</li>
+</ul>
+<h2 id="s-references">References</h2>
+<ul>
+<li><a href="https://docs.suricata.io/en/latest/rules/index.html" rel="nofollow noopener">Suricata Rules Documentation</a></li>
+<li><a href="https://nmap.org/book/subvert-ids.html" rel="nofollow noopener">Nmap IDS Evasion Techniques</a></li>
+<li><a href="https://github.com/aleksibovellan/opnsense-suricata-nmaps" rel="nofollow noopener">OPNsense Suricata Nmap Detection Rules</a></li>
+<li><a href="https://rules.emergingthreats.net/" rel="nofollow noopener">Emerging Threats Ruleset</a></li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/network-security">Network security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>detecting-network-scanning-with-ids-signatures</code></li>
+<li>MITRE ATT&amp;CK: T1046, T1040, T1557, T1071, T1595</li>
+<li>NIST CSF: PR.IR-01, DE.CM-01, ID.AM-03, PR.DS-02</li>
+<li><a href="/skills/detecting-network-scanning-with-ids-signatures/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/configuring-snort-ids-for-intrusion-detection">Configuring Snort IDS for Intrusion Detection</a></li><li><a href="/wiki/guides/scanning-network-with-nmap-advanced">Scanning Network with Nmap Advanced Techniques</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/configuring-suricata-for-network-monitoring">Configuring Suricata for Network Monitoring</a></li><li><a href="/wiki/guides/implementing-network-intrusion-prevention-with-suricata">Implementing Network Intrusion Prevention with Suricata</a></li><li><a href="/wiki/guides/detecting-port-scanning-with-fail2ban">Detecting Port Scanning with Fail2ban</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

@@ -1,0 +1,243 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Detecting Deepfake Audio in Vishing Attacks | risks.dev</title>
+<meta name="description" content="Detect AI-generated deepfake audio used in voice phishing (vishing) by extracting spectral features (MFCC, spectral centroid, spectral contrast,...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/detecting-deepfake-audio-in-vishing-attacks">
+<meta property="og:title" content="Detecting Deepfake Audio in Vishing Attacks | risks.dev">
+<meta property="og:description" content="Detect AI-generated deepfake audio used in voice phishing (vishing) by extracting spectral features (MFCC, spectral centroid, spectral contrast,...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/detecting-deepfake-audio-in-vishing-attacks">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/social-engineering-defense">Social engineering defense</a></nav>
+<h1>Detecting Deepfake Audio in Vishing Attacks</h1>
+<p class="lead">Detect AI-generated deepfake audio used in voice phishing (vishing) by extracting spectral features (MFCC, spectral centroid, spectral contrast, zero-crossing rate) and classifying samples with machine learning models, supporting batch audio analysis, confidence scoring, and forensic reporting. Use for deepfake voice detection, vishing investigations, AI-generated speech analysis, voice cloning detection, or audio authenticity verification.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li></ul></details>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>A suspected vishing call used an AI-cloned executive voice to authorize a wire transfer</li>
+<li>Security operations received a voicemail that sounds like the CEO but the tone seems off</li>
+<li>Incident response needs to determine whether a recorded phone call contains synthetic speech</li>
+<li>Fraud investigation requires forensic proof that audio was AI-generated</li>
+<li>Red team exercises use voice cloning and blue team needs detection capability</li>
+</ul>
+<p><strong>Do not use</strong> for text-based phishing (email/SMS); use email header analysis or URL detonation tools instead.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Python 3.9+ with librosa, numpy, scikit-learn, and scipy installed</li>
+<li>Audio samples in WAV, MP3, or FLAC format (mono or stereo, any sample rate)</li>
+<li>Reference corpus of known genuine voice samples for the targeted individual (optional but improves accuracy)</li>
+<li>FFmpeg installed for audio format conversion (librosa dependency)</li>
+<li>Minimum 3 seconds of audio for reliable feature extraction</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-audio-preprocessing">Step 1: Audio Preprocessing</h3>
+<p>Normalize and prepare audio samples for feature extraction:</p>
+<pre tabindex="0"><code>import librosa
+import numpy as np
+
+# Load audio, resample to 16kHz mono
+y, sr = librosa.load(&quot;suspect_call.wav&quot;, sr=16000, mono=True)
+
+# Trim silence from beginning and end
+y_trimmed, _ = librosa.effects.trim(y, top_db=25)
+
+# Normalize amplitude to [-1, 1]
+y_norm = y_trimmed / np.max(np.abs(y_trimmed))</code></pre>
+<p>Audio preprocessing ensures consistent feature extraction across different recording conditions, microphones, and codec artifacts.</p>
+<h3 id="s-step-2-extract-spectral-features">Step 2: Extract Spectral Features</h3>
+<p>Extract the feature set that distinguishes real from synthetic speech:</p>
+<p><strong>Mel-Frequency Cepstral Coefficients (MFCCs):</strong></p>
+<pre tabindex="0"><code># Extract 20 MFCCs + delta and delta-delta
+mfccs = librosa.feature.mfcc(y=y_norm, sr=sr, n_mfcc=20)
+mfcc_delta = librosa.feature.delta(mfccs)
+mfcc_delta2 = librosa.feature.delta(mfccs, order=2)</code></pre>
+<p>MFCCs capture the spectral envelope of speech, representing how the vocal tract shapes sound. Deepfake audio often shows unnatural smoothness in higher-order MFCCs because neural vocoders approximate but do not perfectly replicate the acoustic resonance of a physical vocal tract.</p>
+<p><strong>Spectral Features:</strong></p>
+<pre tabindex="0"><code>spectral_centroid = librosa.feature.spectral_centroid(y=y_norm, sr=sr)
+spectral_bandwidth = librosa.feature.spectral_bandwidth(y=y_norm, sr=sr)
+spectral_contrast = librosa.feature.spectral_contrast(y=y_norm, sr=sr)
+spectral_rolloff = librosa.feature.spectral_rolloff(y=y_norm, sr=sr)
+zero_crossing_rate = librosa.feature.zero_crossing_rate(y_norm)</code></pre>
+<p><strong>Key indicators of deepfake audio:</strong></p>
+<ul>
+<li>Reduced spectral contrast in the 4-8 kHz range (vocoders compress high-frequency detail)</li>
+<li>Abnormally consistent spectral centroid over time (real speech has natural variation)</li>
+<li>Lower zero-crossing rate variance (synthetic speech lacks micro-perturbations)</li>
+<li>Missing or attenuated formant transitions during consonant-vowel boundaries</li>
+</ul>
+<h3 id="s-step-3-build-feature-vector-and-classify">Step 3: Build Feature Vector and Classify</h3>
+<p>Aggregate frame-level features into a fixed-length vector and classify:</p>
+<pre tabindex="0"><code>from sklearn.ensemble import RandomForestClassifier, GradientBoostingClassifier
+from sklearn.model_selection import cross_val_score
+
+def build_feature_vector(y, sr):
+    features = []
+    mfccs = librosa.feature.mfcc(y=y, sr=sr, n_mfcc=20)
+    for coeff in mfccs:
+        features.extend([np.mean(coeff), np.std(coeff), np.min(coeff), np.max(coeff)])
+    for feat_fn in [librosa.feature.spectral_centroid,
+                    librosa.feature.spectral_bandwidth,
+                    librosa.feature.spectral_rolloff,
+                    librosa.feature.zero_crossing_rate]:
+        feat = feat_fn(y=y, sr=sr) if feat_fn != librosa.feature.zero_crossing_rate else feat_fn(y)
+        features.extend([np.mean(feat), np.std(feat), np.min(feat), np.max(feat)])
+    contrast = librosa.feature.spectral_contrast(y=y, sr=sr)
+    for band in contrast:
+        features.extend([np.mean(band), np.std(band)])
+    return np.array(features)</code></pre>
+<p>Classification uses an ensemble approach: Random Forest for robustness and Gradient Boosting for accuracy, with a voting mechanism to reduce false positives.</p>
+<h3 id="s-step-4-temporal-artifact-analysis">Step 4: Temporal Artifact Analysis</h3>
+<p>Examine time-domain artifacts that neural vocoders leave behind:</p>
+<pre tabindex="0"><code># Pitch stability analysis - deepfakes often have unnaturally stable F0
+f0, voiced_flag, voiced_probs = librosa.pyin(y_norm, fmin=50, fmax=500, sr=sr)
+f0_clean = f0[~np.isnan(f0)]
+pitch_std = np.std(f0_clean) if len(f0_clean) &gt; 0 else 0
+pitch_jitter = np.mean(np.abs(np.diff(f0_clean))) if len(f0_clean) &gt; 1 else 0</code></pre>
+<p>Real human speech exhibits natural pitch jitter (micro-variations in fundamental frequency) and shimmer (amplitude perturbations). Deepfake audio generated by Tacotron 2, VALL-E, or ElevenLabs typically shows reduced jitter and shimmer compared to genuine speech.</p>
+<h3 id="s-step-5-spectrogram-visual-inspection">Step 5: Spectrogram Visual Inspection</h3>
+<p>Generate spectrograms for manual forensic review:</p>
+<pre tabindex="0"><code>import librosa.display
+import matplotlib.pyplot as plt
+
+fig, axes = plt.subplots(2, 2, figsize=(14, 10))
+librosa.display.specshow(librosa.power_to_db(librosa.feature.melspectrogram(y=y_norm, sr=sr)),
+                         sr=sr, ax=axes[0, 0], x_axis='time', y_axis='mel')
+axes[0, 0].set_title('Mel Spectrogram')
+librosa.display.specshow(mfccs, sr=sr, ax=axes[0, 1], x_axis='time')
+axes[0, 1].set_title('MFCCs')</code></pre>
+<p>Visual inspection reveals banding artifacts in mel spectrograms, unnatural energy cutoffs above the vocoder&#39;s frequency ceiling, and periodic noise patterns in the high-frequency range that are characteristic of neural speech synthesis.</p>
+<h3 id="s-step-6-generate-forensic-report">Step 6: Generate Forensic Report</h3>
+<p>Compile findings into an actionable report:</p>
+<pre tabindex="0"><code>DEEPFAKE AUDIO ANALYSIS REPORT
+================================
+File:              suspect_executive_call.wav
+Duration:          47.3 seconds
+Sample Rate:       16000 Hz
+Analysis Date:     2026-03-19
+
+CLASSIFICATION RESULT
+Verdict:           LIKELY DEEPFAKE (confidence: 94.2%)
+Ensemble Score:    RF=0.91, GBT=0.97, Avg=0.94
+
+FEATURE ANOMALIES DETECTED
+- MFCC variance in coefficients 13-20: 62% below genuine baseline
+- Spectral contrast (4-8 kHz): 0.23 (genuine avg: 0.41)
+- Pitch jitter: 0.8 Hz (genuine avg: 2.4 Hz)
+- Zero-crossing rate std: 0.003 (genuine avg: 0.011)
+
+SPECTROGRAM ARTIFACTS
+- Energy cutoff above 7.8 kHz (consistent with neural vocoder ceiling)
+- Banding pattern at 50ms intervals in mel spectrogram
+- Missing formant transitions at 12.4s, 23.1s, 35.7s timestamps
+
+RECOMMENDATION
+High confidence of AI-generated audio. Recommend out-of-band
+verification with the purported speaker. Preserve original audio
+file with chain of custody documentation for potential legal action.</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>MFCC</strong></td>
+<td>Mel-Frequency Cepstral Coefficients; representation of the short-term power spectrum on a mel (perceptual) frequency scale</td>
+</tr>
+<tr>
+<td><strong>Spectral Centroid</strong></td>
+<td>Weighted mean of frequencies present in the signal; indicates perceived brightness of a sound</td>
+</tr>
+<tr>
+<td><strong>Spectral Contrast</strong></td>
+<td>Difference in amplitude between peaks and valleys in the spectrum across frequency sub-bands</td>
+</tr>
+<tr>
+<td><strong>Vocoder</strong></td>
+<td>Signal processing component that synthesizes audio waveforms from acoustic features; used in TTS and voice cloning</td>
+</tr>
+<tr>
+<td><strong>Pitch Jitter</strong></td>
+<td>Cycle-to-cycle variation in fundamental frequency; natural in human speech, reduced in synthetic speech</td>
+</tr>
+<tr>
+<td><strong>Vishing</strong></td>
+<td>Voice phishing; social engineering attack conducted via phone calls, increasingly using AI-cloned voices</td>
+</tr>
+<tr>
+<td><strong>Formant</strong></td>
+<td>Resonant frequencies of the vocal tract that define vowel sounds; transitions between formants are difficult for AI to replicate perfectly</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>librosa</strong>: Python library for audio analysis providing MFCC, spectral feature extraction, and spectrogram generation</li>
+<li><strong>scikit-learn</strong>: Machine learning library used for Random Forest and Gradient Boosting classification</li>
+<li><strong>Resemblyzer</strong>: Speaker embedding library for comparing voice identity between known genuine and suspect samples</li>
+<li><strong>Speechbrain</strong>: Deep learning toolkit for speech processing with pretrained deepfake detection models</li>
+<li><strong>Praat</strong>: Phonetics software for detailed pitch, jitter, and shimmer analysis of speech samples</li>
+<li><strong>FFmpeg</strong>: Audio format conversion and preprocessing utility required by librosa</li>
+</ul>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<h3 id="s-scenario-executive-impersonation-wire-transfer-fraud">Scenario: Executive Impersonation Wire Transfer Fraud</h3>
+<p><strong>Context</strong>: CFO receives a phone call appearing to be from the CEO requesting an urgent wire transfer of $2.3M. The call came from an unknown number but the voice sounded identical to the CEO. IT security was able to obtain a recording of the call from the phone system.</p>
+<p><strong>Approach</strong>:</p>
+<ol>
+<li>Extract the audio from the phone system recording and convert to WAV at 16kHz</li>
+<li>Run MFCC and spectral feature extraction on the suspect audio</li>
+<li>Compare against known genuine CEO voice samples from recorded meetings</li>
+<li>Analyze pitch jitter and shimmer against human speech baselines</li>
+<li>Classify using the trained ensemble model and generate confidence score</li>
+<li>Produce forensic report with spectrogram evidence for legal/compliance</li>
+</ol>
+<p><strong>Pitfalls</strong>:</p>
+<ul>
+<li>Phone codec compression (G.711, AMR) degrades audio quality and can mask deepfake artifacts</li>
+<li>Short audio clips (under 3 seconds) produce unreliable feature statistics</li>
+<li>Background noise from the call environment can reduce classification accuracy</li>
+<li>Highly sophisticated voice cloning (e.g., fine-tuned VALL-E with 30+ minutes of training data) may evade basic feature analysis</li>
+<li>Genuine speech transmitted through VoIP may exhibit spectral artifacts similar to deepfakes</li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/social-engineering-defense">Social engineering defense</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>detecting-deepfake-audio-in-vishing-attacks</code></li>
+<li>MITRE ATT&amp;CK: T1078, T1190, T1059, T1566, T1598</li>
+<li>NIST CSF: PR.AT-01, DE.CM-09, RS.CO-02</li>
+<li>Tools: <a href="/wiki/security-tools#t-librosa">librosa</a>, <a href="/wiki/security-tools#t-scikit-learn">Scikit-learn</a>, <a href="/wiki/security-tools#t-resemblyzer">Resemblyzer</a>, <a href="/wiki/security-tools#t-speechbrain">Speechbrain</a>, <a href="/wiki/security-tools#t-praat">Praat</a>, <a href="/wiki/security-tools#t-ffmpeg">FFmpeg</a></li>
+<li><a href="/skills/detecting-deepfake-audio-in-vishing-attacks/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/conducting-social-engineering-penetration-test">Conducting Social Engineering Penetration Test</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/conducting-social-engineering-pretext-call">Conducting Social Engineering Pretext Call</a> <span class="badge">Authorized testing</span></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

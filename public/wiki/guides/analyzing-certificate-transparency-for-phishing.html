@@ -1,0 +1,336 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Analyzing Certificate Transparency for Phishing | risks.dev</title>
+<meta name="description" content="Monitor Certificate Transparency logs using crt.sh and Certstream to detect phishing domains, lookalike certificates, and unauthorized certificate...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/analyzing-certificate-transparency-for-phishing">
+<meta property="og:title" content="Analyzing Certificate Transparency for Phishing | risks.dev">
+<meta property="og:description" content="Monitor Certificate Transparency logs using crt.sh and Certstream to detect phishing domains, lookalike certificates, and unauthorized certificate...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/analyzing-certificate-transparency-for-phishing">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/threat-intelligence">Threat intelligence</a></nav>
+<h1>Analyzing Certificate Transparency for Phishing</h1>
+<p class="lead">Monitor Certificate Transparency logs using crt.sh and Certstream to detect phishing domains, lookalike certificates, and unauthorized certificate issuance targeting your organization.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-validation-criteria">Validation Criteria</a></li><li><a href="#s-references">References</a></li></ul></details>
+<h2 id="s-overview">Overview</h2>
+<p>Certificate Transparency (CT) is an Internet security standard that creates a public, append-only log of all issued SSL/TLS certificates. Monitoring CT logs enables early detection of phishing domains that register certificates mimicking legitimate brands, unauthorized certificate issuance for owned domains, and certificate-based attack infrastructure. This skill covers querying CT logs via crt.sh, real-time monitoring with Certstream, building automated alerting for suspicious certificates, and integrating findings into threat intelligence workflows.</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When investigating security incidents that require analyzing certificate transparency for phishing</li>
+<li>When building detection rules or threat hunting queries for this domain</li>
+<li>When SOC analysts need structured procedures for this analysis type</li>
+<li>When validating security monitoring coverage for related attack techniques</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Python 3.9+ with <code>requests</code>, <code>certstream</code>, <code>tldextract</code>, <code>Levenshtein</code> libraries</li>
+<li>Access to crt.sh (<a href="https://crt.sh/" rel="nofollow noopener">https://crt.sh/</a>) for historical CT log queries</li>
+<li>Certstream (<a href="https://certstream.calidog.io/" rel="nofollow noopener">https://certstream.calidog.io/</a>) for real-time monitoring</li>
+<li>List of organization domains and brand keywords to monitor</li>
+<li>Understanding of SSL/TLS certificate structure and issuance process</li>
+</ul>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<h3 id="s-certificate-transparency-logs">Certificate Transparency Logs</h3>
+<p>CT logs are cryptographically assured, publicly auditable, append-only records of TLS certificate issuance. Major CAs (Let&#39;s Encrypt, DigiCert, Sectigo, Google Trust Services) submit all issued certificates to multiple CT logs. As of 2025, Chrome and Safari require CT for all publicly trusted certificates.</p>
+<h3 id="s-phishing-detection-via-ct">Phishing Detection via CT</h3>
+<p>Attackers register lookalike domains and obtain free certificates (often from Let&#39;s Encrypt) to make phishing sites appear legitimate with HTTPS. CT monitoring detects these early because the certificate appears in logs before the phishing campaign launches, providing a window for proactive blocking.</p>
+<h3 id="s-crt-sh-database">crt.sh Database</h3>
+<p>crt.sh is a free web interface and PostgreSQL database operated by Sectigo that indexes CT logs. It supports wildcard searches (<code>%.example.com</code>), direct SQL queries, and JSON API responses. It tracks certificate issuance, expiration, and revocation across all major CT logs.</p>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-query-crt-sh-for-certificate-history">Step 1: Query crt.sh for Certificate History</h3>
+<pre tabindex="0"><code>import requests
+import json
+from datetime import datetime
+import tldextract
+
+class CTLogMonitor:
+    CRT_SH_URL = &quot;https://crt.sh&quot;
+
+    def __init__(self, monitored_domains, brand_keywords):
+        self.monitored_domains = monitored_domains
+        self.brand_keywords = [k.lower() for k in brand_keywords]
+
+    def query_crt_sh(self, domain, include_expired=False):
+        &quot;&quot;&quot;Query crt.sh for certificates matching a domain.&quot;&quot;&quot;
+        params = {
+            &quot;q&quot;: f&quot;%.{domain}&quot;,
+            &quot;output&quot;: &quot;json&quot;,
+        }
+        if not include_expired:
+            params[&quot;exclude&quot;] = &quot;expired&quot;
+
+        resp = requests.get(self.CRT_SH_URL, params=params, timeout=30)
+        if resp.status_code == 200:
+            certs = resp.json()
+            print(f&quot;[+] crt.sh: {len(certs)} certificates for *.{domain}&quot;)
+            return certs
+        return []
+
+    def find_suspicious_certs(self, domain):
+        &quot;&quot;&quot;Find certificates that may be phishing attempts.&quot;&quot;&quot;
+        certs = self.query_crt_sh(domain)
+        suspicious = []
+
+        for cert in certs:
+            common_name = cert.get(&quot;common_name&quot;, &quot;&quot;).lower()
+            name_value = cert.get(&quot;name_value&quot;, &quot;&quot;).lower()
+            issuer = cert.get(&quot;issuer_name&quot;, &quot;&quot;)
+            not_before = cert.get(&quot;not_before&quot;, &quot;&quot;)
+            not_after = cert.get(&quot;not_after&quot;, &quot;&quot;)
+
+            # Check for exact domain matches (legitimate)
+            extracted = tldextract.extract(common_name)
+            cert_domain = f&quot;{extracted.domain}.{extracted.suffix}&quot;
+            if cert_domain == domain:
+                continue  # Legitimate certificate
+
+            # Flag suspicious patterns
+            flags = []
+            if domain.replace(&quot;.&quot;, &quot;&quot;) in common_name.replace(&quot;.&quot;, &quot;&quot;):
+                flags.append(&quot;contains target domain string&quot;)
+            if any(kw in common_name for kw in self.brand_keywords):
+                flags.append(&quot;contains brand keyword&quot;)
+            if &quot;let's encrypt&quot; in issuer.lower():
+                flags.append(&quot;free CA (Let's Encrypt)&quot;)
+
+            if flags:
+                suspicious.append({
+                    &quot;common_name&quot;: cert.get(&quot;common_name&quot;, &quot;&quot;),
+                    &quot;name_value&quot;: cert.get(&quot;name_value&quot;, &quot;&quot;),
+                    &quot;issuer&quot;: issuer,
+                    &quot;not_before&quot;: not_before,
+                    &quot;not_after&quot;: not_after,
+                    &quot;serial&quot;: cert.get(&quot;serial_number&quot;, &quot;&quot;),
+                    &quot;flags&quot;: flags,
+                    &quot;crt_sh_id&quot;: cert.get(&quot;id&quot;, &quot;&quot;),
+                    &quot;crt_sh_url&quot;: f&quot;https://crt.sh/?id={cert.get('id', '')}&quot;,
+                })
+
+        print(f&quot;[+] Found {len(suspicious)} suspicious certificates&quot;)
+        return suspicious
+
+monitor = CTLogMonitor(
+    monitored_domains=[&quot;mycompany.com&quot;, &quot;mycompany.org&quot;],
+    brand_keywords=[&quot;mycompany&quot;, &quot;mybrand&quot;, &quot;myproduct&quot;],
+)
+suspicious = monitor.find_suspicious_certs(&quot;mycompany.com&quot;)
+for cert in suspicious[:5]:
+    print(f&quot;  [{cert['common_name']}] Flags: {cert['flags']}&quot;)</code></pre>
+<h3 id="s-step-2-real-time-monitoring-with-certstream">Step 2: Real-Time Monitoring with Certstream</h3>
+<pre tabindex="0"><code>import certstream
+import Levenshtein
+import re
+from datetime import datetime
+
+class CertstreamMonitor:
+    def __init__(self, watched_domains, brand_keywords, similarity_threshold=0.8):
+        self.watched_domains = [d.lower() for d in watched_domains]
+        self.brand_keywords = [k.lower() for k in brand_keywords]
+        self.threshold = similarity_threshold
+        self.alerts = []
+
+    def start_monitoring(self, max_alerts=100):
+        &quot;&quot;&quot;Start real-time CT log monitoring.&quot;&quot;&quot;
+        print(&quot;[*] Starting Certstream monitoring...&quot;)
+        print(f&quot;    Watching: {self.watched_domains}&quot;)
+        print(f&quot;    Keywords: {self.brand_keywords}&quot;)
+
+        def callback(message, context):
+            if message[&quot;message_type&quot;] == &quot;certificate_update&quot;:
+                data = message[&quot;data&quot;]
+                leaf = data.get(&quot;leaf_cert&quot;, {})
+                all_domains = leaf.get(&quot;all_domains&quot;, [])
+
+                for domain in all_domains:
+                    domain_lower = domain.lower().strip(&quot;*.&quot;)
+                    if self._is_suspicious(domain_lower):
+                        alert = {
+                            &quot;domain&quot;: domain,
+                            &quot;all_domains&quot;: all_domains,
+                            &quot;issuer&quot;: leaf.get(&quot;issuer&quot;, {}).get(&quot;O&quot;, &quot;&quot;),
+                            &quot;fingerprint&quot;: leaf.get(&quot;fingerprint&quot;, &quot;&quot;),
+                            &quot;not_before&quot;: leaf.get(&quot;not_before&quot;, &quot;&quot;),
+                            &quot;detected_at&quot;: datetime.now().isoformat(),
+                            &quot;reason&quot;: self._get_reason(domain_lower),
+                        }
+                        self.alerts.append(alert)
+                        print(f&quot;  [ALERT] {domain} - {alert['reason']}&quot;)
+
+                        if len(self.alerts) &gt;= max_alerts:
+                            raise KeyboardInterrupt
+
+        try:
+            certstream.listen_for_events(callback, url=&quot;wss://certstream.calidog.io/&quot;)
+        except KeyboardInterrupt:
+            print(f&quot;\n[+] Monitoring stopped. {len(self.alerts)} alerts collected.&quot;)
+        return self.alerts
+
+    def _is_suspicious(self, domain):
+        &quot;&quot;&quot;Check if domain is suspicious relative to watched domains.&quot;&quot;&quot;
+        for watched in self.watched_domains:
+            # Exact keyword match
+            watched_base = watched.split(&quot;.&quot;)[0]
+            if watched_base in domain and domain != watched:
+                return True
+
+            # Levenshtein distance (typosquatting detection)
+            domain_base = tldextract.extract(domain).domain
+            similarity = Levenshtein.ratio(watched_base, domain_base)
+            if similarity &gt;= self.threshold and domain_base != watched_base:
+                return True
+
+        # Brand keyword match
+        for keyword in self.brand_keywords:
+            if keyword in domain:
+                return True
+
+        return False
+
+    def _get_reason(self, domain):
+        &quot;&quot;&quot;Determine why domain was flagged.&quot;&quot;&quot;
+        reasons = []
+        for watched in self.watched_domains:
+            watched_base = watched.split(&quot;.&quot;)[0]
+            if watched_base in domain:
+                reasons.append(f&quot;contains '{watched_base}'&quot;)
+            domain_base = tldextract.extract(domain).domain
+            similarity = Levenshtein.ratio(watched_base, domain_base)
+            if similarity &gt;= self.threshold and domain_base != watched_base:
+                reasons.append(f&quot;similar to '{watched}' ({similarity:.0%})&quot;)
+        for kw in self.brand_keywords:
+            if kw in domain:
+                reasons.append(f&quot;brand keyword '{kw}'&quot;)
+        return &quot;; &quot;.join(reasons) if reasons else &quot;unknown&quot;
+
+cs_monitor = CertstreamMonitor(
+    watched_domains=[&quot;mycompany.com&quot;],
+    brand_keywords=[&quot;mycompany&quot;, &quot;mybrand&quot;],
+    similarity_threshold=0.75,
+)
+alerts = cs_monitor.start_monitoring(max_alerts=50)</code></pre>
+<h3 id="s-step-3-enumerate-subdomains-from-ct-logs">Step 3: Enumerate Subdomains from CT Logs</h3>
+<pre tabindex="0"><code>def enumerate_subdomains_ct(domain):
+    &quot;&quot;&quot;Discover all subdomains from Certificate Transparency logs.&quot;&quot;&quot;
+    params = {&quot;q&quot;: f&quot;%.{domain}&quot;, &quot;output&quot;: &quot;json&quot;}
+    resp = requests.get(&quot;https://crt.sh&quot;, params=params, timeout=30)
+
+    if resp.status_code != 200:
+        return []
+
+    certs = resp.json()
+    subdomains = set()
+    for cert in certs:
+        name_value = cert.get(&quot;name_value&quot;, &quot;&quot;)
+        for name in name_value.split(&quot;\n&quot;):
+            name = name.strip().lower()
+            if name.endswith(f&quot;.{domain}&quot;) or name == domain:
+                name = name.lstrip(&quot;*.&quot;)
+                subdomains.add(name)
+
+    sorted_subs = sorted(subdomains)
+    print(f&quot;[+] CT subdomain enumeration for {domain}: {len(sorted_subs)} subdomains&quot;)
+    return sorted_subs
+
+subdomains = enumerate_subdomains_ct(&quot;example.com&quot;)
+for sub in subdomains[:20]:
+    print(f&quot;  {sub}&quot;)</code></pre>
+<h3 id="s-step-4-generate-ct-intelligence-report">Step 4: Generate CT Intelligence Report</h3>
+<pre tabindex="0"><code>def generate_ct_report(suspicious_certs, certstream_alerts, domain):
+    report = f&quot;&quot;&quot;# Certificate Transparency Intelligence Report
+## Target Domain: {domain}
+## Generated: {datetime.now().isoformat()}
+
+## Summary
+- Suspicious certificates found: {len(suspicious_certs)}
+- Real-time alerts triggered: {len(certstream_alerts)}
+
+## Suspicious Certificates (crt.sh)
+| Common Name | Issuer | Flags | crt.sh Link |
+|------------|--------|-------|-------------|
+&quot;&quot;&quot;
+    for cert in suspicious_certs[:20]:
+        flags = &quot;; &quot;.join(cert.get(&quot;flags&quot;, []))
+        report += (f&quot;| {cert['common_name']} | {cert['issuer'][:30]} &quot;
+                   f&quot;| {flags} | [View]({cert['crt_sh_url']}) |\n&quot;)
+
+    report += f&quot;&quot;&quot;
+## Real-Time Certstream Alerts
+| Domain | Issuer | Reason | Detected |
+|--------|--------|--------|----------|
+&quot;&quot;&quot;
+    for alert in certstream_alerts[:20]:
+        report += (f&quot;| {alert['domain']} | {alert['issuer']} &quot;
+                   f&quot;| {alert['reason']} | {alert['detected_at'][:19]} |\n&quot;)
+
+    report += &quot;&quot;&quot;
+## Recommendations
+1. Add flagged domains to DNS sinkhole / web proxy blocklist
+2. Submit takedown requests for confirmed phishing domains
+3. Monitor CT logs continuously for new certificate registrations
+4. Implement CAA DNS records to restrict certificate issuance for your domains
+5. Deploy DMARC to prevent email spoofing from lookalike domains
+&quot;&quot;&quot;
+    with open(f&quot;ct_report_{domain.replace('.','_')}.md&quot;, &quot;w&quot;) as f:
+        f.write(report)
+    print(f&quot;[+] CT report saved&quot;)
+    return report
+
+generate_ct_report(suspicious, alerts if 'alerts' in dir() else [], &quot;mycompany.com&quot;)</code></pre>
+<h2 id="s-validation-criteria">Validation Criteria</h2>
+<ul>
+<li>crt.sh queries return certificate data for target domains</li>
+<li>Suspicious certificates identified based on lookalike patterns</li>
+<li>Certstream real-time monitoring detects new phishing certificates</li>
+<li>Subdomain enumeration produces comprehensive list from CT logs</li>
+<li>Alerts generated with reason classification</li>
+<li>CT intelligence report created with actionable recommendations</li>
+</ul>
+<h2 id="s-references">References</h2>
+<ul>
+<li><a href="https://crt.sh/" rel="nofollow noopener">crt.sh Certificate Search</a></li>
+<li><a href="https://certstream.calidog.io/" rel="nofollow noopener">Certstream Real-Time CT Monitor</a></li>
+<li><a href="https://riversecurity.eu/finding-attack-surface-and-fraudulent-domains-via-certificate-transparency-logs/" rel="nofollow noopener">River Security: CT Logs for Attack Surface Discovery</a></li>
+<li><a href="https://letsencrypt.org/docs/ct-logs/" rel="nofollow noopener">Let&#39;s Encrypt: Certificate Transparency Logs</a></li>
+<li><a href="https://sslmate.com/certspotter/" rel="nofollow noopener">SSLMate Cert Spotter</a></li>
+<li><a href="https://cybersierra.co/blog/ssl-certificate-transparency-logs/" rel="nofollow noopener">CyberSierra: CT Logs as Early Warning System</a></li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/threat-intelligence">Threat intelligence</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>analyzing-certificate-transparency-for-phishing</code></li>
+<li>MITRE ATT&amp;CK: T1583.001, T1583.004, T1566.002, T1608.005, T1596.003</li>
+<li>NIST CSF: ID.RA-01, ID.RA-05, DE.CM-01, DE.AE-02</li>
+<li><a href="/skills/analyzing-certificate-transparency-for-phishing/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/auditing-tls-certificate-transparency-logs">Auditing TLS Certificate Transparency Logs</a></li><li><a href="/wiki/guides/analyzing-tls-certificate-transparency-logs">Analyzing TLS Certificate Transparency Logs</a></li><li><a href="/wiki/guides/analyzing-typosquatting-domains-with-dnstwist">Analyzing Typosquatting Domains with DNSTwist</a></li><li><a href="/wiki/guides/performing-brand-monitoring-for-impersonation">Performing Brand Monitoring for Impersonation</a></li><li><a href="/wiki/guides/configuring-tls-1-3-for-secure-communications">Configuring TLS 1.3 for Secure Communications</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

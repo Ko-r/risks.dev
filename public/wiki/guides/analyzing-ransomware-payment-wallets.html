@@ -1,0 +1,192 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Analyzing Ransomware Payment Wallets | risks.dev</title>
+<meta name="description" content="Traces ransomware cryptocurrency payment flows using blockchain analysis tools such as Chainalysis Reactor, WalletExplorer, and blockchain.com APIs,...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/analyzing-ransomware-payment-wallets">
+<meta property="og:title" content="Analyzing Ransomware Payment Wallets | risks.dev">
+<meta property="og:description" content="Traces ransomware cryptocurrency payment flows using blockchain analysis tools such as Chainalysis Reactor, WalletExplorer, and blockchain.com APIs,...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/analyzing-ransomware-payment-wallets">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/guides?filter=ransomware-defense">Ransomware defense</a></nav>
+<h1>Analyzing Ransomware Payment Wallets</h1>
+<p class="lead">Traces ransomware cryptocurrency payment flows using blockchain analysis tools such as Chainalysis Reactor, WalletExplorer, and blockchain.com APIs, identifying wallet clusters and tracking fund movement through mixers and exchanges to support law enforcement attribution. Use when tracing ransomware bitcoin payments, performing cryptocurrency wallet forensics, or gathering blockchain threat intelligence on extortion payments.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-verification">Verification</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li></ul></details>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>An organization has been hit by ransomware and the ransom note contains a Bitcoin or cryptocurrency wallet address that needs investigation</li>
+<li>Law enforcement or incident responders need to trace where ransom payments flowed after the victim paid</li>
+<li>Threat intelligence analysts are attributing ransomware campaigns by clustering payment infrastructure across incidents</li>
+<li>Investigators need to determine if a ransomware group is reusing wallet infrastructure across multiple victims</li>
+<li>Compliance or legal teams need evidence of fund flows for prosecution, sanctions enforcement, or insurance claims</li>
+</ul>
+<p><strong>Do not use</strong> this skill for live payment interception or to interact directly with ransomware operators. All analysis should be passive and read-only against public blockchain data.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Python 3.8+ with <code>requests</code>, <code>json</code>, and <code>hashlib</code> libraries</li>
+<li>Access to blockchain explorer APIs (blockchain.com, WalletExplorer.com, Blockstream.info)</li>
+<li>Familiarity with Bitcoin transaction model (UTXOs, inputs, outputs, change addresses)</li>
+<li>Understanding of common obfuscation techniques (mixers, tumblers, peel chains, cross-chain swaps)</li>
+<li>Optional: Chainalysis Reactor license for enterprise-grade cluster analysis</li>
+<li>Optional: OXT.me for advanced transaction graph visualization</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-extract-wallet-address-from-ransom-note">Step 1: Extract Wallet Address from Ransom Note</h3>
+<p>Parse the ransom note to identify the payment address(es):</p>
+<pre tabindex="0"><code>Common address formats:
+  Bitcoin (P2PKH):   1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa  (starts with 1)
+  Bitcoin (P2SH):    3J98t1WpEZ73CNmQviecrnyiWrnqRhWNLy  (starts with 3)
+  Bitcoin (Bech32):  bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq (starts with bc1)
+  Monero:            4... (95 characters, much harder to trace)
+  Ethereum:          0x... (40 hex chars)</code></pre>
+<h3 id="s-step-2-query-blockchain-explorer-for-transaction-history">Step 2: Query Blockchain Explorer for Transaction History</h3>
+<p>Retrieve all transactions associated with the wallet:</p>
+<pre tabindex="0"><code>import requests
+
+def get_wallet_transactions(address):
+    &quot;&quot;&quot;Query blockchain.com API for address transactions.&quot;&quot;&quot;
+    url = f&quot;https://blockchain.info/rawaddr/{address}&quot;
+    resp = requests.get(url, timeout=30)
+    resp.raise_for_status()
+    data = resp.json()
+    return {
+        &quot;address&quot;: address,
+        &quot;n_tx&quot;: data.get(&quot;n_tx&quot;, 0),
+        &quot;total_received_satoshi&quot;: data.get(&quot;total_received&quot;, 0),
+        &quot;total_sent_satoshi&quot;: data.get(&quot;total_sent&quot;, 0),
+        &quot;final_balance_satoshi&quot;: data.get(&quot;final_balance&quot;, 0),
+        &quot;transactions&quot;: data.get(&quot;txs&quot;, []),
+    }</code></pre>
+<h3 id="s-step-3-map-fund-flow-and-identify-clusters">Step 3: Map Fund Flow and Identify Clusters</h3>
+<p>Trace outputs from the ransom wallet to downstream addresses:</p>
+<pre tabindex="0"><code>Fund Flow Analysis:
+━━━━━━━━━━━━━━━━━━
+Victim Payment ──► Ransom Wallet ──► Consolidation Wallet
+                                  ├─► Mixer/Tumbler Service
+                                  ├─► Exchange Deposit Address
+                                  └─► Peel Chain (sequential small outputs)
+
+Key indicators:
+  - Consolidation: Multiple ransom payments aggregated into one wallet
+  - Peel chains: Sequential transactions with diminishing outputs
+  - Mixer usage: Funds sent to known mixer addresses (Wasabi, Samourai, ChipMixer)
+  - Exchange cashout: Deposits to known exchange wallets (Binance, Kraken hot wallets)</code></pre>
+<h3 id="s-step-4-cross-reference-with-known-wallet-databases">Step 4: Cross-Reference with Known Wallet Databases</h3>
+<p>Check addresses against known ransomware infrastructure:</p>
+<pre tabindex="0"><code># Check WalletExplorer for entity identification
+def check_wallet_explorer(address):
+    url = f&quot;https://www.walletexplorer.com/api/1/address?address={address}&amp;caller=research&quot;
+    resp = requests.get(url, timeout=30)
+    data = resp.json()
+    return {
+        &quot;wallet_id&quot;: data.get(&quot;wallet_id&quot;),
+        &quot;label&quot;: data.get(&quot;label&quot;, &quot;Unknown&quot;),
+        &quot;is_exchange&quot;: data.get(&quot;is_exchange&quot;, False),
+    }</code></pre>
+<h3 id="s-step-5-generate-attribution-report">Step 5: Generate Attribution Report</h3>
+<p>Compile findings into a structured intelligence report:</p>
+<pre tabindex="0"><code>RANSOMWARE WALLET ANALYSIS REPORT
+====================================
+Ransom Address:      bc1q...xyz
+Family Attribution:  LockBit 3.0 (based on ransom note format)
+Total Received:      4.25 BTC ($178,500 at time of payment)
+Total Sent:          4.25 BTC (wallet fully drained)
+Number of Payments:  3 (likely 3 separate victims)
+
+FUND FLOW:
+  Payment 1: 1.5 BTC → Consolidation wallet → Binance deposit
+  Payment 2: 1.0 BTC → Wasabi Mixer → Unknown
+  Payment 3: 1.75 BTC → Peel chain (12 hops) → OKX deposit
+
+CLUSTER ANALYSIS:
+  Related wallets: 47 addresses identified in same cluster
+  Total cluster volume: 156.3 BTC ($6.5M USD)
+  First activity: 2024-01-15
+  Last activity: 2024-09-22</code></pre>
+<h2 id="s-verification">Verification</h2>
+<ul>
+<li>Confirm wallet address format is valid before querying APIs</li>
+<li>Cross-reference transaction timestamps with known incident timelines</li>
+<li>Validate cluster associations by checking common-input-ownership heuristic</li>
+<li>Compare findings against OFAC SDN list for sanctioned addresses</li>
+<li>Verify exchange attribution against multiple sources (WalletExplorer, OXT, Chainalysis)</li>
+</ul>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>UTXO</strong></td>
+<td>Unspent Transaction Output; the fundamental unit of Bitcoin that tracks ownership through a chain of transactions</td>
+</tr>
+<tr>
+<td><strong>Cluster Analysis</strong></td>
+<td>Grouping multiple Bitcoin addresses believed to be controlled by the same entity using common-input-ownership and change-address heuristics</td>
+</tr>
+<tr>
+<td><strong>Peel Chain</strong></td>
+<td>A laundering pattern where funds are sent through many sequential transactions, each peeling off a small amount to a new address</td>
+</tr>
+<tr>
+<td><strong>CoinJoin/Mixer</strong></td>
+<td>Privacy techniques that combine multiple users&#39; transactions to obscure the link between sender and receiver</td>
+</tr>
+<tr>
+<td><strong>Common Input Ownership</strong></td>
+<td>Heuristic that assumes all inputs to a single transaction are controlled by the same entity</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>Chainalysis Reactor</strong>: Enterprise blockchain investigation platform with entity attribution and cross-chain tracing</li>
+<li><strong>WalletExplorer</strong>: Free tool that clusters Bitcoin addresses and labels known services (exchanges, mixers, markets)</li>
+<li><strong>OXT.me</strong>: Advanced Bitcoin transaction visualization with UTXO graph analysis</li>
+<li><strong>Blockstream.info</strong>: Open-source Bitcoin block explorer with full API access</li>
+<li><strong>blockchain.com API</strong>: Free API for querying Bitcoin address balances and transaction histories</li>
+<li><strong>OFAC SDN List</strong>: U.S. Treasury sanctioned address list for compliance checking</li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/guides?filter=ransomware-defense">Ransomware defense</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>analyzing-ransomware-payment-wallets</code></li>
+<li>MITRE ATT&amp;CK: T1657, T1486</li>
+<li>NIST CSF: PR.DS-11, RS.MA-01, RC.RP-01, PR.IR-01</li>
+<li>Tools: <a href="/wiki/security-tools#t-chainalysis-reactor">Chainalysis Reactor</a>, <a href="/wiki/security-tools#t-walletexplorer">WalletExplorer</a>, <a href="/wiki/security-tools#t-oxt-me">OXT.me</a>, <a href="/wiki/security-tools#t-blockstream-info">Blockstream.info</a>, <a href="/wiki/security-tools#t-blockchain-com-api">blockchain.com API</a>, <a href="/wiki/security-tools#t-ofac-sdn-list">OFAC SDN List</a></li>
+<li><a href="/skills/analyzing-ransomware-payment-wallets/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/analyzing-ethereum-smart-contract-vulnerabilities">Analyzing Ethereum Smart Contract Vulnerabilities</a></li><li><a href="/wiki/guides/investigating-ransomware-attack-artifacts">Investigating Ransomware Attack Artifacts</a></li><li><a href="/wiki/guides/analyzing-ransomware-leak-site-intelligence">Analyzing Ransomware Leak Site Intelligence</a></li><li><a href="/wiki/guides/building-ransomware-playbook-with-cisa-framework">Building Ransomware Playbook with CISA Framework</a></li><li><a href="/wiki/guides/deploying-decoy-files-for-ransomware-detection">Deploying Decoy Files for Ransomware Detection</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

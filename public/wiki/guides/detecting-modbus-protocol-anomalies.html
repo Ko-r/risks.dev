@@ -1,0 +1,428 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Detecting Modbus Protocol Anomalies | risks.dev</title>
+<meta name="description" content="Detect anomalies in Modbus/TCP and Modbus RTU industrial traffic via function code monitoring, register range validation, timing analysis, and deep...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/detecting-modbus-protocol-anomalies">
+<meta property="og:title" content="Detecting Modbus Protocol Anomalies | risks.dev">
+<meta property="og:description" content="Detect anomalies in Modbus/TCP and Modbus RTU industrial traffic via function code monitoring, register range validation, timing analysis, and deep...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/detecting-modbus-protocol-anomalies">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/ot-ics-security">OT and ICS security</a></nav>
+<h1>Detecting Modbus Protocol Anomalies</h1>
+<p class="lead">Detect anomalies in Modbus/TCP and Modbus RTU industrial traffic via function code monitoring, register range validation, timing analysis, and deep packet inspection, using Zeek's Modbus analyzer, Suricata IDS with OT rules, and Python Markov chain models of normal transaction sequences. Use for deploying Modbus IDS in OT environments, baselining polling patterns, investigating suspicious Modbus traffic, or building function code allowlists.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 19, 2026: updated MITRE ATT&amp;CK IDs that MITRE has replaced.</p>
+</blockquote>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When deploying Modbus-specific intrusion detection in an OT environment</li>
+<li>When building baseline models for deterministic Modbus polling patterns</li>
+<li>When investigating suspicious Modbus traffic flagged by OT monitoring tools</li>
+<li>When implementing function code allowlisting on industrial firewalls</li>
+<li>When detecting unauthorized Modbus write commands that could manipulate process setpoints</li>
+</ul>
+<p><strong>Do not use</strong> for securing Modbus communications end-to-end (Modbus has no native security; see implementing-network-segmentation-for-ot for firewall-based controls), for non-Modbus protocol monitoring (see detecting-anomalies-in-industrial-control-systems for multi-protocol), or for active fuzzing of Modbus implementations (see performing-plc-firmware-security-analysis).</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Network SPAN/TAP access to monitor Modbus/TCP traffic (port 502)</li>
+<li>Zeek (formerly Bro) with Modbus protocol analyzer or Suricata with OT rulesets</li>
+<li>Python 3.9+ with scapy and pymodbus for custom analysis</li>
+<li>Baseline capture of normal Modbus traffic (minimum 1-2 weeks)</li>
+<li>Documentation of authorized Modbus clients, function codes, and register maps</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-capture-and-parse-modbus-traffic">Step 1: Capture and Parse Modbus Traffic</h3>
+<p>Deploy passive monitoring to capture all Modbus/TCP traffic and parse it into structured records for analysis.</p>
+<pre tabindex="0"><code>#!/usr/bin/env python3
+&quot;&quot;&quot;Modbus Protocol Anomaly Detection System.
+
+Monitors Modbus/TCP traffic for anomalies including unauthorized
+function codes, unusual register access, timing deviations,
+and rogue client devices.
+&quot;&quot;&quot;
+
+import json
+import struct
+import sys
+import time
+from collections import defaultdict, deque
+from dataclasses import dataclass, field
+from datetime import datetime
+from statistics import mean, stdev
+
+try:
+    from scapy.all import sniff, rdpcap, IP, TCP
+except ImportError:
+    print(&quot;Install scapy: pip install scapy&quot;)
+    sys.exit(1)
+
+
+MODBUS_FUNCTION_CODES = {
+    1: (&quot;Read Coils&quot;, &quot;read&quot;),
+    2: (&quot;Read Discrete Inputs&quot;, &quot;read&quot;),
+    3: (&quot;Read Holding Registers&quot;, &quot;read&quot;),
+    4: (&quot;Read Input Registers&quot;, &quot;read&quot;),
+    5: (&quot;Write Single Coil&quot;, &quot;write&quot;),
+    6: (&quot;Write Single Register&quot;, &quot;write&quot;),
+    7: (&quot;Read Exception Status&quot;, &quot;diagnostic&quot;),
+    8: (&quot;Diagnostics&quot;, &quot;diagnostic&quot;),
+    11: (&quot;Get Comm Event Counter&quot;, &quot;diagnostic&quot;),
+    12: (&quot;Get Comm Event Log&quot;, &quot;diagnostic&quot;),
+    15: (&quot;Write Multiple Coils&quot;, &quot;write&quot;),
+    16: (&quot;Write Multiple Registers&quot;, &quot;write&quot;),
+    17: (&quot;Report Slave ID&quot;, &quot;diagnostic&quot;),
+    22: (&quot;Mask Write Register&quot;, &quot;write&quot;),
+    23: (&quot;Read/Write Multiple Registers&quot;, &quot;read_write&quot;),
+    43: (&quot;Encapsulated Interface Transport&quot;, &quot;diagnostic&quot;),
+}
+
+
+@dataclass
+class ModbusAnomaly:
+    timestamp: str
+    anomaly_type: str
+    severity: str
+    src_ip: str
+    dst_ip: str
+    unit_id: int
+    func_code: int
+    detail: str
+    mitre_technique: str = &quot;&quot;
+
+
+@dataclass
+class ModbusSession:
+    &quot;&quot;&quot;Tracks state for a Modbus master-slave session.&quot;&quot;&quot;
+    src_ip: str
+    dst_ip: str
+    func_codes_seen: dict = field(default_factory=lambda: defaultdict(int))
+    register_ranges: set = field(default_factory=set)
+    intervals: list = field(default_factory=lambda: deque(maxlen=500))
+    last_timestamp: float = 0
+    request_count: int = 0
+    write_count: int = 0
+
+
+class ModbusAnomalyDetector:
+    &quot;&quot;&quot;Detects anomalies in Modbus/TCP traffic.&quot;&quot;&quot;
+
+    def __init__(self):
+        self.sessions = {}
+        self.baseline_sessions = {}
+        self.anomalies = []
+        self.authorized_clients = set()
+        self.authorized_func_codes = {}  # per-session allowed FCs
+        self.packet_count = 0
+
+    def set_authorized_clients(self, clients):
+        &quot;&quot;&quot;Set list of authorized Modbus client IPs.&quot;&quot;&quot;
+        self.authorized_clients = set(clients)
+
+    def set_authorized_func_codes(self, session_key, func_codes):
+        &quot;&quot;&quot;Set allowed function codes for a specific session.&quot;&quot;&quot;
+        self.authorized_func_codes[session_key] = set(func_codes)
+
+    def load_baseline(self, baseline_file):
+        &quot;&quot;&quot;Load baseline profiles from previous capture analysis.&quot;&quot;&quot;
+        with open(baseline_file) as f:
+            baseline = json.load(f)
+        for key, data in baseline.get(&quot;modbus_baselines&quot;, {}).items():
+            self.baseline_sessions[key] = data
+            self.authorized_func_codes[key] = set(data.get(&quot;allowed_function_codes&quot;, []))
+        print(f&quot;[*] Loaded {len(self.baseline_sessions)} Modbus baselines&quot;)
+
+    def process_packet(self, pkt):
+        &quot;&quot;&quot;Process a single packet for Modbus anomaly detection.&quot;&quot;&quot;
+        if not pkt.haslayer(TCP) or not pkt.haslayer(IP):
+            return
+
+        # Check for Modbus/TCP (port 502)
+        if pkt[TCP].dport != 502 and pkt[TCP].sport != 502:
+            return
+
+        payload = bytes(pkt[TCP].payload)
+        if len(payload) &lt; 8:
+            return
+
+        self.packet_count += 1
+        timestamp = float(pkt.time)
+        ts_str = datetime.fromtimestamp(timestamp).isoformat()
+
+        # Parse MBAP header
+        try:
+            trans_id = struct.unpack(&quot;&gt;H&quot;, payload[0:2])[0]
+            proto_id = struct.unpack(&quot;&gt;H&quot;, payload[2:4])[0]
+            length = struct.unpack(&quot;&gt;H&quot;, payload[4:6])[0]
+            unit_id = payload[6]
+            func_code = payload[7]
+        except (IndexError, struct.error):
+            return
+
+        # Determine direction
+        if pkt[TCP].dport == 502:
+            src_ip = pkt[IP].src
+            dst_ip = pkt[IP].dst
+            is_request = True
+        else:
+            src_ip = pkt[IP].dst
+            dst_ip = pkt[IP].src
+            is_request = False
+
+        if not is_request:
+            return  # Only analyze requests
+
+        session_key = f&quot;{src_ip}-&gt;{dst_ip}&quot;
+
+        # Get or create session
+        if session_key not in self.sessions:
+            self.sessions[session_key] = ModbusSession(src_ip=src_ip, dst_ip=dst_ip)
+
+        session = self.sessions[session_key]
+        session.request_count += 1
+        session.func_codes_seen[func_code] += 1
+
+        # ── Anomaly Detection Rules ──
+
+        # Rule 1: Unauthorized Modbus client
+        if self.authorized_clients and src_ip not in self.authorized_clients:
+            self.anomalies.append(ModbusAnomaly(
+                timestamp=ts_str,
+                anomaly_type=&quot;UNAUTHORIZED_CLIENT&quot;,
+                severity=&quot;critical&quot;,
+                src_ip=src_ip, dst_ip=dst_ip,
+                unit_id=unit_id, func_code=func_code,
+                detail=f&quot;Modbus request from unauthorized client {src_ip}&quot;,
+                mitre_technique=&quot;T0886 - Remote Services&quot;,
+            ))
+
+        # Rule 2: Unauthorized function code
+        allowed_fcs = self.authorized_func_codes.get(session_key)
+        if allowed_fcs and func_code not in allowed_fcs:
+            fc_info = MODBUS_FUNCTION_CODES.get(func_code, (f&quot;Unknown FC{func_code}&quot;, &quot;unknown&quot;))
+            severity = &quot;critical&quot; if fc_info[1] == &quot;write&quot; else &quot;high&quot;
+            self.anomalies.append(ModbusAnomaly(
+                timestamp=ts_str,
+                anomaly_type=&quot;UNAUTHORIZED_FUNCTION_CODE&quot;,
+                severity=severity,
+                src_ip=src_ip, dst_ip=dst_ip,
+                unit_id=unit_id, func_code=func_code,
+                detail=f&quot;FC {func_code} ({fc_info[0]}) not in allowlist {sorted(allowed_fcs)}&quot;,
+                mitre_technique=&quot;T1692.001 - Unauthorized Command Message&quot;,
+            ))
+
+        # Rule 3: Write operation detection
+        if func_code in (5, 6, 15, 16, 22, 23):
+            session.write_count += 1
+            fc_name = MODBUS_FUNCTION_CODES.get(func_code, (&quot;Unknown&quot;, &quot;&quot;))[0]
+
+            # Extract register address
+            if len(payload) &gt;= 10:
+                register_addr = struct.unpack(&quot;&gt;H&quot;, payload[8:10])[0]
+                session.register_ranges.add((func_code, register_addr))
+
+                self.anomalies.append(ModbusAnomaly(
+                    timestamp=ts_str,
+                    anomaly_type=&quot;WRITE_OPERATION&quot;,
+                    severity=&quot;high&quot;,
+                    src_ip=src_ip, dst_ip=dst_ip,
+                    unit_id=unit_id, func_code=func_code,
+                    detail=f&quot;Write: {fc_name} to register {register_addr} from {src_ip}&quot;,
+                    mitre_technique=&quot;T0836 - Modify Parameter&quot;,
+                ))
+
+        # Rule 4: Timing anomaly
+        if session.last_timestamp &gt; 0:
+            interval = (timestamp - session.last_timestamp) * 1000  # ms
+            session.intervals.append(interval)
+
+            baseline = self.baseline_sessions.get(session_key)
+            if baseline and len(session.intervals) &gt; 10:
+                expected_interval = baseline.get(&quot;polling_interval_avg_sec&quot;, 0) * 1000
+                expected_std = baseline.get(&quot;polling_interval_stddev&quot;, 0) * 1000
+
+                if expected_std &gt; 0:
+                    z_score = abs(interval - expected_interval) / expected_std
+                    if z_score &gt; 5.0:
+                        self.anomalies.append(ModbusAnomaly(
+                            timestamp=ts_str,
+                            anomaly_type=&quot;TIMING_ANOMALY&quot;,
+                            severity=&quot;medium&quot;,
+                            src_ip=src_ip, dst_ip=dst_ip,
+                            unit_id=unit_id, func_code=func_code,
+                            detail=(
+                                f&quot;Interval {interval:.0f}ms vs baseline &quot;
+                                f&quot;{expected_interval:.0f}ms (z={z_score:.1f})&quot;
+                            ),
+                            mitre_technique=&quot;T0831 - Manipulation of Control&quot;,
+                        ))
+
+        # Rule 5: Protocol violation - invalid protocol ID
+        if proto_id != 0:
+            self.anomalies.append(ModbusAnomaly(
+                timestamp=ts_str,
+                anomaly_type=&quot;PROTOCOL_VIOLATION&quot;,
+                severity=&quot;high&quot;,
+                src_ip=src_ip, dst_ip=dst_ip,
+                unit_id=unit_id, func_code=func_code,
+                detail=f&quot;Non-standard protocol ID {proto_id} (expected 0)&quot;,
+                mitre_technique=&quot;T0830 - Man in the Middle&quot;,
+            ))
+
+        # Rule 6: Broadcast write (unit ID 0)
+        if unit_id == 0 and func_code in (5, 6, 15, 16):
+            self.anomalies.append(ModbusAnomaly(
+                timestamp=ts_str,
+                anomaly_type=&quot;BROADCAST_WRITE&quot;,
+                severity=&quot;critical&quot;,
+                src_ip=src_ip, dst_ip=dst_ip,
+                unit_id=unit_id, func_code=func_code,
+                detail=&quot;Broadcast write command (unit ID 0) affects ALL slaves&quot;,
+                mitre_technique=&quot;T1692.001 - Unauthorized Command Message&quot;,
+            ))
+
+        session.last_timestamp = timestamp
+
+    def analyze_pcap(self, pcap_file):
+        &quot;&quot;&quot;Analyze pcap file for Modbus anomalies.&quot;&quot;&quot;
+        print(f&quot;[*] Analyzing {pcap_file}...&quot;)
+        packets = rdpcap(pcap_file)
+        for pkt in packets:
+            self.process_packet(pkt)
+        print(f&quot;[*] Processed {self.packet_count} Modbus packets&quot;)
+
+    def generate_report(self):
+        &quot;&quot;&quot;Generate anomaly detection report.&quot;&quot;&quot;
+        print(f&quot;\n{'='*70}&quot;)
+        print(&quot;MODBUS PROTOCOL ANOMALY DETECTION REPORT&quot;)
+        print(f&quot;{'='*70}&quot;)
+        print(f&quot;Packets analyzed: {self.packet_count}&quot;)
+        print(f&quot;Sessions tracked: {len(self.sessions)}&quot;)
+        print(f&quot;Anomalies detected: {len(self.anomalies)}&quot;)
+
+        severity_counts = defaultdict(int)
+        type_counts = defaultdict(int)
+        for a in self.anomalies:
+            severity_counts[a.severity] += 1
+            type_counts[a.anomaly_type] += 1
+
+        print(f&quot;\nBy Severity:&quot;)
+        for sev in [&quot;critical&quot;, &quot;high&quot;, &quot;medium&quot;, &quot;low&quot;]:
+            if severity_counts[sev]:
+                print(f&quot;  {sev.upper()}: {severity_counts[sev]}&quot;)
+
+        print(f&quot;\nBy Type:&quot;)
+        for atype, count in sorted(type_counts.items(), key=lambda x: -x[1]):
+            print(f&quot;  {atype}: {count}&quot;)
+
+        print(f&quot;\nTop Anomalies:&quot;)
+        for a in self.anomalies[:15]:
+            print(f&quot;  [{a.severity.upper()}] {a.anomaly_type}: {a.detail}&quot;)
+
+
+if __name__ == &quot;__main__&quot;:
+    detector = ModbusAnomalyDetector()
+
+    if len(sys.argv) &gt; 1:
+        # Load baseline if provided
+        if len(sys.argv) &gt; 2:
+            detector.load_baseline(sys.argv[2])
+        detector.analyze_pcap(sys.argv[1])
+        detector.generate_report()
+    else:
+        print(&quot;Usage: python modbus_detector.py &lt;pcap_file&gt; [baseline.json]&quot;)</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Modbus/TCP</td>
+<td>Industrial protocol running on TCP port 502, consisting of an MBAP header and PDU with function code and data</td>
+</tr>
+<tr>
+<td>Function Code</td>
+<td>Modbus command identifier (FC1-4: reads, FC5-6/15-16: writes, FC8: diagnostics) determining the operation type</td>
+</tr>
+<tr>
+<td>MBAP Header</td>
+<td>Modbus Application Protocol header containing transaction ID, protocol ID (0x0000), length, and unit ID</td>
+</tr>
+<tr>
+<td>Unit ID</td>
+<td>Modbus address (0-247) identifying the target slave device; unit ID 0 is broadcast to all slaves</td>
+</tr>
+<tr>
+<td>Register Map</td>
+<td>Vendor-specific mapping of Modbus register addresses to process variables (e.g., register 40001 = reactor temperature)</td>
+</tr>
+<tr>
+<td>Function Code Allowlist</td>
+<td>Security policy defining which Modbus function codes are permitted from each source IP to each target device</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>Zeek Modbus Analyzer</strong>: Network security monitor with built-in Modbus/TCP protocol analysis and logging</li>
+<li><strong>Suricata with ET Open ICS rules</strong>: IDS/IPS with Modbus-specific detection rules for command injection and anomalies</li>
+<li><strong>Wireshark Modbus Dissector</strong>: Protocol analyzer with full Modbus/TCP and Modbus RTU decoding</li>
+<li><strong>PyModbus</strong>: Python Modbus library for building custom monitoring and testing tools</li>
+</ul>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>Modbus Protocol Anomaly Detection Report
+==========================================
+Capture Period: YYYY-MM-DD to YYYY-MM-DD
+Packets Analyzed: [N]
+Sessions: [N]
+
+ANOMALIES: [N]
+  UNAUTHORIZED_CLIENT: [N]
+  UNAUTHORIZED_FUNCTION_CODE: [N]
+  WRITE_OPERATION: [N]
+  TIMING_ANOMALY: [N]
+  BROADCAST_WRITE: [N]</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/ot-ics-security">OT and ICS security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>detecting-modbus-protocol-anomalies</code></li>
+<li>MITRE ATT&amp;CK: T1078, T1190, T1059, T0816, T0836</li>
+<li>NIST CSF: PR.IR-01, DE.CM-01, ID.AM-05, GV.OC-02</li>
+<li>Tools: <a href="/wiki/security-tools#t-zeek-modbus-analyzer">Zeek Modbus Analyzer</a>, <a href="/wiki/security-tools#t-suricata-with-et-open-ics-rules">Suricata with ET Open ICS rules</a>, <a href="/wiki/security-tools#t-wireshark-modbus-dissector">Wireshark Modbus Dissector</a>, <a href="/wiki/security-tools#t-pymodbus">PyModbus</a></li>
+<li><a href="/skills/detecting-modbus-protocol-anomalies/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/detecting-modbus-command-injection-attacks">Detecting Modbus Command Injection Attacks</a></li><li><a href="/wiki/guides/detecting-anomalies-in-industrial-control-systems">Detecting Anomalies in Industrial Control Systems</a></li><li><a href="/wiki/guides/detecting-attacks-on-scada-systems">Detecting Attacks on SCADA Systems</a></li><li><a href="/wiki/guides/detecting-stuxnet-style-attacks">Detecting Stuxnet-Style Attacks</a></li><li><a href="/wiki/guides/implementing-iec-62443-security-zones">Implementing IEC 62443 Security Zones</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

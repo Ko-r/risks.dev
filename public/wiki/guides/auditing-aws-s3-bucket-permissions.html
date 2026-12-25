@@ -1,0 +1,273 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Auditing AWS S3 Bucket Permissions | risks.dev</title>
+<meta name="description" content="Systematically audit AWS S3 bucket permissions to identify publicly accessible buckets, overly permissive ACLs, misconfigured bucket policies, and...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/auditing-aws-s3-bucket-permissions">
+<meta property="og:title" content="Auditing AWS S3 Bucket Permissions | risks.dev">
+<meta property="og:description" content="Systematically audit AWS S3 bucket permissions to identify publicly accessible buckets, overly permissive ACLs, misconfigured bucket policies, and...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/auditing-aws-s3-bucket-permissions">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/cloud-security">Cloud security</a></nav>
+<h1>Auditing AWS S3 Bucket Permissions</h1>
+<p class="lead">Systematically audit AWS S3 bucket permissions to identify publicly accessible buckets, overly permissive ACLs, misconfigured bucket policies, and missing encryption settings using AWS CLI, S3audit, and Prowler to enforce least-privilege data access controls.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When conducting a security assessment of AWS environments to identify publicly exposed data</li>
+<li>When onboarding a new AWS account and establishing a security baseline for storage resources</li>
+<li>When responding to an alert about potential S3 data exposure from AWS Trusted Advisor or Security Hub</li>
+<li>When compliance frameworks (SOC 2, PCI DSS, HIPAA) require periodic review of data access controls</li>
+<li>When a breach or credential compromise necessitates immediate review of all accessible S3 resources</li>
+</ul>
+<p><strong>Do not use</strong> for auditing non-AWS object storage (use provider-specific tools), for real-time monitoring (use S3 Event Notifications with Lambda), or for auditing S3 access patterns (use S3 Access Analyzer or CloudTrail S3 data events).</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>AWS CLI v2 configured with credentials that have <code>s3:GetBucketPolicy</code>, <code>s3:GetBucketAcl</code>, <code>s3:GetBucketPublicAccessBlock</code>, <code>s3:GetEncryptionConfiguration</code>, and <code>s3:ListAllMyBuckets</code> permissions</li>
+<li>Prowler installed (<code>pip install prowler</code>) for automated CIS benchmark checks</li>
+<li>S3audit or similar enumeration tool for quick public bucket detection</li>
+<li>Access to AWS Organizations if auditing across multiple accounts</li>
+<li>Python 3.8+ with boto3 for custom audit scripts</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-enumerate-all-s3-buckets-and-account-level-block-public-access">Step 1: Enumerate All S3 Buckets and Account-Level Block Public Access</h3>
+<p>Check the account-level S3 Block Public Access settings first, then list all buckets with their regions.</p>
+<pre tabindex="0"><code># Check account-level S3 Block Public Access settings
+aws s3control get-public-access-block \
+  --account-id $(aws sts get-caller-identity --query Account --output text) \
+  --output json
+
+# List all buckets with creation dates
+aws s3api list-buckets \
+  --query 'Buckets[*].[Name,CreationDate]' \
+  --output table
+
+# Get bucket regions for each bucket
+for bucket in $(aws s3api list-buckets --query 'Buckets[*].Name' --output text); do
+  region=$(aws s3api get-bucket-location --bucket &quot;$bucket&quot; --query 'LocationConstraint' --output text)
+  echo &quot;$bucket -&gt; ${region:-us-east-1}&quot;
+done</code></pre>
+<h3 id="s-step-2-check-each-bucket-s-public-access-block-and-acl-configuration">Step 2: Check Each Bucket&#39;s Public Access Block and ACL Configuration</h3>
+<p>Iterate through all buckets to evaluate their individual public access blocks and ACL grants.</p>
+<pre tabindex="0"><code># Check per-bucket Block Public Access settings
+for bucket in $(aws s3api list-buckets --query 'Buckets[*].Name' --output text); do
+  echo &quot;=== $bucket ===&quot;
+  aws s3api get-public-access-block --bucket &quot;$bucket&quot; 2&gt;/dev/null || echo &quot;  No Block Public Access configured&quot;
+
+  # Check ACL for public grants
+  aws s3api get-bucket-acl --bucket &quot;$bucket&quot; \
+    --query 'Grants[?Grantee.URI==`http://acs.amazonaws.com/groups/global/AllUsers` || Grantee.URI==`http://acs.amazonaws.com/groups/global/AuthenticatedUsers`]' \
+    --output json
+done</code></pre>
+<h3 id="s-step-3-analyze-bucket-policies-for-overly-permissive-access">Step 3: Analyze Bucket Policies for Overly Permissive Access</h3>
+<p>Review bucket policies for wildcard principals, missing conditions, and statements that allow broad access.</p>
+<pre tabindex="0"><code># Extract and analyze bucket policies
+for bucket in $(aws s3api list-buckets --query 'Buckets[*].Name' --output text); do
+  policy=$(aws s3api get-bucket-policy --bucket &quot;$bucket&quot; --output text 2&gt;/dev/null)
+  if [ -n &quot;$policy&quot; ]; then
+    echo &quot;=== $bucket policy ===&quot;
+    echo &quot;$policy&quot; | python3 -c &quot;
+import json, sys
+policy = json.load(sys.stdin)
+for stmt in policy.get('Statement', []):
+    principal = stmt.get('Principal', {})
+    effect = stmt.get('Effect', '')
+    if principal == '*' or principal == {'AWS': '*'}:
+        print(f'  WARNING: {effect} with wildcard principal')
+        print(f'  Actions: {stmt.get(\&quot;Action\&quot;, \&quot;\&quot;)}')
+        print(f'  Condition: {stmt.get(\&quot;Condition\&quot;, \&quot;NONE\&quot;)}')
+&quot;
+  fi
+done</code></pre>
+<h3 id="s-step-4-verify-encryption-and-versioning-settings">Step 4: Verify Encryption and Versioning Settings</h3>
+<p>Check that all buckets have server-side encryption enabled and versioning configured for data protection.</p>
+<pre tabindex="0"><code># Check encryption and versioning status for all buckets
+for bucket in $(aws s3api list-buckets --query 'Buckets[*].Name' --output text); do
+  echo &quot;=== $bucket ===&quot;
+
+  # Encryption configuration
+  aws s3api get-bucket-encryption --bucket &quot;$bucket&quot; 2&gt;/dev/null \
+    &amp;&amp; echo &quot;  Encryption: ENABLED&quot; \
+    || echo &quot;  Encryption: DISABLED&quot;
+
+  # Versioning status
+  aws s3api get-bucket-versioning --bucket &quot;$bucket&quot; \
+    --query 'Status' --output text
+
+  # Logging status
+  aws s3api get-bucket-logging --bucket &quot;$bucket&quot; \
+    --query 'LoggingEnabled' --output text 2&gt;/dev/null
+done</code></pre>
+<h3 id="s-step-5-run-prowler-s3-specific-checks">Step 5: Run Prowler S3-Specific Checks</h3>
+<p>Execute Prowler&#39;s S3-focused checks aligned with CIS AWS Foundations Benchmark.</p>
+<pre tabindex="0"><code># Run Prowler S3-specific checks
+prowler aws \
+  --checks s3_bucket_public_access \
+           s3_bucket_default_encryption \
+           s3_bucket_policy_public_write_access \
+           s3_bucket_server_access_logging_enabled \
+           s3_bucket_versioning_enabled \
+           s3_bucket_acl_prohibited \
+  -M json-ocsf \
+  -o ./prowler-s3-audit/
+
+# View summary
+prowler aws --checks s3 -M csv -o ./prowler-s3-audit/</code></pre>
+<h3 id="s-step-6-use-iam-access-analyzer-for-s3-public-and-cross-account-findings">Step 6: Use IAM Access Analyzer for S3 Public and Cross-Account Findings</h3>
+<p>Leverage IAM Access Analyzer to identify buckets shared externally or publicly.</p>
+<pre tabindex="0"><code># List Access Analyzer findings for S3
+aws accessanalyzer list-findings \
+  --analyzer-arn $(aws accessanalyzer list-analyzers --query 'analyzers[0].arn' --output text) \
+  --filter '{&quot;resourceType&quot;: {&quot;eq&quot;: [&quot;AWS::S3::Bucket&quot;]}}' \
+  --query 'findings[*].[resource,status,condition,principal]' \
+  --output table
+
+# Create an analyzer if one does not exist
+aws accessanalyzer create-analyzer \
+  --analyzer-name s3-access-audit \
+  --type ACCOUNT</code></pre>
+<h3 id="s-step-7-generate-audit-report-and-remediate">Step 7: Generate Audit Report and Remediate</h3>
+<p>Compile findings into an actionable report and apply remediation for critical issues.</p>
+<pre tabindex="0"><code># Quick remediation: Enable Block Public Access on a bucket
+aws s3api put-public-access-block \
+  --bucket TARGET_BUCKET \
+  --public-access-block-configuration \
+  'BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true'
+
+# Enable default encryption with SSE-S3
+aws s3api put-bucket-encryption \
+  --bucket TARGET_BUCKET \
+  --server-side-encryption-configuration \
+  '{&quot;Rules&quot;:[{&quot;ApplyServerSideEncryptionByDefault&quot;:{&quot;SSEAlgorithm&quot;:&quot;aws:kms&quot;,&quot;KMSMasterKeyID&quot;:&quot;alias/aws/s3&quot;},&quot;BucketKeyEnabled&quot;:true}]}'
+
+# Enable versioning
+aws s3api put-bucket-versioning \
+  --bucket TARGET_BUCKET \
+  --versioning-configuration Status=Enabled</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>S3 Block Public Access</td>
+<td>Account-level and bucket-level settings that override ACLs and policies to prevent public access regardless of individual resource configurations</td>
+</tr>
+<tr>
+<td>Bucket Policy</td>
+<td>JSON-based resource policy attached to a bucket that defines who can access the bucket and what actions they can perform</td>
+</tr>
+<tr>
+<td>ACL (Access Control List)</td>
+<td>Legacy S3 access control mechanism granting permissions to AWS accounts or predefined groups like AllUsers or AuthenticatedUsers</td>
+</tr>
+<tr>
+<td>IAM Access Analyzer</td>
+<td>AWS service that analyzes resource policies to identify resources shared with external entities or the public</td>
+</tr>
+<tr>
+<td>Server-Side Encryption</td>
+<td>Encryption applied by S3 at the object level using SSE-S3, SSE-KMS, or SSE-C before writing data to disk</td>
+</tr>
+<tr>
+<td>CIS AWS Foundations Benchmark</td>
+<td>Security best practice standard from Center for Internet Security with specific controls for S3 bucket configuration</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>AWS CLI</strong>: Primary interface for querying S3 bucket configurations, policies, ACLs, and encryption settings</li>
+<li><strong>Prowler</strong>: Open-source security tool with 50+ S3-specific checks aligned to CIS, PCI DSS, and HIPAA controls</li>
+<li><strong>IAM Access Analyzer</strong>: AWS-native service for continuous monitoring of resource policies that grant external access</li>
+<li><strong>S3audit</strong>: Lightweight tool for quick enumeration of public S3 buckets across an account</li>
+<li><strong>ScoutSuite</strong>: Multi-cloud auditing tool that collects S3 configuration data and generates risk-scored HTML reports</li>
+</ul>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<h3 id="s-scenario-identifying-a-publicly-readable-bucket-containing-customer-data">Scenario: Identifying a Publicly Readable Bucket Containing Customer Data</h3>
+<p><strong>Context</strong>: A security engineer receives a Trusted Advisor alert about a publicly accessible S3 bucket. The bucket was created by a development team for a demo and was never locked down.</p>
+<p><strong>Approach</strong>:</p>
+<ol>
+<li>Run <code>aws s3api get-bucket-acl</code> and find a grant to <code>AllUsers</code> with <code>READ</code> permission</li>
+<li>Check <code>get-bucket-policy</code> and discover a policy with <code>Principal: &quot;*&quot;</code> and <code>s3:GetObject</code></li>
+<li>Confirm Block Public Access is not enabled at the bucket or account level</li>
+<li>Enumerate bucket contents to assess data sensitivity</li>
+<li>Immediately enable Block Public Access on the bucket</li>
+<li>Review CloudTrail S3 data events to determine if unauthorized access occurred</li>
+<li>Report the finding with timeline, data inventory, and remediation confirmation</li>
+</ol>
+<p><strong>Pitfalls</strong>: Enabling Block Public Access can break applications that intentionally serve content publicly (static websites). Always verify the bucket&#39;s intended use before applying restrictions. Check for CloudFront distributions or other services relying on the bucket&#39;s public access.</p>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>S3 Bucket Permissions Audit Report
+=====================================
+Account: 123456789012 (Production)
+Date: 2026-02-23
+Auditor: Security Engineering Team
+Total Buckets: 47
+
+ACCOUNT-LEVEL SETTINGS:
+  Block Public Access: ENABLED (all four settings)
+
+CRITICAL FINDINGS:
+[S3-001] Public Read Access via ACL
+  Bucket: marketing-assets-prod
+  Issue: AllUsers group granted READ permission via ACL
+  Risk: Any internet user can list and download bucket contents
+  Data Sensitivity: Contains customer-facing but non-sensitive marketing assets
+  Remediation: Remove AllUsers ACL grant, enable Block Public Access
+
+[S3-002] Wildcard Principal in Bucket Policy
+  Bucket: data-exchange-partner
+  Issue: Policy allows s3:GetObject with Principal &quot;*&quot; and no VPC/IP condition
+  Risk: Intended for partner access but accessible to anyone with the bucket name
+  Remediation: Add aws:SourceVpce or aws:SourceIp condition to restrict access
+
+SUMMARY:
+  Buckets with public access:           3 / 47
+  Buckets without encryption:           5 / 47
+  Buckets without versioning:          12 / 47
+  Buckets without access logging:      18 / 47
+  Buckets with overly broad policies:   7 / 47</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/cloud-security">Cloud security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>auditing-aws-s3-bucket-permissions</code></li>
+<li>MITRE ATT&amp;CK: T1530, T1619, T1078.004, T1537, T1567.002</li>
+<li>NIST CSF: PR.IR-01, ID.AM-08, GV.SC-06, DE.CM-01</li>
+<li>Tools: <a href="/wiki/security-tools#t-aws-cli">AWS CLI</a>, <a href="/wiki/security-tools#t-prowler">Prowler</a>, <a href="/wiki/security-tools#t-iam-access-analyzer">IAM Access Analyzer</a>, <a href="/wiki/security-tools#t-s3audit">S3audit</a>, <a href="/wiki/security-tools#t-scoutsuite">ScoutSuite</a></li>
+<li><a href="/skills/auditing-aws-s3-bucket-permissions/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/detecting-s3-data-exfiltration-attempts">Detecting S3 Data Exfiltration Attempts</a></li><li><a href="/wiki/guides/performing-cloud-forensics-with-aws-cloudtrail">Performing Cloud Forensics with AWS CloudTrail</a></li><li><a href="/wiki/guides/implementing-aws-macie-for-data-classification">Implementing AWS Macie for Data Classification</a></li><li><a href="/wiki/guides/performing-cloud-log-forensics-with-athena">Performing Cloud Log Forensics with AWS Athena</a></li><li><a href="/wiki/guides/detecting-misconfigured-azure-storage">Detecting Misconfigured Azure Storage</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

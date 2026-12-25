@@ -1,0 +1,282 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Building Threat Intelligence Enrichment in Splunk | risks.dev</title>
+<meta name="description" content="Build automated IOC enrichment pipelines in Splunk Enterprise Security by ingesting threat feeds into KV Store collections and correlating them against...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/building-threat-intelligence-enrichment-in-splunk">
+<meta property="og:title" content="Building Threat Intelligence Enrichment in Splunk | risks.dev">
+<meta property="og:description" content="Build automated IOC enrichment pipelines in Splunk Enterprise Security by ingesting threat feeds into KV Store collections and correlating them against...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/building-threat-intelligence-enrichment-in-splunk">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/soc-operations">SOC operations</a></nav>
+<h1>Building Threat Intelligence Enrichment in Splunk</h1>
+<p class="lead">Build automated IOC enrichment pipelines in Splunk Enterprise Security by ingesting threat feeds into KV Store collections and correlating them against security events via lookup tables, modular inputs, and the Threat Intelligence Framework. Use when wiring threat intel into Splunk correlation searches to flag IOC matches and cut SOC triage time.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-threat-intelligence-framework-architecture">Threat Intelligence Framework Architecture</a></li><li><a href="#s-configuring-threat-intelligence-sources">Configuring Threat Intelligence Sources</a></li><li><a href="#s-building-enrichment-lookups">Building Enrichment Lookups</a></li><li><a href="#s-enrichment-correlation-searches">Enrichment Correlation Searches</a></li><li><a href="#s-multi-source-enrichment-pipeline">Multi-Source Enrichment Pipeline</a></li><li><a href="#s-threat-intelligence-dashboards">Threat Intelligence Dashboards</a></li><li><a href="#s-references">References</a></li></ul></details>
+<h2 id="s-overview">Overview</h2>
+<p>Splunk&#39;s Threat Intelligence Framework in Enterprise Security enables SOC teams to automatically correlate indicators of compromise (IOCs) against security events. The framework ingests threat feeds, normalizes indicators into KV Store collections, and uses lookup-based correlation searches to flag matching events. Splunk Threat Intelligence Management centralizes collection, normalization, and enrichment from multiple sources, reducing triage time by providing analysts with immediate context.</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When deploying or configuring building threat intelligence enrichment in splunk capabilities in your environment</li>
+<li>When establishing security controls aligned to compliance requirements</li>
+<li>When building or improving security architecture for this domain</li>
+<li>When conducting security assessments that require this implementation</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Splunk Enterprise Security (ES) 7.x or later</li>
+<li>Threat Intelligence Management add-on or Threat Intelligence Framework</li>
+<li>API keys for external threat intelligence feeds (MISP, OTX, VirusTotal, AbuseIPDB)</li>
+<li>KV Store enabled and properly configured</li>
+<li>Admin access for modular input configuration</li>
+</ul>
+<h2 id="s-threat-intelligence-framework-architecture">Threat Intelligence Framework Architecture</h2>
+<pre tabindex="0"><code>External TI Sources (STIX/TAXII, CSV, API)
+    |
+    v
+Modular Inputs (download and parse feeds)
+    |
+    v
+KV Store Collections (normalized IOC storage)
+    |-- ip_intel
+    |-- domain_intel
+    |-- file_intel
+    |-- url_intel
+    |-- email_intel
+    |
+    v
+Threat Intelligence Lookups
+    |
+    v
+Correlation Searches (match events against IOCs)
+    |
+    v
+Notable Events (enriched with TI context)</code></pre>
+<h2 id="s-configuring-threat-intelligence-sources">Configuring Threat Intelligence Sources</h2>
+<h3 id="s-stix-taxii-feed-integration">STIX/TAXII Feed Integration</h3>
+<pre tabindex="0"><code># inputs.conf - TAXII feed configuration
+[threatlist://taxii_feed_example]
+description = TAXII 2.1 Threat Feed
+type = taxii
+url = https://threatfeed.example.com/taxii2/
+collection = threat-indicators-v21
+polling_interval = 3600
+api_key = &lt;encrypted_api_key&gt;
+disabled = false</code></pre>
+<h3 id="s-csv-based-threat-list">CSV-Based Threat List</h3>
+<pre tabindex="0"><code># inputs.conf - CSV threat list
+[threatlist://custom_blocklist]
+description = Internal threat blocklist
+type = csv
+url = https://internal.company.com/threat-feeds/blocklist.csv
+polling_interval = 1800
+disabled = false</code></pre>
+<h3 id="s-custom-modular-input-for-api-based-feeds">Custom Modular Input for API-Based Feeds</h3>
+<pre tabindex="0"><code># bin/threatfeed_otx.py - OTX AlienVault feed collector
+import json
+import sys
+import requests
+from splunklib.modularinput import Script, Scheme, Argument, Event
+
+
+class OTXFeedInput(Script):
+    def get_scheme(self):
+        scheme = Scheme(&quot;OTX AlienVault Feed&quot;)
+        scheme.description = &quot;Collects IOCs from AlienVault OTX&quot;
+        scheme.use_external_validation = False
+        scheme.streaming_mode = Scheme.streaming_mode_xml
+
+        api_key_arg = Argument(&quot;api_key&quot;)
+        api_key_arg.data_type = Argument.data_type_string
+        api_key_arg.required_on_create = True
+        scheme.add_argument(api_key_arg)
+
+        pulse_days_arg = Argument(&quot;pulse_days&quot;)
+        pulse_days_arg.data_type = Argument.data_type_number
+        pulse_days_arg.required_on_create = False
+        scheme.add_argument(pulse_days_arg)
+
+        return scheme
+
+    def stream_events(self, inputs, ew):
+        for input_name, input_item in inputs.inputs.items():
+            api_key = input_item[&quot;api_key&quot;]
+            pulse_days = int(input_item.get(&quot;pulse_days&quot;, 30))
+
+            headers = {&quot;X-OTX-API-KEY&quot;: api_key}
+            url = f&quot;https://otx.alienvault.com/api/v1/pulses/subscribed?modified_since={pulse_days}d&quot;
+
+            try:
+                response = requests.get(url, headers=headers, timeout=60)
+                response.raise_for_status()
+                data = response.json()
+
+                for pulse in data.get(&quot;results&quot;, []):
+                    for indicator in pulse.get(&quot;indicators&quot;, []):
+                        event = Event()
+                        event.stanza = input_name
+                        event.data = json.dumps({
+                            &quot;indicator&quot;: indicator[&quot;indicator&quot;],
+                            &quot;type&quot;: indicator[&quot;type&quot;],
+                            &quot;pulse_name&quot;: pulse[&quot;name&quot;],
+                            &quot;pulse_id&quot;: pulse[&quot;id&quot;],
+                            &quot;description&quot;: indicator.get(&quot;description&quot;, &quot;&quot;),
+                            &quot;created&quot;: indicator.get(&quot;created&quot;, &quot;&quot;),
+                            &quot;threat_source&quot;: &quot;OTX&quot;,
+                            &quot;confidence&quot;: pulse.get(&quot;adversary&quot;, &quot;unknown&quot;),
+                        })
+                        ew.write_event(event)
+            except requests.RequestException as e:
+                ew.log(&quot;ERROR&quot;, f&quot;OTX feed collection failed: {str(e)}&quot;)
+
+
+if __name__ == &quot;__main__&quot;:
+    sys.exit(OTXFeedInput().run(sys.argv))</code></pre>
+<h2 id="s-building-enrichment-lookups">Building Enrichment Lookups</h2>
+<h3 id="s-kv-store-collection-configuration">KV Store Collection Configuration</h3>
+<pre tabindex="0"><code># collections.conf
+[ip_threat_intel]
+field.ip = string
+field.threat_type = string
+field.confidence = number
+field.source = string
+field.description = string
+field.first_seen = time
+field.last_seen = time
+field.severity = string
+
+[domain_threat_intel]
+field.domain = string
+field.threat_type = string
+field.confidence = number
+field.source = string
+field.whois_registrar = string
+field.whois_created = string
+
+[file_hash_intel]
+field.file_hash = string
+field.hash_type = string
+field.malware_family = string
+field.confidence = number
+field.source = string
+field.detection_names = string</code></pre>
+<h3 id="s-lookup-table-definitions">Lookup Table Definitions</h3>
+<pre tabindex="0"><code># transforms.conf
+[ip_threat_intel_lookup]
+external_type = kvstore
+collection = ip_threat_intel
+fields_list = ip, threat_type, confidence, source, description, severity
+
+[domain_threat_intel_lookup]
+external_type = kvstore
+collection = domain_threat_intel
+fields_list = domain, threat_type, confidence, source
+
+[file_hash_intel_lookup]
+external_type = kvstore
+collection = file_hash_intel
+fields_list = file_hash, hash_type, malware_family, confidence, source</code></pre>
+<h2 id="s-enrichment-correlation-searches">Enrichment Correlation Searches</h2>
+<h3 id="s-ip-based-threat-intelligence-correlation">IP-Based Threat Intelligence Correlation</h3>
+<pre tabindex="0"><code>| tstats summariesonly=true count from datamodel=Network_Traffic
+    where All_Traffic.action=allowed
+    by All_Traffic.src_ip, All_Traffic.dest_ip, All_Traffic.dest_port, _time span=5m
+| rename &quot;All_Traffic.*&quot; as *
+| lookup ip_threat_intel_lookup ip as dest_ip OUTPUT threat_type, confidence, source as ti_source, severity as ti_severity
+| where isnotnull(threat_type)
+| lookup asset_lookup ip as src_ip OUTPUT asset_name, asset_owner, asset_priority
+| eval urgency=case(
+    ti_severity==&quot;critical&quot; AND asset_priority==&quot;critical&quot;, &quot;critical&quot;,
+    ti_severity==&quot;high&quot; OR asset_priority==&quot;critical&quot;, &quot;high&quot;,
+    ti_severity==&quot;medium&quot;, &quot;medium&quot;,
+    true(), &quot;low&quot;
+)
+| eval description=&quot;Connection from &quot;.src_ip.&quot; (&quot;.asset_name.&quot;) to known malicious IP &quot;.dest_ip.&quot; (&quot;.threat_type.&quot;) - Source: &quot;.ti_source</code></pre>
+<h3 id="s-domain-based-threat-intelligence-correlation">Domain-Based Threat Intelligence Correlation</h3>
+<pre tabindex="0"><code>index=dns sourcetype=stream:dns query_type=A OR query_type=AAAA
+| lookup domain_threat_intel_lookup domain as query OUTPUT threat_type as domain_threat, confidence as domain_confidence, source as ti_source
+| where isnotnull(domain_threat) AND domain_confidence &gt; 70
+| stats count dc(src_ip) as unique_sources values(src_ip) as source_ips by query, domain_threat, ti_source
+| eval severity=case(domain_confidence &gt; 90, &quot;critical&quot;, domain_confidence &gt; 70, &quot;high&quot;, true(), &quot;medium&quot;)
+| eval description=&quot;DNS queries to malicious domain &quot;.query.&quot; from &quot;.unique_sources.&quot; hosts - Threat: &quot;.domain_threat</code></pre>
+<h3 id="s-file-hash-correlation">File Hash Correlation</h3>
+<pre tabindex="0"><code>index=endpoint sourcetype=sysmon EventCode=1
+| lookup file_hash_intel_lookup file_hash as Hashes OUTPUT malware_family, confidence as hash_confidence, source as ti_source
+| where isnotnull(malware_family)
+| stats count values(ParentCommandLine) as parent_commands by Computer, User, Image, malware_family, ti_source
+| eval severity=&quot;critical&quot;
+| eval description=&quot;Known malware &quot;.malware_family.&quot; executed on &quot;.Computer.&quot; by &quot;.User.&quot; - Binary: &quot;.Image</code></pre>
+<h2 id="s-multi-source-enrichment-pipeline">Multi-Source Enrichment Pipeline</h2>
+<pre tabindex="0"><code>index=firewall sourcetype=pan:traffic action=allowed
+| eval indicators=mvappend(src_ip, dest_ip)
+| mvexpand indicators
+| lookup ip_threat_intel_lookup ip as indicators OUTPUT threat_type as ip_threat, confidence as ip_confidence, source as ip_ti_source
+| lookup geo_ip_lookup ip as indicators OUTPUT country, city, latitude, longitude
+| lookup whois_lookup ip as indicators OUTPUT org as ip_org, asn as ip_asn
+| where isnotnull(ip_threat)
+| stats count
+    values(ip_threat) as threat_types
+    values(ip_ti_source) as intel_sources
+    values(country) as countries
+    values(ip_org) as organizations
+    latest(_time) as last_seen
+    earliest(_time) as first_seen
+    by src_ip, dest_ip, dest_port
+| eval enrichment_context=&quot;Threat: &quot;.mvjoin(threat_types, &quot;, &quot;).&quot; | Geo: &quot;.mvjoin(countries, &quot;, &quot;).&quot; | Org: &quot;.mvjoin(organizations, &quot;, &quot;)</code></pre>
+<h2 id="s-threat-intelligence-dashboards">Threat Intelligence Dashboards</h2>
+<h3 id="s-ioc-coverage-statistics">IOC Coverage Statistics</h3>
+<pre tabindex="0"><code>| inputlookup ip_threat_intel_lookup
+| stats count by source, threat_type
+| sort -count
+| head 20</code></pre>
+<h3 id="s-feed-freshness-monitoring">Feed Freshness Monitoring</h3>
+<pre tabindex="0"><code>| inputlookup ip_threat_intel_lookup
+| eval age_days=round((now() - strptime(last_seen, &quot;%Y-%m-%dT%H:%M:%S&quot;)) / 86400, 0)
+| stats count avg(age_days) as avg_age_days max(age_days) as max_age_days by source
+| eval status=case(avg_age_days &gt; 30, &quot;STALE&quot;, avg_age_days &gt; 7, &quot;AGING&quot;, true(), &quot;FRESH&quot;)</code></pre>
+<h2 id="s-references">References</h2>
+<ul>
+<li><a href="https://help.splunk.com/en/splunk-enterprise-security-8/administer/8.2/threat-intelligence/overview-of-threat-intelligence-in-splunk-enterprise-security" rel="nofollow noopener">Splunk Threat Intelligence Framework Documentation</a></li>
+<li><a href="https://lantern.splunk.com/Security/UCE/Guided_Insights/Threat_intelligence" rel="nofollow noopener">Splunk Lantern - Threat Intelligence Enrichment</a></li>
+<li><a href="https://www.splunk.com/en_us/blog/security/integrated-intelligence-enrichment-with-threat-intelligence-management.html" rel="nofollow noopener">Integrated Intelligence Enrichment - Splunk Blog</a></li>
+<li><a href="https://www.splunk.com/en_us/blog/security/cisco-talos-threat-intelligence-splunk-security.html" rel="nofollow noopener">Cisco Talos Threat Intelligence in Splunk</a></li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/soc-operations">SOC operations</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>building-threat-intelligence-enrichment-in-splunk</code></li>
+<li>MITRE ATT&amp;CK: T1071, T1105, T1041</li>
+<li>NIST CSF: DE.CM-01, DE.AE-02, RS.MA-01, DE.AE-06</li>
+<li><a href="/skills/building-threat-intelligence-enrichment-in-splunk/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/building-detection-rule-with-splunk-spl">Building Detection Rules with Splunk SPL</a></li><li><a href="/wiki/guides/implementing-mobile-application-management">Implementing Mobile Application Management</a></li><li><a href="/wiki/guides/performing-ioc-enrichment-automation">Performing IOC Enrichment Automation</a></li><li><a href="/wiki/guides/building-ioc-enrichment-pipeline-with-opencti">Building IOC Enrichment Pipeline with OpenCTI</a></li><li><a href="/wiki/guides/automating-ioc-enrichment">Automating IOC Enrichment</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

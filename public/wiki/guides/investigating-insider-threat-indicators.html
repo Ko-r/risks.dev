@@ -1,0 +1,298 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Investigating Insider Threat Indicators | risks.dev</title>
+<meta name="description" content="Investigates insider threat indicators including data exfiltration attempts, unauthorized access patterns, policy violations, and pre-departure...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/investigating-insider-threat-indicators">
+<meta property="og:title" content="Investigating Insider Threat Indicators | risks.dev">
+<meta property="og:description" content="Investigates insider threat indicators including data exfiltration attempts, unauthorized access patterns, policy violations, and pre-departure...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/investigating-insider-threat-indicators">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/soc-operations">SOC operations</a></nav>
+<h1>Investigating Insider Threat Indicators</h1>
+<p class="lead">Investigates insider threat indicators including data exfiltration attempts, unauthorized access patterns, policy violations, and pre-departure behaviors using SIEM analytics, DLP alerts, and HR data correlation. Use when SOC teams receive insider threat referrals from HR, detect anomalous data movement by employees, or need to build investigation timelines for potential insider threats.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<h2 id="s-when-to-use">When to Use</h2>
+<p>Use this skill when:</p>
+<ul>
+<li>HR refers a departing employee for monitoring during their notice period</li>
+<li>DLP alerts indicate bulk data downloads or transfers to personal storage</li>
+<li>UEBA detects anomalous access patterns deviating significantly from peer baselines</li>
+<li>Management reports concerns about an employee accessing sensitive data outside their role</li>
+</ul>
+<p><strong>Do not use</strong> without proper legal authorization — insider threat investigations must be coordinated with HR, Legal, and Privacy teams before monitoring begins.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Legal authorization and HR referral documenting investigation justification</li>
+<li>SIEM with DLP, endpoint, email, proxy, and authentication log sources</li>
+<li>Data Loss Prevention (DLP) system (Microsoft Purview, Symantec, Forcepoint) with policy alerts</li>
+<li>Endpoint monitoring capability (EDR with USB/removable media logging)</li>
+<li>HR data feed providing employment status, notice dates, and access entitlements</li>
+<li>Chain of custody procedures for evidence preservation</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-establish-investigation-scope-and-legal-authorization">Step 1: Establish Investigation Scope and Legal Authorization</h3>
+<p>Before any monitoring, ensure proper authorization:</p>
+<pre tabindex="0"><code>INSIDER THREAT INVESTIGATION AUTHORIZATION
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+Case ID:           IT-2024-0089
+Subject:           [Employee Name] — [Department]
+Authorized By:     [CISO / General Counsel]
+Referral Source:   HR — Employee submitted resignation, 2-week notice
+Justification:     Employee has access to trade secrets and customer PII
+Scope:             Email, file access, USB, cloud storage, printing
+Duration:          2024-03-15 to 2024-03-29 (notice period)
+Privacy Review:    Completed — compliant with acceptable use policy</code></pre>
+<h3 id="s-step-2-build-activity-timeline-from-siem">Step 2: Build Activity Timeline from SIEM</h3>
+<p>Query comprehensive activity for the subject:</p>
+<pre tabindex="0"><code>index=* (user=&quot;jsmith&quot; OR src_user=&quot;jsmith&quot; OR sender=&quot;jsmith@company.com&quot;
+         OR SubjectUserName=&quot;jsmith&quot;)
+earliest=&quot;2024-03-01&quot; latest=now
+| eval event_category = case(
+    sourcetype LIKE &quot;%dlp%&quot;, &quot;DLP&quot;,
+    sourcetype LIKE &quot;%proxy%&quot;, &quot;Web Access&quot;,
+    sourcetype LIKE &quot;%email%&quot;, &quot;Email&quot;,
+    sourcetype LIKE &quot;%WinEventLog%&quot;, &quot;Endpoint&quot;,
+    sourcetype LIKE &quot;%o365%&quot;, &quot;Cloud&quot;,
+    sourcetype LIKE &quot;%vpn%&quot;, &quot;VPN&quot;,
+    sourcetype LIKE &quot;%badge%&quot;, &quot;Physical Access&quot;,
+    1=1, sourcetype
+  )
+| stats count by event_category, sourcetype, _time
+| timechart span=1d count by event_category</code></pre>
+<h3 id="s-step-3-detect-data-exfiltration-indicators">Step 3: Detect Data Exfiltration Indicators</h3>
+<p><strong>Bulk File Downloads (SharePoint/OneDrive):</strong></p>
+<pre tabindex="0"><code>index=o365 sourcetype=&quot;o365:management:activity&quot; Operation IN (&quot;FileDownloaded&quot;, &quot;FileSynced&quot;)
+UserId=&quot;jsmith@company.com&quot; earliest=-30d
+| stats count AS downloads, sum(eval(if(isnotnull(FileSize), FileSize, 0))) AS total_bytes,
+        dc(SourceFileName) AS unique_files
+  by UserId, SiteUrl, _time
+| bin _time span=1d
+| eval total_gb = round(total_bytes / 1073741824, 2)
+| where downloads &gt; 50 OR total_gb &gt; 1
+| sort - total_gb</code></pre>
+<p><strong>USB/Removable Media Usage:</strong></p>
+<pre tabindex="0"><code>index=sysmon EventCode=1 Computer=&quot;WORKSTATION-JSMITH&quot;
+(CommandLine=&quot;*removable*&quot; OR CommandLine=&quot;*usb*&quot;
+ OR Image=&quot;*\\xcopy*&quot; OR Image=&quot;*\\robocopy*&quot;)
+| table _time, Computer, User, Image, CommandLine
+| append [
+    search index=endpoint sourcetype=&quot;endpoint:device_connect&quot;
+    user=&quot;jsmith&quot; device_type=&quot;removable&quot;
+    | table _time, user, device_name, device_serial, action
+  ]
+| sort _time</code></pre>
+<p><strong>Email-Based Exfiltration:</strong></p>
+<pre tabindex="0"><code>index=email sourcetype=&quot;o365:messageTrace&quot;
+SenderAddress=&quot;jsmith@company.com&quot;
+| eval is_external = if(match(RecipientAddress, &quot;@company\.com$&quot;), 0, 1)
+| eval has_attachment = if(isnotnull(AttachmentName), 1, 0)
+| stats count AS total_emails,
+        sum(is_external) AS external_emails,
+        sum(has_attachment) AS with_attachments,
+        sum(eval(if(is_external=1 AND has_attachment=1, 1, 0))) AS external_with_attach,
+        sum(Size) AS total_size_bytes
+  by SenderAddress
+| eval external_attach_pct = round(external_with_attach / total_emails * 100, 1)
+| eval total_size_mb = round(total_size_bytes / 1048576, 1)</code></pre>
+<p><strong>Cloud Storage Upload Detection:</strong></p>
+<pre tabindex="0"><code>index=proxy user=&quot;jsmith&quot;
+(dest IN (&quot;*dropbox.com&quot;, &quot;*drive.google.com&quot;, &quot;*onedrive.live.com&quot;,
+          &quot;*box.com&quot;, &quot;*wetransfer.com&quot;, &quot;*mega.nz&quot;)
+ OR category=&quot;cloud-storage&quot;)
+http_method=POST
+| stats count AS uploads, sum(bytes_out) AS total_uploaded
+  by user, dest, category
+| eval uploaded_mb = round(total_uploaded / 1048576, 1)
+| sort - uploaded_mb</code></pre>
+<h3 id="s-step-4-analyze-access-pattern-anomalies">Step 4: Analyze Access Pattern Anomalies</h3>
+<p><strong>Accessing Sensitive Systems Outside Normal Scope:</strong></p>
+<pre tabindex="0"><code>index=auth user=&quot;jsmith&quot; action=success earliest=-30d
+| stats dc(app) AS unique_apps, values(app) AS apps_accessed by user
+| join user type=left [
+    | inputlookup role_app_mapping.csv
+    | search role=&quot;Financial Analyst&quot;
+    | stats values(authorized_app) AS authorized_apps by role
+    | eval user=&quot;jsmith&quot;
+  ]
+| eval unauthorized = mvfilter(NOT match(apps_accessed, mvjoin(authorized_apps, &quot;|&quot;)))
+| where isnotnull(unauthorized)
+| table user, unauthorized, authorized_apps</code></pre>
+<p><strong>After-Hours and Weekend Activity:</strong></p>
+<pre tabindex="0"><code>index=* user=&quot;jsmith&quot; earliest=-30d
+| eval hour = tonumber(strftime(_time, &quot;%H&quot;))
+| eval is_offhours = if(hour &lt; 7 OR hour &gt; 19, 1, 0)
+| eval day = strftime(_time, &quot;%A&quot;)
+| eval is_weekend = if(day IN (&quot;Saturday&quot;, &quot;Sunday&quot;), 1, 0)
+| stats count AS total, sum(is_offhours) AS offhours, sum(is_weekend) AS weekend by user
+| eval offhours_pct = round(offhours / total * 100, 1)
+| eval weekend_pct = round(weekend / total * 100, 1)</code></pre>
+<h3 id="s-step-5-correlate-with-hr-and-physical-security-data">Step 5: Correlate with HR and Physical Security Data</h3>
+<p><strong>Compare activity to resignation timeline:</strong></p>
+<pre tabindex="0"><code>| makeresults
+| eval user=&quot;jsmith&quot;,
+       resignation_date=&quot;2024-03-15&quot;,
+       last_day=&quot;2024-03-29&quot;,
+       access_revocation=&quot;2024-03-29 17:00&quot;
+| join user [
+    search index=* user=&quot;jsmith&quot; earliest=-90d
+    | bin _time span=1d
+    | stats count AS daily_events, dc(sourcetype) AS data_sources by user, _time
+  ]
+| eval phase = case(
+    _time &lt; relative_time(now(), &quot;-30d&quot;), &quot;Normal (Pre-Resignation)&quot;,
+    _time &gt;= strptime(resignation_date, &quot;%Y-%m-%d&quot;) AND _time &lt;= strptime(last_day, &quot;%Y-%m-%d&quot;),
+      &quot;Notice Period&quot;,
+    1=1, &quot;Transition&quot;
+  )
+| chart avg(daily_events) AS avg_events by phase</code></pre>
+<p><strong>Badge/Physical Access Correlation:</strong></p>
+<pre tabindex="0"><code>index=badge_access employee_id=&quot;jsmith&quot; earliest=-30d
+| stats count AS badge_events, values(door_name) AS doors_accessed,
+        earliest(_time) AS first_badge, latest(_time) AS last_badge by employee_id
+| eval areas = mvcount(doors_accessed)</code></pre>
+<h3 id="s-step-6-preserve-evidence-and-document-findings">Step 6: Preserve Evidence and Document Findings</h3>
+<p>Maintain chain of custody for all collected evidence:</p>
+<pre tabindex="0"><code>import hashlib
+import json
+from datetime import datetime
+
+evidence_log = {
+    &quot;case_id&quot;: &quot;IT-2024-0089&quot;,
+    &quot;investigator&quot;: &quot;soc_analyst_tier2&quot;,
+    &quot;collection_time&quot;: datetime.utcnow().isoformat(),
+    &quot;items&quot;: [
+        {
+            &quot;item_id&quot;: &quot;EV-001&quot;,
+            &quot;description&quot;: &quot;Splunk export — all user activity 2024-03-01 to 2024-03-15&quot;,
+            &quot;file&quot;: &quot;jsmith_activity_export.csv&quot;,
+            &quot;sha256&quot;: hashlib.sha256(open(&quot;jsmith_activity_export.csv&quot;, &quot;rb&quot;).read()).hexdigest(),
+            &quot;collected_by&quot;: &quot;analyst_doe&quot;,
+            &quot;collection_method&quot;: &quot;Splunk search export&quot;
+        },
+        {
+            &quot;item_id&quot;: &quot;EV-002&quot;,
+            &quot;description&quot;: &quot;DLP alert details — 47 policy violations&quot;,
+            &quot;file&quot;: &quot;dlp_alerts_jsmith.json&quot;,
+            &quot;sha256&quot;: hashlib.sha256(open(&quot;dlp_alerts_jsmith.json&quot;, &quot;rb&quot;).read()).hexdigest(),
+            &quot;collected_by&quot;: &quot;analyst_doe&quot;,
+            &quot;collection_method&quot;: &quot;Microsoft Purview export&quot;
+        }
+    ]
+}
+
+with open(f&quot;evidence_log_{evidence_log['case_id']}.json&quot;, &quot;w&quot;) as f:
+    json.dump(evidence_log, f, indent=2)</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>Insider Threat</strong></td>
+<td>Risk posed by individuals with legitimate access who misuse it for unauthorized purposes</td>
+</tr>
+<tr>
+<td><strong>Data Exfiltration</strong></td>
+<td>Unauthorized transfer of data outside the organization via email, USB, cloud, or other channels</td>
+</tr>
+<tr>
+<td><strong>DLP</strong></td>
+<td>Data Loss Prevention — technology monitoring and blocking unauthorized data transfers based on content policies</td>
+</tr>
+<tr>
+<td><strong>Notice Period Monitoring</strong></td>
+<td>Enhanced surveillance of departing employees during their resignation-to-departure window</td>
+</tr>
+<tr>
+<td><strong>Chain of Custody</strong></td>
+<td>Documented evidence handling procedures ensuring forensic integrity for potential legal proceedings</td>
+</tr>
+<tr>
+<td><strong>Need-to-Know Violation</strong></td>
+<td>Accessing information or systems beyond what is required for an employee&#39;s role or current tasks</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>Microsoft Purview (formerly DLP)</strong>: Data classification and loss prevention platform monitoring endpoints, email, and cloud storage</li>
+<li><strong>Splunk UBA</strong>: User behavior analytics detecting insider threat patterns through ML-based anomaly detection</li>
+<li><strong>Forcepoint Insider Threat</strong>: Dedicated insider threat detection platform with behavioral indicators and risk scoring</li>
+<li><strong>DTEX InTERCEPT</strong>: Endpoint-based insider threat detection focusing on user activity metadata collection</li>
+<li><strong>Code42 Incydr</strong>: Data risk detection platform specializing in file exfiltration monitoring across endpoints and cloud</li>
+</ul>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<ul>
+<li><strong>Departing Employee</strong>: Bulk download of customer lists and product roadmaps during two-week notice period</li>
+<li><strong>Disgruntled Employee</strong>: After negative performance review, employee accesses executive salary data outside their role</li>
+<li><strong>Contractor Overreach</strong>: External consultant accessing systems beyond contracted scope, downloading source code</li>
+<li><strong>Account Misuse</strong>: Employee sharing credentials with unauthorized third party for competitive intelligence</li>
+<li><strong>Sabotage Indicator</strong>: IT admin creating backdoor accounts and modifying system configurations before departure</li>
+</ul>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>INSIDER THREAT INVESTIGATION REPORT — IT-2024-0089
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+Subject:      jsmith (Financial Analyst, Finance Dept)
+Period:       2024-03-01 to 2024-03-15
+Status:       Employee resigned 2024-03-15, last day 2024-03-29
+
+Key Findings:
+  [HIGH]  3,847 files downloaded from SharePoint (12.4 GB) — 10x peer average
+  [HIGH]  USB device connected 14 times during notice period (0 times prior month)
+  [HIGH]  187 emails with attachments sent to personal Gmail
+  [MEDIUM] After-hours activity increased 340% during notice period
+  [MEDIUM] Accessed HR salary database 3 times (not authorized for role)
+
+Timeline:
+  Mar 01-14:  Normal activity baseline (avg 150 events/day)
+  Mar 15:     Resignation submitted (activity spike to 890 events)
+  Mar 16-17:  Weekend access — 2,100 SharePoint downloads
+  Mar 18:     USB device first connected, DLP alert triggered
+
+Evidence Collected:   4 items (SHA-256 verified, chain of custody documented)
+Recommendation:       Immediate access revocation recommended
+                      Evidence package prepared for Legal review</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/soc-operations">SOC operations</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>investigating-insider-threat-indicators</code></li>
+<li>MITRE ATT&amp;CK: T1078, T1685.002, T1685.005, T1566, T1048</li>
+<li>NIST CSF: DE.CM-01, DE.AE-02, RS.MA-01, DE.AE-06</li>
+<li>Tools: <a href="/wiki/security-tools#t-microsoft-purview-formerly-dlp">Microsoft Purview (formerly DLP)</a>, <a href="/wiki/security-tools#t-splunk-uba">Splunk UBA</a>, <a href="/wiki/security-tools#t-forcepoint-insider-threat">Forcepoint Insider Threat</a>, <a href="/wiki/security-tools#t-dtex-intercept">DTEX InTERCEPT</a>, <a href="/wiki/security-tools#t-code42-incydr">Code42 Incydr</a></li>
+<li><a href="/skills/investigating-insider-threat-indicators/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/detecting-insider-data-exfiltration-via-dlp">Detecting Insider Data Exfiltration via DLP</a></li><li><a href="/wiki/guides/performing-user-behavior-analytics">Performing User Behavior Analytics</a></li><li><a href="/wiki/guides/detecting-insider-threat-behaviors">Detecting Insider Threat Behaviors</a></li><li><a href="/wiki/guides/detecting-insider-threat-with-ueba">Detecting Insider Threat with UEBA</a></li><li><a href="/wiki/guides/performing-insider-threat-investigation">Performing Insider Threat Investigation</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

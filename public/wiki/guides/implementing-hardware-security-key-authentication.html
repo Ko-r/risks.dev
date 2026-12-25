@@ -1,0 +1,266 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Implementing Hardware Security Key Authentication | risks.dev</title>
+<meta name="description" content="Builds a FIDO2/WebAuthn relying party server with the python-fido2 library, covering registration and authentication ceremonies, YubiKey enrollment,...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/implementing-hardware-security-key-authentication">
+<meta property="og:title" content="Implementing Hardware Security Key Authentication | risks.dev">
+<meta property="og:description" content="Builds a FIDO2/WebAuthn relying party server with the python-fido2 library, covering registration and authentication ceremonies, YubiKey enrollment,...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/implementing-hardware-security-key-authentication">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/identity-access-management">Identity access management</a></nav>
+<h1>Implementing Hardware Security Key Authentication</h1>
+<p class="lead">Builds a FIDO2/WebAuthn relying party server with the python-fido2 library, covering registration and authentication ceremonies, YubiKey enrollment, resident key (discoverable credential/passkey) workflows, and user verification policies. Use when implementing phishing-resistant MFA with hardware security keys, building a WebAuthn relying party, enrolling YubiKeys for a workforce, or migrating password-based authentication to passkeys.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>Deploying phishing-resistant multi-factor authentication (MFA) using FIDO2 hardware security keys for high-value accounts (administrators, developers, privileged users)</li>
+<li>Building a WebAuthn relying party server that supports both roaming authenticators (USB/NFC security keys) and platform authenticators (Windows Hello, Touch ID, Android biometrics)</li>
+<li>Migrating an existing password-based authentication system to support passkeys (discoverable credentials) as a primary or secondary authentication factor</li>
+<li>Enrolling YubiKey devices for an organization&#39;s workforce, including PIN setup, credential registration, and backup key provisioning</li>
+<li>Implementing passwordless authentication flows that comply with NIST SP 800-63B AAL3 (authenticator assurance level 3) requirements</li>
+</ul>
+<p><strong>Do not use</strong> without HTTPS in production (WebAuthn requires a secure origin), for systems where users cannot physically access a USB/NFC port, or as the sole authentication factor without a recovery mechanism for lost keys.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Python 3.10+ with <code>fido2</code> (python-fido2 &gt;= 2.0.0), <code>flask</code>, and <code>cryptography</code> libraries installed</li>
+<li>HTTPS-enabled web server (WebAuthn API requires secure context; localhost is exempt for development)</li>
+<li>FIDO2-compatible hardware security key (YubiKey 5 Series, SoloKeys, Titan Security Key) or platform authenticator</li>
+<li>Modern web browser supporting the WebAuthn API (Chrome 67+, Firefox 60+, Safari 14+, Edge 79+)</li>
+<li>Understanding of public key cryptography, challenge-response protocols, and HTTP session management</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-relying-party-server-configuration">Step 1: Relying Party Server Configuration</h3>
+<p>Configure the WebAuthn relying party (RP) identity and server:</p>
+<ul>
+<li><strong>Define RP identity</strong>: Create a <code>PublicKeyCredentialRpEntity</code> with the relying party name (display name shown to users) and RP ID (the effective domain of the application). The RP ID must be a registrable domain suffix of the origin -- for example, <code>example.com</code> is valid for <code>https://auth.example.com</code> but <code>other.com</code> is not.</li>
+<li><strong>Initialize Fido2Server</strong>: Instantiate the <code>Fido2Server</code> class from the python-fido2 library with the RP entity. The server handles challenge generation, attestation verification, and assertion validation.</li>
+<li><strong>Configure attestation preference</strong>: Set the attestation conveyance preference to control whether the server requests proof of the authenticator&#39;s identity:<ul>
+<li><code>none</code>: No attestation requested (simplest, recommended for most deployments)</li>
+<li><code>indirect</code>: Attestation may be provided but CA may anonymize it</li>
+<li><code>direct</code>: Full attestation chain from the authenticator&#39;s manufacturer</li>
+<li><code>enterprise</code>: Device-identifying attestation for managed environments</li>
+</ul>
+</li>
+<li><strong>Session management</strong>: Configure server-side sessions to store WebAuthn state between the begin and complete phases of registration/authentication ceremonies. Use secure, httponly cookies with SameSite=Strict.</li>
+<li><strong>Credential storage</strong>: Design the database schema to store credential records: <code>credential_id</code> (binary), <code>public_key</code> (COSE key), <code>sign_count</code> (uint32 for clone detection), <code>user_id</code>, <code>created_at</code>, <code>last_used</code>, <code>display_name</code>, and <code>transports</code> (USB, NFC, BLE, internal).</li>
+</ul>
+<h3 id="s-step-2-registration-ceremony-credential-creation">Step 2: Registration Ceremony (Credential Creation)</h3>
+<p>Implement the WebAuthn registration flow to create new credentials:</p>
+<ul>
+<li><strong>Begin registration</strong>: Call <code>server.register_begin()</code> with the user entity (<code>PublicKeyCredentialUserEntity</code> containing user ID, username, and display name), the list of existing credentials for the user (to prevent duplicate registration), and options for <code>user_verification</code> and <code>authenticator_attachment</code>.</li>
+<li><strong>Authenticator selection criteria</strong>:<ul>
+<li><code>authenticator_attachment: cross-platform</code> restricts to roaming authenticators (USB/NFC keys)</li>
+<li><code>authenticator_attachment: platform</code> restricts to built-in authenticators (Touch ID, Windows Hello)</li>
+<li>Omitting this field allows both types</li>
+<li><code>resident_key: required</code> forces creation of a discoverable credential (passkey) stored on the authenticator</li>
+<li><code>user_verification: required</code> enforces PIN or biometric verification on the authenticator</li>
+</ul>
+</li>
+<li><strong>Client-side ceremony</strong>: The browser calls <code>navigator.credentials.create()</code> with the options from the server. The authenticator generates a new key pair, stores the private key in its secure element, and returns the public key, credential ID, attestation object, and client data JSON.</li>
+<li><strong>Complete registration</strong>: Call <code>server.register_complete()</code> with the saved state and the client response. The server verifies the attestation signature, extracts the credential public key and ID, and returns <code>AuthenticatorData</code> containing the credential data to store.</li>
+<li><strong>Store credential</strong>: Persist the <code>credential_data</code> (contains <code>credential_id</code>, <code>public_key</code> as COSE key, and <code>sign_count</code>) to the database associated with the user account.</li>
+</ul>
+<h3 id="s-step-3-authentication-ceremony-assertion">Step 3: Authentication Ceremony (Assertion)</h3>
+<p>Implement the WebAuthn authentication flow to verify credentials:</p>
+<ul>
+<li><strong>Begin authentication</strong>: Call <code>server.authenticate_begin()</code> with the list of registered credentials for the user (or omit for discoverable credential flows where the authenticator identifies the user). Set <code>user_verification</code> based on the assurance level required.</li>
+<li><strong>Client-side assertion</strong>: The browser calls <code>navigator.credentials.get()</code> with the server options. The authenticator locates the matching credential, performs user verification if required, increments the signature counter, and signs the challenge with the private key.</li>
+<li><strong>Complete authentication</strong>: Call <code>server.authenticate_complete()</code> with the saved state, registered credentials, and the client response. The server verifies the assertion signature against the stored public key and validates the signature counter has incremented (clone detection).</li>
+<li><strong>Update sign count</strong>: After successful authentication, update the stored <code>sign_count</code> for the credential. If the new sign count is not greater than the stored value, the key may have been cloned -- flag this as a security event.</li>
+<li><strong>Discoverable credential flow</strong>: For passwordless authentication, the user does not need to enter a username first. The authenticator presents all discoverable credentials for the RP ID, and the selected credential&#39;s <code>userHandle</code> identifies the user.</li>
+</ul>
+<h3 id="s-step-4-yubikey-enrollment-and-management">Step 4: YubiKey Enrollment and Management</h3>
+<p>Implement organizational YubiKey provisioning workflows:</p>
+<ul>
+<li><strong>PIN initialization</strong>: Before first use, a YubiKey requires a FIDO2 PIN (minimum 4 characters, 8 retries before lockout). Guide users through PIN setup using the Yubico Authenticator application or programmatically via the CTAP2 <code>clientPin</code> command.</li>
+<li><strong>Primary key enrollment</strong>: Register the user&#39;s primary YubiKey with their account. Store the credential with a user-friendly label (e.g., &quot;USB-A YubiKey - Office&quot;) and the authenticator&#39;s AAGUID for device identification.</li>
+<li><strong>Backup key enrollment</strong>: Require users to register at least two security keys. The backup key should be stored separately (home, safety deposit box). Both keys must be registered to the same account so either can authenticate.</li>
+<li><strong>Key attestation verification</strong>: For enterprise deployments, verify the attestation certificate chain to confirm the key is a genuine YubiKey from Yubico. Compare the AAGUID against Yubico&#39;s published values to identify the exact model.</li>
+<li><strong>Key lifecycle management</strong>: Implement administrative functions to list a user&#39;s registered keys, revoke compromised keys, force re-enrollment, and audit key usage patterns (last authentication time, total authentications).</li>
+</ul>
+<h3 id="s-step-5-passkey-migration-strategy">Step 5: Passkey Migration Strategy</h3>
+<p>Plan and execute migration from passwords to passkeys:</p>
+<ul>
+<li><strong>Phased rollout</strong>: Begin with voluntary passkey enrollment alongside existing password authentication. Track adoption metrics (percentage of users with passkeys, percentage of logins using passkeys vs. passwords).</li>
+<li><strong>Credential upgrade flow</strong>: When a user authenticates with a password, prompt them to register a passkey. Present the WebAuthn registration dialog immediately after successful password login to minimize friction.</li>
+<li><strong>Cross-device passkeys</strong>: Support synced passkeys (passkeys stored in platform credential managers like iCloud Keychain, Google Password Manager, or 1Password) for users who do not have hardware security keys. These provide phishing resistance without requiring dedicated hardware.</li>
+<li><strong>Account recovery</strong>: Design recovery flows for users who lose all their security keys:<ul>
+<li>Recovery codes generated at enrollment time (printed, stored in password manager)</li>
+<li>Supervised re-enrollment by an administrator after identity verification</li>
+<li>Temporary time-limited password login with mandatory key re-enrollment</li>
+<li>Never allow recovery via email or SMS alone, as these defeat the phishing resistance</li>
+</ul>
+</li>
+<li><strong>Password deprecation timeline</strong>: After passkey adoption exceeds the target threshold, enforce passkey-only authentication for high-privilege accounts first, then expand to all accounts. Maintain password as a fallback during the transition window.</li>
+<li><strong>Monitoring and metrics</strong>: Track registration success rates, authentication failure rates (wrong key, timeout, cancelled), mean time to authenticate, and the ratio of passkey to password logins.</li>
+</ul>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>FIDO2</strong></td>
+<td>An umbrella term for the combination of the W3C WebAuthn API and the FIDO Alliance CTAP2 protocol, enabling passwordless and phishing-resistant authentication using public key cryptography</td>
+</tr>
+<tr>
+<td><strong>WebAuthn</strong></td>
+<td>The W3C Web Authentication API that allows web applications to create and use public key credentials via <code>navigator.credentials.create()</code> (registration) and <code>navigator.credentials.get()</code> (authentication)</td>
+</tr>
+<tr>
+<td><strong>CTAP2</strong></td>
+<td>Client to Authenticator Protocol version 2; the protocol used by the browser (client) to communicate with external authenticators over USB, NFC, or BLE</td>
+</tr>
+<tr>
+<td><strong>Relying Party (RP)</strong></td>
+<td>The web application or service that requests authentication; identified by its RP ID (a domain) and RP name (display string)</td>
+</tr>
+<tr>
+<td><strong>Discoverable Credential (Passkey)</strong></td>
+<td>A credential stored on the authenticator that can be enumerated without the RP providing a credential ID, enabling username-less authentication flows</td>
+</tr>
+<tr>
+<td><strong>Attestation</strong></td>
+<td>Cryptographic proof from the authenticator about its identity and properties; used by the RP to verify the authenticator model and manufacturer</td>
+</tr>
+<tr>
+<td><strong>AAGUID</strong></td>
+<td>Authenticator Attestation Globally Unique Identifier; a 128-bit value identifying the authenticator model (e.g., all YubiKey 5 NFC devices share the same AAGUID)</td>
+</tr>
+<tr>
+<td><strong>Sign Count</strong></td>
+<td>A monotonically increasing counter maintained by the authenticator and included in each assertion; used by the RP to detect cloned authenticators</td>
+</tr>
+<tr>
+<td><strong>User Verification (UV)</strong></td>
+<td>Local authentication on the authenticator itself (PIN, fingerprint, face recognition) that proves the person holding the authenticator is the legitimate owner</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>python-fido2</strong>: Yubico&#39;s official Python library (v2.0+) providing <code>Fido2Server</code> for relying party implementation and <code>CtapHidDevice</code>/<code>Fido2Client</code> for direct authenticator communication over USB</li>
+<li><strong>YubiKey 5 Series</strong>: Yubico hardware security keys supporting FIDO2/CTAP2, U2F, PIV, OpenPGP, and OTP; available in USB-A, USB-C, NFC, and Nano form factors</li>
+<li><strong>py_webauthn</strong>: Duo Labs&#39; Python WebAuthn library providing <code>generate_registration_options()</code>, <code>verify_registration_response()</code>, <code>generate_authentication_options()</code>, and <code>verify_authentication_response()</code> functions</li>
+<li><strong>Yubico Authenticator</strong>: Desktop and mobile application for managing YubiKey FIDO2 credentials, setting PINs, and viewing registered accounts</li>
+<li><strong>WebAuthn.io / demo.yubico.com</strong>: Online testing tools for verifying WebAuthn registration and authentication flows against real authenticators</li>
+</ul>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<h3 id="s-scenario-deploying-fido2-mfa-for-a-development-team">Scenario: Deploying FIDO2 MFA for a Development Team</h3>
+<p><strong>Context</strong>: A software company wants to replace TOTP-based MFA with hardware security keys for its 50-person development team. Developers have root access to production infrastructure and are high-value targets for phishing attacks. The company has standardized on YubiKey 5 NFC.</p>
+<p><strong>Approach</strong>:</p>
+<ol>
+<li>Provision YubiKey 5 NFC keys (2 per developer: primary + backup) and distribute in tamper-evident packaging with initial PIN setup instructions</li>
+<li>Deploy the WebAuthn relying party server integrated with the company&#39;s SSO (OAuth 2.0 / OpenID Connect) provider, configured with <code>authenticator_attachment: cross-platform</code> and <code>user_verification: required</code></li>
+<li>Run enrollment sessions where each developer registers both keys to their account, with attestation verification confirming genuine YubiKey 5 NFC AAGUIDs</li>
+<li>Configure the SSO provider to require FIDO2 as the second factor for all developer accounts, with a 30-day grace period where TOTP remains available</li>
+<li>Implement a self-service portal for key management: view registered keys, register replacement keys, and report lost/stolen keys (which triggers immediate credential revocation and re-enrollment)</li>
+<li>After the grace period, disable TOTP for developer accounts. Monitor authentication logs for any fallback attempts and provide 1:1 support for remaining holdouts</li>
+<li>Achieve 100% FIDO2 adoption for the development team, reducing phishing risk to near-zero for production infrastructure access</li>
+</ol>
+<p><strong>Pitfalls</strong>:</p>
+<ul>
+<li>Not requiring backup key enrollment, leading to account lockouts when a single key is lost</li>
+<li>Setting <code>user_verification: discouraged</code> which allows anyone who physically possesses the key to authenticate without a PIN</li>
+<li>Forgetting to validate the sign counter, missing cloned key attacks</li>
+<li>Not supporting NFC for developers who primarily work from tablets or phones</li>
+<li>Allowing TOTP as a permanent fallback, which undermines the phishing resistance of the FIDO2 deployment</li>
+</ul>
+<h3 id="s-scenario-implementing-passwordless-login-for-a-customer-facing-application">Scenario: Implementing Passwordless Login for a Customer-Facing Application</h3>
+<p><strong>Context</strong>: An e-commerce platform wants to offer passkey-based passwordless login to its 2 million users as an alternative to passwords, reducing account takeover from credential stuffing and phishing.</p>
+<p><strong>Approach</strong>:</p>
+<ol>
+<li>Implement WebAuthn with <code>resident_key: required</code> to create discoverable credentials that enable username-less login</li>
+<li>Support both platform authenticators (Touch ID, Windows Hello, Android biometrics) and roaming authenticators (security keys) by omitting <code>authenticator_attachment</code></li>
+<li>Add a &quot;Sign in with a passkey&quot; button to the login page that triggers <code>navigator.credentials.get()</code> with an empty <code>allowCredentials</code> list, prompting the authenticator to present available passkeys</li>
+<li>After successful passkey creation, prompt users to create a passkey on a second device for redundancy</li>
+<li>Maintain password login as a fallback during the rollout period, with a persistent prompt encouraging passkey setup after each password login</li>
+<li>Track metrics: passkey registration rate (target 30% in first quarter), passkey vs. password login ratio, authentication failure rates, and account takeover incidents</li>
+<li>After 6 months, offer incentives (extended session duration, reduced CAPTCHA) for users who switch to passkey-only authentication</li>
+</ol>
+<p><strong>Pitfalls</strong>:</p>
+<ul>
+<li>Not handling the case where a user&#39;s platform authenticator (e.g., laptop Touch ID) is unavailable and they need cross-device authentication via QR code</li>
+<li>Assuming all users have biometric-capable devices; some will need to fall back to PIN-based verification</li>
+<li>Not implementing proper account recovery for users who lose access to all registered passkeys</li>
+<li>Ignoring browser compatibility gaps, particularly in older Safari versions on iOS</li>
+</ul>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>## FIDO2 Deployment Report
+
+**Application**: auth.example.com
+**RP ID**: example.com
+**Date**: 2026-03-19
+
+### Enrollment Summary
+- **Total Users**: 50
+- **Users with Primary Key**: 50 (100%)
+- **Users with Backup Key**: 47 (94%)
+- **Authenticator Models**: YubiKey 5 NFC (48), YubiKey 5C NFC (2)
+
+### Authentication Metrics (Last 30 Days)
+- **Total Authentications**: 12,847
+- **FIDO2 Authentications**: 12,203 (95.0%)
+- **TOTP Fallback**: 644 (5.0%) -- grace period active
+- **Mean Authentication Time**: 2.3 seconds
+- **Authentication Failures**: 127 (0.99%)
+  - User cancelled: 89
+  - Timeout: 23
+  - Invalid signature: 12
+  - Sign count regression (possible clone): 3
+
+### Security Events
+- **Lost Key Reports**: 2
+  - User A: primary key lost 2026-03-12, revoked, backup promoted, new backup enrolled
+  - User B: backup key damaged 2026-03-15, revoked, replacement enrolled
+
+### Credential Details
+| User | Key Label | AAGUID | Registered | Last Used | Sign Count |
+|------|-----------|--------|------------|-----------|------------|
+| alice | YubiKey Primary | 2fc0579f... | 2026-02-15 | 2026-03-19 | 847 |
+| alice | YubiKey Backup | 2fc0579f... | 2026-02-15 | 2026-03-01 | 12 |
+| bob | YubiKey Primary | 2fc0579f... | 2026-02-16 | 2026-03-19 | 631 |</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/identity-access-management">Identity access management</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>implementing-hardware-security-key-authentication</code></li>
+<li>MITRE ATT&amp;CK: T1078, T1190, T1059, T1003, T1110</li>
+<li>NIST CSF: PR.AA-01, PR.AA-02, PR.AA-05</li>
+<li>Tools: <a href="/wiki/security-tools#t-python-fido2">python-fido2</a>, <a href="/wiki/security-tools#t-yubikey-5-series">YubiKey 5 Series</a>, <a href="/wiki/security-tools#t-py-webauthn">py_webauthn</a>, <a href="/wiki/security-tools#t-yubico-authenticator">Yubico Authenticator</a>, <a href="/wiki/security-tools#t-webauthn-io-demo-yubico-com">WebAuthn.io / demo.yubico.com</a></li>
+<li><a href="/skills/implementing-hardware-security-key-authentication/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/implementing-passwordless-auth-with-microsoft-entra">Implementing Passwordless Auth with Microsoft Entra</a></li><li><a href="/wiki/guides/implementing-passwordless-authentication-with-fido2">Implementing Passwordless Authentication with FIDO2</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

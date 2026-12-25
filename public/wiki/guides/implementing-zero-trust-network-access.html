@@ -1,0 +1,363 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Implementing Zero Trust Network Access | risks.dev</title>
+<meta name="description" content="Configures Zero Trust Network Access (ZTNA) in AWS, Azure, and GCP using identity-aware proxies, micro-segmentation, and continuous verification with...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/implementing-zero-trust-network-access">
+<meta property="og:title" content="Implementing Zero Trust Network Access | risks.dev">
+<meta property="og:description" content="Configures Zero Trust Network Access (ZTNA) in AWS, Azure, and GCP using identity-aware proxies, micro-segmentation, and continuous verification with...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/implementing-zero-trust-network-access">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/cloud-security">Cloud security</a></nav>
+<h1>Implementing Zero Trust Network Access</h1>
+<p class="lead">Configures Zero Trust Network Access (ZTNA) in AWS, Azure, and GCP using identity-aware proxies, micro-segmentation, and continuous verification with conditional access policies, replacing VPN-based access with BeyondCorp-style architectures. Use when replacing VPN remote access with identity-based controls, limiting lateral movement via micro-segmentation, or exposing cloud workloads to authenticated users without public internet exposure.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 19, 2026: replaced cloud commands that don&#39;t exist or would be rejected.</p>
+</blockquote>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When replacing traditional VPN-based remote access with identity-based access controls</li>
+<li>When implementing micro-segmentation to limit lateral movement within cloud networks</li>
+<li>When compliance or security strategy requires zero trust architecture adoption</li>
+<li>When providing secure access to cloud workloads without exposing them to the public internet</li>
+<li>When building context-aware access policies based on user identity, device health, and location</li>
+</ul>
+<p><strong>Do not use</strong> as a complete replacement for network security controls (ZTNA complements but does not replace firewalls and network ACLs), for protecting internet-facing public applications (use WAF), or for IoT device access where identity-based authentication is not feasible.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Identity provider (Entra ID, Okta, Google Workspace) with MFA enforcement</li>
+<li>Cloud-native networking capabilities (AWS PrivateLink, Azure Private Link, GCP IAP)</li>
+<li>Device management solution (Intune, Jamf, CrowdStrike) for device posture assessment</li>
+<li>Service mesh or zero trust proxy (Cloudflare Access, Zscaler ZPA, or cloud-native IAP)</li>
+<li>Centralized logging for access decisions and policy enforcement</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-deploy-gcp-identity-aware-proxy-iap-for-application-access">Step 1: Deploy GCP Identity-Aware Proxy (IAP) for Application Access</h3>
+<p>Configure IAP to provide authenticated access to web applications without VPN.</p>
+<pre tabindex="0"><code># Enable IAP API
+gcloud services enable iap.googleapis.com
+
+# Google shut down the API behind gcloud iap oauth-brands and oauth-clients in March 2026,
+# so create the OAuth consent screen and client in the console instead: Google Auth Platform &gt; Clients
+
+# Enable IAP on an App Engine application
+gcloud iap web enable \
+  --resource-type=app-engine \
+  --oauth2-client-id=CLIENT_ID \
+  --oauth2-client-secret=CLIENT_SECRET
+
+# Enable IAP on a backend service (GCE/GKE)
+gcloud compute backend-services update BACKEND_SERVICE \
+  --iap=enabled,oauth2-client-id=CLIENT_ID,oauth2-client-secret=CLIENT_SECRET \
+  --global
+
+# Set IAP access policy (who can access)
+gcloud iap web add-iam-policy-binding \
+  --resource-type=app-engine \
+  --member=&quot;group:engineering@company.com&quot; \
+  --role=&quot;roles/iap.httpsResourceAccessor&quot;
+
+# Configure access levels based on device and context
+gcloud access-context-manager levels create corporate_device \
+  --title=&quot;Corporate Managed Device&quot; \
+  --basic-level-spec=level-spec.yaml \
+  --policy=POLICY_ID</code></pre>
+<h3 id="s-step-2-implement-aws-verified-access-for-zero-trust">Step 2: Implement AWS Verified Access for Zero Trust</h3>
+<p>Deploy AWS Verified Access to provide identity-based access to internal applications.</p>
+<pre tabindex="0"><code># Create a Verified Access trust provider (OIDC)
+aws ec2 create-verified-access-trust-provider \
+  --trust-provider-type user \
+  --user-trust-provider-type oidc \
+  --policy-reference-name idp \
+  --oidc-options '{
+    &quot;Issuer&quot;: &quot;https://login.microsoftonline.com/TENANT_ID/v2.0&quot;,
+    &quot;AuthorizationEndpoint&quot;: &quot;https://login.microsoftonline.com/TENANT_ID/oauth2/v2.0/authorize&quot;,
+    &quot;TokenEndpoint&quot;: &quot;https://login.microsoftonline.com/TENANT_ID/oauth2/v2.0/token&quot;,
+    &quot;UserInfoEndpoint&quot;: &quot;https://graph.microsoft.com/oidc/userinfo&quot;,
+    &quot;ClientId&quot;: &quot;CLIENT_ID&quot;,
+    &quot;ClientSecret&quot;: &quot;CLIENT_SECRET&quot;,
+    &quot;Scope&quot;: &quot;openid profile email&quot;
+  }'
+
+# Create a Verified Access instance
+aws ec2 create-verified-access-instance \
+  --description &quot;Zero Trust Access Instance&quot;
+
+# Attach trust provider to instance
+aws ec2 attach-verified-access-trust-provider \
+  --verified-access-instance-id vai-INSTANCE_ID \
+  --verified-access-trust-provider-id vatp-PROVIDER_ID
+
+# Create a Verified Access group with policy
+aws ec2 create-verified-access-group \
+  --verified-access-instance-id vai-INSTANCE_ID \
+  --policy-document 'permit(principal, action, resource)
+    when { context.idp.groups.contains(&quot;engineering&quot;) };'
+
+# Create endpoint for an internal application
+aws ec2 create-verified-access-endpoint \
+  --verified-access-group-id vag-GROUP_ID \
+  --endpoint-type load-balancer \
+  --attachment-type vpc \
+  --domain-certificate-arn arn:aws:acm:REGION:ACCOUNT:certificate/CERT_ID \
+  --application-domain app.internal.company.com \
+  --endpoint-domain-prefix app \
+  --load-balancer-options '{
+    &quot;LoadBalancerArn&quot;: &quot;arn:aws:elasticloadbalancing:REGION:ACCOUNT:loadbalancer/app/internal-app/xxx&quot;,
+    &quot;Port&quot;: 443,
+    &quot;Protocol&quot;: &quot;https&quot;,
+    &quot;SubnetIds&quot;: [&quot;subnet-xxx&quot;]
+  }'</code></pre>
+<h3 id="s-step-3-configure-azure-private-link-and-conditional-access">Step 3: Configure Azure Private Link and Conditional Access</h3>
+<p>Set up Azure Private Link for network isolation and conditional access for identity-based controls.</p>
+<pre tabindex="0"><code># Create Private Endpoint for an Azure service
+az network private-endpoint create \
+  --name app-private-endpoint \
+  --resource-group production-rg \
+  --vnet-name production-vnet \
+  --subnet private-endpoint-subnet \
+  --private-connection-resource-id /subscriptions/SUB_ID/resourceGroups/RG/providers/Microsoft.Web/sites/internal-app \
+  --group-ids sites \
+  --connection-name app-connection
+
+# Configure private DNS zone for the service
+az network private-dns zone create \
+  --resource-group production-rg \
+  --name privatelink.azurewebsites.net
+
+az network private-dns link vnet create \
+  --resource-group production-rg \
+  --zone-name privatelink.azurewebsites.net \
+  --name production-link \
+  --virtual-network production-vnet \
+  --registration-enabled false</code></pre>
+<pre tabindex="0"><code># Create Conditional Access policy requiring compliant device + MFA
+Connect-MgGraph -Scopes &quot;Policy.ReadWrite.ConditionalAccess&quot;
+
+$params = @{
+    DisplayName = &quot;Zero Trust - Require MFA and Compliant Device&quot;
+    State = &quot;enabled&quot;
+    Conditions = @{
+        Applications = @{
+            IncludeApplications = @(&quot;All&quot;)
+        }
+        Users = @{
+            IncludeUsers = @(&quot;All&quot;)
+            ExcludeGroups = @(&quot;BreakGlass-Group-ID&quot;)
+        }
+        Locations = @{
+            IncludeLocations = @(&quot;All&quot;)
+            ExcludeLocations = @(&quot;AllTrusted&quot;)
+        }
+    }
+    GrantControls = @{
+        Operator = &quot;AND&quot;
+        BuiltInControls = @(&quot;mfa&quot;, &quot;compliantDevice&quot;)
+    }
+    SessionControls = @{
+        SignInFrequency = @{
+            Value = 4
+            Type = &quot;hours&quot;
+            IsEnabled = $true
+        }
+    }
+}
+
+New-MgIdentityConditionalAccessPolicy -BodyParameter $params</code></pre>
+<h3 id="s-step-4-implement-micro-segmentation-with-network-policies">Step 4: Implement Micro-Segmentation with Network Policies</h3>
+<p>Deploy network-level micro-segmentation to complement identity-based access controls.</p>
+<pre tabindex="0"><code># AWS: Create security groups for micro-segmentation
+aws ec2 create-security-group \
+  --group-name web-tier-sg \
+  --description &quot;Web tier - only HTTPS from ALB&quot; \
+  --vpc-id vpc-PROD
+
+aws ec2 authorize-security-group-ingress \
+  --group-id sg-WEB \
+  --protocol tcp --port 443 \
+  --source-group sg-ALB
+
+aws ec2 create-security-group \
+  --group-name app-tier-sg \
+  --description &quot;App tier - only from web tier&quot;
+
+aws ec2 authorize-security-group-ingress \
+  --group-id sg-APP \
+  --protocol tcp --port 8080 \
+  --source-group sg-WEB
+
+# Kubernetes NetworkPolicy for pod-level segmentation
+cat &lt;&lt; 'EOF' | kubectl apply -f -
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: api-allow-web-only
+  namespace: production
+spec:
+  podSelector:
+    matchLabels:
+      app: api-server
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: web-frontend
+      ports:
+        - protocol: TCP
+          port: 8080
+EOF</code></pre>
+<h3 id="s-step-5-enable-continuous-verification-and-logging">Step 5: Enable Continuous Verification and Logging</h3>
+<p>Implement continuous trust verification rather than one-time authentication.</p>
+<pre tabindex="0"><code># Configure CloudWatch to monitor access decisions
+aws logs create-log-group --log-group-name /verified-access/access-logs
+
+# Enable Verified Access logging
+aws ec2 modify-verified-access-instance-logging-configuration \
+  --verified-access-instance-id vai-INSTANCE_ID \
+  --access-logs '{
+    &quot;CloudWatchLogs&quot;: {
+      &quot;Enabled&quot;: true,
+      &quot;LogGroup&quot;: &quot;/verified-access/access-logs&quot;
+    }
+  }'
+
+# Query access logs for denied requests
+aws logs start-query \
+  --log-group-name /verified-access/access-logs \
+  --start-time $(date -d &quot;24 hours ago&quot; +%s) \
+  --end-time $(date +%s) \
+  --query-string '
+    fields @timestamp, identity.user, http_request.url, decision
+    | filter decision = &quot;deny&quot;
+    | sort @timestamp desc
+    | limit 50
+  '</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Zero Trust</td>
+<td>Security model that requires strict identity verification for every person and device accessing resources, regardless of network location</td>
+</tr>
+<tr>
+<td>ZTNA</td>
+<td>Zero Trust Network Access, the technology that implements zero trust principles by providing identity-aware, context-based access to applications</td>
+</tr>
+<tr>
+<td>Identity-Aware Proxy</td>
+<td>Proxy service that verifies user identity and device context before allowing access to backend applications, replacing VPN-based access</td>
+</tr>
+<tr>
+<td>Micro-Segmentation</td>
+<td>Network security technique that creates fine-grained security zones around individual workloads or applications to limit lateral movement</td>
+</tr>
+<tr>
+<td>BeyondCorp</td>
+<td>Google&#39;s implementation of zero trust architecture that shifts access controls from the network perimeter to individual users and devices</td>
+</tr>
+<tr>
+<td>Continuous Verification</td>
+<td>Ongoing assessment of user identity, device health, and access context throughout a session rather than only at authentication time</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>GCP Identity-Aware Proxy</strong>: Google&#39;s BeyondCorp implementation providing context-aware access to web applications and VMs</li>
+<li><strong>AWS Verified Access</strong>: AWS service for zero trust access to applications based on identity and device posture verification</li>
+<li><strong>Azure Conditional Access</strong>: Microsoft&#39;s policy engine for enforcing context-based access controls based on user, device, location, and risk</li>
+<li><strong>Cloudflare Access</strong>: Cloud-delivered ZTNA solution providing identity-aware access to internal applications</li>
+<li><strong>Zscaler ZPA</strong>: Enterprise ZTNA platform replacing VPN with application-level access based on identity and context</li>
+</ul>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<h3 id="s-scenario-replacing-corporate-vpn-with-zero-trust-access-for-cloud-applications">Scenario: Replacing Corporate VPN with Zero Trust Access for Cloud Applications</h3>
+<p><strong>Context</strong>: An organization with 2,000 employees accesses 30+ internal cloud applications through a traditional VPN concentrator. VPN performance issues and security concerns drive the decision to implement ZTNA.</p>
+<p><strong>Approach</strong>:</p>
+<ol>
+<li>Inventory all applications currently accessed through VPN and classify by sensitivity</li>
+<li>Deploy GCP IAP or AWS Verified Access for web-based internal applications</li>
+<li>Configure conditional access policies requiring MFA and device compliance for all applications</li>
+<li>Implement micro-segmentation using security groups to limit lateral movement between application tiers</li>
+<li>Set up continuous verification with re-authentication every 4 hours for sensitive applications</li>
+<li>Migrate users in phases, starting with low-risk applications, monitoring access logs for issues</li>
+<li>Decommission VPN after all applications are accessible through ZTNA with full logging</li>
+</ol>
+<p><strong>Pitfalls</strong>: Not all applications support identity-aware proxy integration. Legacy thick-client applications may require agent-based ZTNA solutions instead of proxy-based approaches. Device posture assessment requires an endpoint management solution deployed to all corporate devices. Break-glass access procedures must be documented for scenarios where the identity provider is unavailable.</p>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>Zero Trust Network Access Implementation Report
+==================================================
+Organization: Acme Corp
+Implementation Date: 2026-02-23
+Applications Migrated: 24 / 30
+
+ZTNA ARCHITECTURE:
+  Identity Provider: Microsoft Entra ID
+  Access Proxy: AWS Verified Access + GCP IAP
+  Device Management: Microsoft Intune
+  MFA: FIDO2 + Authenticator App
+
+ACCESS POLICY COVERAGE:
+  Applications requiring MFA:          30 / 30 (100%)
+  Applications requiring compliant device: 24 / 30 (80%)
+  Applications with continuous verification: 18 / 30 (60%)
+  Applications with location restrictions:  12 / 30 (40%)
+
+SECURITY IMPROVEMENTS:
+  VPN-related incidents (before):      12/month
+  ZTNA-related incidents (after):       2/month
+  Mean time to detect unauthorized access: 4 min (was 2 hours)
+  Lateral movement paths eliminated:   85%
+
+MIGRATION STATUS:
+  Phase 1 (low-risk apps):     12/12 complete
+  Phase 2 (medium-risk apps):  12/12 complete
+  Phase 3 (high-risk apps):     0/6  in progress
+  VPN decommission:            Scheduled after Phase 3</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/cloud-security">Cloud security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>implementing-zero-trust-network-access</code></li>
+<li>MITRE ATT&amp;CK: T1078.004, T1530, T1537, T1580</li>
+<li>NIST CSF: PR.IR-01, ID.AM-08, GV.SC-06, DE.CM-01</li>
+<li>Tools: <a href="/wiki/security-tools#t-gcp-identity-aware-proxy">GCP Identity-Aware Proxy</a>, <a href="/wiki/security-tools#t-aws-verified-access">AWS Verified Access</a>, <a href="/wiki/security-tools#t-azure-conditional-access">Azure Conditional Access</a>, <a href="/wiki/security-tools#t-cloudflare-access">Cloudflare Access</a>, <a href="/wiki/security-tools#t-zscaler-zpa">Zscaler ZPA</a></li>
+<li><a href="/skills/implementing-zero-trust-network-access/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/implementing-zero-trust-in-cloud">Implementing Zero Trust in Cloud</a></li><li><a href="/wiki/guides/implementing-beyondcorp-zero-trust-access-model">Implementing BeyondCorp Zero Trust Access Model</a></li><li><a href="/wiki/guides/implementing-zero-trust-with-beyondcorp">Implementing Zero Trust with BeyondCorp</a></li><li><a href="/wiki/guides/configuring-identity-aware-proxy-with-google-iap">Configuring Identity-Aware Proxy with Google IAP</a></li><li><a href="/wiki/guides/implementing-zero-trust-with-hashicorp-boundary">Implementing Zero Trust with HashiCorp Boundary</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

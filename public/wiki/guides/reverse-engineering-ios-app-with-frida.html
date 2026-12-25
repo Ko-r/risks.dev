@@ -1,0 +1,273 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reverse Engineering iOS App with Frida | risks.dev</title>
+<meta name="description" content="Reverse engineers iOS applications using Frida dynamic instrumentation to understand internal logic, extract encryption keys, bypass security controls,...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/reverse-engineering-ios-app-with-frida">
+<meta property="og:title" content="Reverse Engineering iOS App with Frida | risks.dev">
+<meta property="og:description" content="Reverse engineers iOS applications using Frida dynamic instrumentation to understand internal logic, extract encryption keys, bypass security controls,...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/reverse-engineering-ios-app-with-frida">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/mobile-security">Mobile security</a></nav>
+<h1>Reverse Engineering iOS App with Frida</h1>
+<p class="lead">Reverse engineers iOS applications using Frida dynamic instrumentation to understand internal logic, extract encryption keys, bypass security controls, and discover hidden functionality without source code access. Use when performing authorized iOS penetration testing, analyzing proprietary protocols, understanding obfuscated logic, or extracting runtime secrets from iOS binaries. Activates for requests involving iOS reverse engineering, Frida iOS hooking, Objective-C/Swift method tracing, or iOS binary analysis.</p>
+<p class="notice"><strong>Authorized testing only.</strong> This guide covers attack or security testing techniques. Use it only on systems you own or have written permission to test.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-pitfalls">Common Pitfalls</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 18, 2026: corrected the frida-ios-dump install.</p>
+</blockquote>
+<h2 id="s-when-to-use">When to Use</h2>
+<p>Use this skill when:</p>
+<ul>
+<li>Analyzing iOS app internals during authorized security assessments without source code</li>
+<li>Extracting encryption keys, API secrets, or proprietary protocol details from running iOS apps</li>
+<li>Understanding obfuscated Swift/Objective-C logic through runtime method tracing</li>
+<li>Bypassing complex security mechanisms (jailbreak detection, anti-tampering, anti-debugging)</li>
+</ul>
+<p><strong>Do not use</strong> this skill for unauthorized reverse engineering that violates terms of service or intellectual property law.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Jailbroken iOS device with Frida server installed via Cydia/Sileo, or non-jailbroken device with Frida Gadget-injected IPA</li>
+<li>Python 3.10+ with <code>frida-tools</code> (<code>pip install frida-tools</code>)</li>
+<li>USB connection to iOS device</li>
+<li>class-dump or dsdump for Objective-C header extraction</li>
+<li>Hopper Disassembler or Ghidra for static binary analysis (complementary)</li>
+<li>Knowledge of Objective-C runtime and Swift name mangling</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-extract-and-analyze-the-binary">Step 1: Extract and Analyze the Binary</h3>
+<pre tabindex="0"><code># On jailbroken device, find app binary
+ssh root@&lt;device_ip&gt;
+find /var/containers/Bundle/Application/ -name &quot;TargetApp&quot; -type f
+
+# Pull decrypted binary (apps from App Store are encrypted with FairPlay)
+# Use frida-ios-dump or Clutch for decryption
+# frida-ios-dump is a script, not a PyPI package
+git clone https://github.com/AloneMonkey/frida-ios-dump.git
+(cd frida-ios-dump &amp;&amp; python3 -m pip install -r requirements.txt &amp;&amp; npm install &amp;&amp; python3 dump.py com.target.app)
+
+# Extract Objective-C class headers
+class-dump -H decrypted_binary -o headers/
+ls headers/  # Lists all class header files</code></pre>
+<h3 id="s-step-2-enumerate-classes-and-methods-at-runtime">Step 2: Enumerate Classes and Methods at Runtime</h3>
+<pre tabindex="0"><code>// enumerate_classes.js - List all loaded classes
+Java.perform(function() {});  // N/A for iOS
+
+// iOS uses ObjC runtime
+if (ObjC.available) {
+    var classes = ObjC.classes;
+    for (var className in classes) {
+        if (className.indexOf(&quot;Target&quot;) !== -1 ||
+            className.indexOf(&quot;Auth&quot;) !== -1 ||
+            className.indexOf(&quot;Crypto&quot;) !== -1) {
+            console.log(&quot;[Class] &quot; + className);
+
+            // List methods
+            var methods = classes[className].$ownMethods;
+            for (var i = 0; i &lt; methods.length; i++) {
+                console.log(&quot;  [Method] &quot; + methods[i]);
+            }
+        }
+    }
+}</code></pre>
+<pre tabindex="0"><code>frida -U -n TargetApp -l enumerate_classes.js</code></pre>
+<h3 id="s-step-3-trace-method-calls-with-frida-trace">Step 3: Trace Method Calls with frida-trace</h3>
+<pre tabindex="0"><code># Trace all methods of a class
+frida-trace -U -n TargetApp -m &quot;*[TargetAuth *]&quot;
+
+# Trace specific patterns
+frida-trace -U -n TargetApp -m &quot;*[*Crypto* *]&quot;
+frida-trace -U -n TargetApp -m &quot;*[*KeyChain* *]&quot;
+frida-trace -U -n TargetApp -m &quot;*[*Token* *]&quot;
+
+# Trace Swift methods (mangled names)
+frida-trace -U -n TargetApp -m &quot;*[*$s*Auth*]&quot;</code></pre>
+<h3 id="s-step-4-hook-and-modify-method-behavior">Step 4: Hook and Modify Method Behavior</h3>
+<pre tabindex="0"><code>// hook_auth.js - Intercept authentication logic
+if (ObjC.available) {
+    // Hook Objective-C method
+    var AuthManager = ObjC.classes.AuthManager;
+    if (AuthManager) {
+        Interceptor.attach(AuthManager[&quot;- validateToken:&quot;].implementation, {
+            onEnter: function(args) {
+                // args[0] = self, args[1] = selector, args[2+] = method args
+                var token = new ObjC.Object(args[2]);
+                console.log(&quot;[Auth] validateToken called with: &quot; + token.toString());
+            },
+            onLeave: function(retval) {
+                console.log(&quot;[Auth] validateToken returned: &quot; + retval);
+                // Optionally modify return value
+                // retval.replace(ptr(1));  // Force return true
+            }
+        });
+    }
+
+    // Hook CommonCrypto for encryption analysis
+    var CCCrypt = Module.findExportByName(&quot;libcommonCrypto.dylib&quot;, &quot;CCCrypt&quot;);
+    if (CCCrypt) {
+        Interceptor.attach(CCCrypt, {
+            onEnter: function(args) {
+                this.operation = args[0].toInt32();  // 0=encrypt, 1=decrypt
+                this.algorithm = args[1].toInt32();  // 0=AES128, 1=DES, 2=3DES
+                this.keyLength = args[4].toInt32();
+                this.key = Memory.readByteArray(args[3], this.keyLength);
+                console.log(&quot;[CCCrypt] Op:&quot; + (this.operation === 0 ? &quot;Encrypt&quot; : &quot;Decrypt&quot;));
+                console.log(&quot;[CCCrypt] Key: &quot; + hexify(this.key));
+            },
+            onLeave: function(retval) {
+                console.log(&quot;[CCCrypt] Status: &quot; + retval);
+            }
+        });
+    }
+}
+
+function hexify(buffer) {
+    var bytes = new Uint8Array(buffer);
+    var hex = [];
+    for (var i = 0; i &lt; bytes.length; i++) {
+        hex.push((&quot;0&quot; + bytes[i].toString(16)).slice(-2));
+    }
+    return hex.join(&quot;&quot;);
+}</code></pre>
+<h3 id="s-step-5-analyze-swift-code">Step 5: Analyze Swift Code</h3>
+<pre tabindex="0"><code>// swift_analysis.js - Hook Swift methods
+// Swift methods use name mangling: $s&lt;module&gt;&lt;class&gt;&lt;method&gt;
+// Use frida-trace to discover actual mangled names first
+
+if (ObjC.available) {
+    // Swift classes that inherit from NSObject are accessible via ObjC runtime
+    var swiftClasses = Object.keys(ObjC.classes).filter(function(name) {
+        return name.indexOf(&quot;_TtC&quot;) === 0 || name.indexOf(&quot;TargetApp.&quot;) !== -1;
+    });
+
+    swiftClasses.forEach(function(className) {
+        console.log(&quot;[Swift] &quot; + className);
+        var methods = ObjC.classes[className].$ownMethods;
+        methods.forEach(function(method) {
+            console.log(&quot;  &quot; + method);
+        });
+    });
+}
+
+// For pure Swift (non-ObjC-bridged), use Module.enumerateExports
+Module.enumerateExports(&quot;TargetApp&quot;, {
+    onMatch: function(exp) {
+        if (exp.name.indexOf(&quot;Auth&quot;) !== -1 || exp.name.indexOf(&quot;Crypto&quot;) !== -1) {
+            console.log(&quot;[Export] &quot; + exp.name + &quot; @ &quot; + exp.address);
+        }
+    },
+    onComplete: function() {}
+});</code></pre>
+<h3 id="s-step-6-extract-secrets-and-proprietary-data">Step 6: Extract Secrets and Proprietary Data</h3>
+<pre tabindex="0"><code>// extract_secrets.js
+if (ObjC.available) {
+    // Hook NSUserDefaults
+    var NSUserDefaults = ObjC.classes.NSUserDefaults;
+    Interceptor.attach(NSUserDefaults[&quot;- objectForKey:&quot;].implementation, {
+        onEnter: function(args) {
+            this.key = new ObjC.Object(args[2]).toString();
+        },
+        onLeave: function(retval) {
+            if (retval.isNull()) return;
+            var value = new ObjC.Object(retval);
+            console.log(&quot;[NSUserDefaults] &quot; + this.key + &quot; = &quot; + value.toString());
+        }
+    });
+
+    // Hook Keychain access
+    var SecItemCopyMatching = Module.findExportByName(&quot;Security&quot;, &quot;SecItemCopyMatching&quot;);
+    Interceptor.attach(SecItemCopyMatching, {
+        onEnter: function(args) {
+            var query = new ObjC.Object(args[0]);
+            console.log(&quot;[Keychain] Query: &quot; + query.toString());
+        },
+        onLeave: function(retval) {
+            console.log(&quot;[Keychain] Result: &quot; + retval);
+        }
+    });
+}</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>Objective-C Runtime</strong></td>
+<td>Dynamic runtime enabling method dispatch, class introspection, and method swizzling at runtime</td>
+</tr>
+<tr>
+<td><strong>Swift Name Mangling</strong></td>
+<td>Compiler-applied encoding of Swift function signatures into linker-compatible symbol names</td>
+</tr>
+<tr>
+<td><strong>FairPlay DRM</strong></td>
+<td>Apple&#39;s encryption applied to App Store binaries; must be decrypted before static analysis</td>
+</tr>
+<tr>
+<td><strong>class-dump</strong></td>
+<td>Tool extracting Objective-C class declarations from Mach-O binaries for header-level analysis</td>
+</tr>
+<tr>
+<td><strong>CommonCrypto</strong></td>
+<td>Apple&#39;s C-level cryptographic library; primary target for encryption key extraction via Frida hooks</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>Frida</strong>: Dynamic instrumentation framework for iOS runtime hooking and method interception</li>
+<li><strong>frida-trace</strong>: Automated tracing utility that generates handler stubs for matched methods</li>
+<li><strong>frida-ios-dump</strong>: Tool for decrypting FairPlay-protected iOS apps via memory dumping</li>
+<li><strong>class-dump / dsdump</strong>: Objective-C header extraction from Mach-O binaries</li>
+<li><strong>Ghidra</strong>: NSA&#39;s reverse engineering framework for static ARM64 binary analysis of iOS apps</li>
+</ul>
+<h2 id="s-common-pitfalls">Common Pitfalls</h2>
+<ul>
+<li><strong>FairPlay encryption</strong>: Apps downloaded from the App Store are encrypted. You must decrypt before static analysis. Use frida-ios-dump on a jailbroken device.</li>
+<li><strong>Swift-only classes</strong>: Pure Swift classes without <code>@objc</code> annotation are not visible through <code>ObjC.classes</code>. Use <code>Module.enumerateExports()</code> instead.</li>
+<li><strong>Stripped binaries</strong>: Release builds strip debug symbols. Combine frida-trace with class-dump output for effective analysis.</li>
+<li><strong>Anti-Frida measures</strong>: Sophisticated apps check for Frida artifacts (frida-server process, Frida agent strings in memory, injected libraries in dyld). Use stealthy Frida builds or Frida Gadget injection.</li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/mobile-security">Mobile security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>reverse-engineering-ios-app-with-frida</code></li>
+<li>MITRE ATT&amp;CK: T1059, T1056, T1036, T1078, T1573</li>
+<li>NIST CSF: PR.PS-01, PR.AA-05, ID.RA-01, DE.CM-09</li>
+<li>Tools: <a href="/wiki/security-tools#t-frida">Frida</a>, <a href="/wiki/security-tools#t-frida-trace">frida-trace</a>, <a href="/wiki/security-tools#t-frida-ios-dump">frida-ios-dump</a>, <a href="/wiki/security-tools#t-class-dump-dsdump">class-dump / dsdump</a>, <a href="/wiki/security-tools#t-ghidra">Ghidra</a></li>
+<li><a href="/skills/reverse-engineering-ios-app-with-frida/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/analyzing-ios-app-security-with-objection">Analyzing iOS App Security with Objection</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/performing-dynamic-analysis-of-android-app">Performing Dynamic Analysis of Android App</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/performing-mobile-app-certificate-pinning-bypass">Performing Mobile App Certificate Pinning Bypass</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/performing-ios-app-security-assessment">Performing iOS App Security Assessment</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/detecting-mobile-malware-behavior">Detecting Mobile Malware Behavior</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

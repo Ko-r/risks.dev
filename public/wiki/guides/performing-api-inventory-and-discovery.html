@@ -1,0 +1,455 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Performing API Inventory and Discovery | risks.dev</title>
+<meta name="description" content="Performs API inventory and discovery to identify all API endpoints in an organization's environment including documented, undocumented, shadow, zombie,...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/performing-api-inventory-and-discovery">
+<meta property="og:title" content="Performing API Inventory and Discovery | risks.dev">
+<meta property="og:description" content="Performs API inventory and discovery to identify all API endpoints in an organization's environment including documented, undocumented, shadow, zombie,...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/performing-api-inventory-and-discovery">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/api-security">API security</a></nav>
+<h1>Performing API Inventory and Discovery</h1>
+<p class="lead">Performs API inventory and discovery to identify all API endpoints in an organization's environment including documented, undocumented, shadow, zombie, and deprecated APIs. The tester uses passive traffic analysis, active scanning, DNS enumeration, JavaScript analysis, and cloud resource inventory to build a comprehensive API catalog. Maps to OWASP API9:2023 Improper Inventory Management. Activates for requests involving API discovery, shadow API detection, API inventory audit, or attack surface mapping.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>Mapping the complete API attack surface of an organization before a security assessment</li>
+<li>Identifying shadow APIs deployed by development teams without security review</li>
+<li>Discovering deprecated or zombie API versions that remain accessible but unmaintained</li>
+<li>Finding undocumented API endpoints exposed through mobile applications, SPAs, or microservices</li>
+<li>Building an API inventory for compliance requirements (PCI-DSS, SOC2, GDPR)</li>
+</ul>
+<p><strong>Do not use</strong> without written authorization. API discovery involves scanning network infrastructure and analyzing traffic.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Written authorization specifying the target domains and network ranges</li>
+<li>Passive traffic capture capability (network tap, proxy, or cloud traffic mirroring)</li>
+<li>Active scanning tools: Amass, subfinder, httpx, and nuclei</li>
+<li>JavaScript analysis tools: LinkFinder, JS-Miner, or custom parsers</li>
+<li>Access to cloud console (AWS, Azure, GCP) for API gateway inventory</li>
+<li>Burp Suite Professional for passive API endpoint discovery</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-passive-api-discovery-from-traffic-analysis">Step 1: Passive API Discovery from Traffic Analysis</h3>
+<pre tabindex="0"><code>import re
+import json
+from collections import defaultdict
+
+# Parse HAR file from browser developer tools or proxy
+def analyze_har_for_apis(har_file_path):
+    &quot;&quot;&quot;Extract API endpoints from HTTP Archive (HAR) file.&quot;&quot;&quot;
+    with open(har_file_path) as f:
+        har = json.load(f)
+
+    api_endpoints = defaultdict(lambda: {
+        &quot;methods&quot;: set(), &quot;content_types&quot;: set(),
+        &quot;auth_types&quot;: set(), &quot;count&quot;: 0
+    })
+
+    for entry in har[&quot;log&quot;][&quot;entries&quot;]:
+        url = entry[&quot;request&quot;][&quot;url&quot;]
+        method = entry[&quot;request&quot;][&quot;method&quot;]
+
+        # Identify API patterns
+        api_patterns = [
+            r'/api/', r'/v\d+/', r'/graphql', r'/rest/',
+            r'/ws/', r'/rpc/', r'/grpc', r'/json',
+        ]
+
+        if any(re.search(p, url) for p in api_patterns):
+            # Normalize the URL (remove query params and IDs)
+            normalized = re.sub(r'\?.*$', '', url)
+            normalized = re.sub(r'/\d+(/|$)', '/{id}\\1', normalized)
+            normalized = re.sub(
+                r'/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}',
+                '/{uuid}', normalized)
+
+            ep = api_endpoints[normalized]
+            ep[&quot;methods&quot;].add(method)
+            ep[&quot;count&quot;] += 1
+
+            # Detect authentication type
+            for header in entry[&quot;request&quot;][&quot;headers&quot;]:
+                name = header[&quot;name&quot;].lower()
+                if name == &quot;authorization&quot;:
+                    if &quot;bearer&quot; in header[&quot;value&quot;].lower():
+                        ep[&quot;auth_types&quot;].add(&quot;Bearer/JWT&quot;)
+                    elif &quot;basic&quot; in header[&quot;value&quot;].lower():
+                        ep[&quot;auth_types&quot;].add(&quot;Basic&quot;)
+                elif name == &quot;x-api-key&quot;:
+                    ep[&quot;auth_types&quot;].add(&quot;API Key&quot;)
+
+            # Detect content type
+            content_type = next(
+                (h[&quot;value&quot;] for h in entry[&quot;request&quot;][&quot;headers&quot;]
+                 if h[&quot;name&quot;].lower() == &quot;content-type&quot;), None)
+            if content_type:
+                ep[&quot;content_types&quot;].add(content_type.split(&quot;;&quot;)[0])
+
+    print(f&quot;Discovered {len(api_endpoints)} unique API endpoints:\n&quot;)
+    for url, info in sorted(api_endpoints.items()):
+        methods = &quot;, &quot;.join(sorted(info[&quot;methods&quot;]))
+        auth = &quot;, &quot;.join(info[&quot;auth_types&quot;]) or &quot;None&quot;
+        print(f&quot;  [{methods}] {url}&quot;)
+        print(f&quot;    Auth: {auth} | Requests: {info['count']}&quot;)
+
+    return api_endpoints</code></pre>
+<h3 id="s-step-2-active-api-endpoint-discovery">Step 2: Active API Endpoint Discovery</h3>
+<pre tabindex="0"><code># DNS enumeration for API subdomains
+amass enum -d example.com -o amass_results.txt
+subfinder -d example.com -o subfinder_results.txt
+
+# Filter for API-related subdomains
+grep -iE '(api|rest|graphql|ws|gateway|backend|internal|staging|dev|v1|v2)' \
+    amass_results.txt subfinder_results.txt | sort -u &gt; api_subdomains.txt
+
+# Check which subdomains are alive
+cat api_subdomains.txt | httpx -status-code -content-length -title \
+    -tech-detect -o live_apis.txt
+
+# Probe common API paths on each live subdomain
+cat api_subdomains.txt | while read domain; do
+    for path in /api /api/v1 /api/v2 /graphql /swagger.json /openapi.json \
+                /api-docs /docs /health /status /metrics /actuator; do
+        curl -s -o /dev/null -w &quot;%{http_code} %{url_effective}\n&quot; \
+            &quot;https://${domain}${path}&quot; 2&gt;/dev/null | grep -v &quot;^404&quot;
+    done
+done</code></pre>
+<pre tabindex="0"><code>import requests
+import concurrent.futures
+
+def discover_api_endpoints(base_domains):
+    &quot;&quot;&quot;Actively probe for API endpoints across discovered domains.&quot;&quot;&quot;
+
+    # Common API paths to test
+    API_PATHS = [
+        &quot;/api&quot;, &quot;/api/v1&quot;, &quot;/api/v2&quot;, &quot;/api/v3&quot;,
+        &quot;/graphql&quot;, &quot;/gql&quot;, &quot;/query&quot;,
+        &quot;/rest&quot;, &quot;/json&quot;, &quot;/rpc&quot;,
+        &quot;/swagger.json&quot;, &quot;/swagger/v1/swagger.json&quot;,
+        &quot;/openapi.json&quot;, &quot;/openapi.yaml&quot;, &quot;/api-docs&quot;,
+        &quot;/docs&quot;, &quot;/redoc&quot;, &quot;/explorer&quot;,
+        &quot;/.well-known/openid-configuration&quot;,
+        &quot;/health&quot;, &quot;/healthz&quot;, &quot;/ready&quot;,
+        &quot;/status&quot;, &quot;/info&quot;, &quot;/version&quot;,
+        &quot;/metrics&quot;, &quot;/prometheus&quot;,
+        &quot;/actuator&quot;, &quot;/actuator/health&quot;, &quot;/actuator/info&quot;,
+        &quot;/admin&quot;, &quot;/admin/api&quot;, &quot;/internal&quot;,
+        &quot;/debug&quot;, &quot;/debug/vars&quot;, &quot;/debug/pprof&quot;,
+        &quot;/ws&quot;, &quot;/websocket&quot;, &quot;/socket.io&quot;,
+        &quot;/grpc&quot;, &quot;/twirp&quot;,
+    ]
+
+    discovered = []
+
+    def check_endpoint(domain, path):
+        for scheme in [&quot;https&quot;, &quot;http&quot;]:
+            url = f&quot;{scheme}://{domain}{path}&quot;
+            try:
+                resp = requests.get(url, timeout=5, allow_redirects=False,
+                                  verify=False)  # TLS verification disabled for discovery; enable in production
+                if resp.status_code not in (404, 502, 503):
+                    return {
+                        &quot;url&quot;: url,
+                        &quot;status&quot;: resp.status_code,
+                        &quot;content_type&quot;: resp.headers.get(&quot;Content-Type&quot;, &quot;&quot;),
+                        &quot;server&quot;: resp.headers.get(&quot;Server&quot;, &quot;&quot;),
+                        &quot;size&quot;: len(resp.content),
+                    }
+            except requests.exceptions.RequestException:
+                pass
+        return None
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=20) as executor:
+        futures = {}
+        for domain in base_domains:
+            for path in API_PATHS:
+                future = executor.submit(check_endpoint, domain, path)
+                futures[future] = (domain, path)
+
+        for future in concurrent.futures.as_completed(futures):
+            result = future.result()
+            if result:
+                discovered.append(result)
+                print(f&quot;  [FOUND] {result['url']} -&gt; {result['status']} ({result['content_type']})&quot;)
+
+    return discovered</code></pre>
+<h3 id="s-step-3-javascript-source-analysis-for-api-endpoints">Step 3: JavaScript Source Analysis for API Endpoints</h3>
+<pre tabindex="0"><code>import re
+import requests
+
+def extract_apis_from_javascript(js_urls):
+    &quot;&quot;&quot;Extract API endpoints from JavaScript source files.&quot;&quot;&quot;
+    api_pattern = re.compile(
+        r'''(?:['&quot;`])((?:/api/|/v[0-9]+/|/graphql|/rest/)[^'&quot;`\s&lt;&gt;{}]+)(?:['&quot;`])''',
+        re.IGNORECASE
+    )
+    url_pattern = re.compile(
+        r'''(?:['&quot;`])(https?://[a-zA-Z0-9._-]+(?:\.[a-zA-Z]{2,})+(?:/[^'&quot;`\s&lt;&gt;{}]*)?)(?:['&quot;`])'''
+    )
+    fetch_pattern = re.compile(
+        r'''(?:fetch|axios|ajax|XMLHttpRequest|\.get|\.post|\.put|\.delete|\.patch)\s*\(\s*(?:['&quot;`])([^'&quot;`]+)'''
+    )
+
+    all_endpoints = set()
+
+    for js_url in js_urls:
+        try:
+            resp = requests.get(js_url, timeout=10)
+            content = resp.text
+
+            # Extract relative API paths
+            for match in api_pattern.findall(content):
+                all_endpoints.add((&quot;relative&quot;, match))
+
+            # Extract absolute URLs
+            for match in url_pattern.findall(content):
+                if any(kw in match.lower() for kw in [&quot;/api&quot;, &quot;/v1&quot;, &quot;/v2&quot;, &quot;graphql&quot;]):
+                    all_endpoints.add((&quot;absolute&quot;, match))
+
+            # Extract from fetch/axios calls
+            for match in fetch_pattern.findall(content):
+                all_endpoints.add((&quot;fetch&quot;, match))
+
+        except requests.exceptions.RequestException:
+            pass
+
+    print(f&quot;\nAPI endpoints discovered from JavaScript ({len(all_endpoints)}):&quot;)
+    for source, endpoint in sorted(all_endpoints):
+        print(f&quot;  [{source}] {endpoint}&quot;)
+
+    return all_endpoints
+
+# Find JavaScript files from the target domain
+def find_js_files(domain):
+    &quot;&quot;&quot;Discover JavaScript files from a web application.&quot;&quot;&quot;
+    resp = requests.get(f&quot;https://{domain}&quot;, timeout=10)
+    js_files = re.findall(r'src=[&quot;\']([^&quot;\']+\.js[^&quot;\']*)', resp.text)
+    full_urls = []
+    for js in js_files:
+        if js.startswith(&quot;http&quot;):
+            full_urls.append(js)
+        elif js.startswith(&quot;//&quot;):
+            full_urls.append(f&quot;https:{js}&quot;)
+        elif js.startswith(&quot;/&quot;):
+            full_urls.append(f&quot;https://{domain}{js}&quot;)
+    return full_urls</code></pre>
+<h3 id="s-step-4-cloud-api-gateway-inventory">Step 4: Cloud API Gateway Inventory</h3>
+<pre tabindex="0"><code>import boto3
+
+def inventory_aws_apis():
+    &quot;&quot;&quot;Inventory all APIs in AWS API Gateway.&quot;&quot;&quot;
+    apigw = boto3.client('apigateway')
+    apigwv2 = boto3.client('apigatewayv2')
+
+    apis = []
+
+    # REST APIs (API Gateway v1)
+    rest_apis = apigw.get_rest_apis()
+    for api in rest_apis['items']:
+        resources = apigw.get_resources(restApiId=api['id'])
+        stages = apigw.get_stages(restApiId=api['id'])
+
+        for stage in stages['item']:
+            for resource in resources['items']:
+                for method in resource.get('resourceMethods', {}).keys():
+                    apis.append({
+                        &quot;type&quot;: &quot;REST&quot;,
+                        &quot;name&quot;: api['name'],
+                        &quot;stage&quot;: stage['stageName'],
+                        &quot;path&quot;: resource['path'],
+                        &quot;method&quot;: method,
+                        &quot;url&quot;: f&quot;https://{api['id']}.execute-api.{boto3.session.Session().region_name}.amazonaws.com/{stage['stageName']}{resource['path']}&quot;,
+                        &quot;created&quot;: str(api.get('createdDate', '')),
+                    })
+
+    # HTTP APIs (API Gateway v2)
+    http_apis = apigwv2.get_apis()
+    for api in http_apis['Items']:
+        routes = apigwv2.get_routes(ApiId=api['ApiId'])
+        stages = apigwv2.get_stages(ApiId=api['ApiId'])
+
+        for route in routes['Items']:
+            apis.append({
+                &quot;type&quot;: &quot;HTTP&quot;,
+                &quot;name&quot;: api['Name'],
+                &quot;route&quot;: route['RouteKey'],
+                &quot;api_id&quot;: api['ApiId'],
+                &quot;protocol&quot;: api['ProtocolType'],
+            })
+
+    print(f&quot;\nAWS API Inventory ({len(apis)} endpoints):&quot;)
+    for api in apis:
+        print(f&quot;  [{api['type']}] {api.get('name')} - {api.get('method', '')} {api.get('path', api.get('route', ''))}&quot;)
+
+    return apis</code></pre>
+<h3 id="s-step-5-api-version-and-shadow-api-detection">Step 5: API Version and Shadow API Detection</h3>
+<pre tabindex="0"><code>def detect_shadow_and_zombie_apis(discovered_endpoints, documented_endpoints):
+    &quot;&quot;&quot;Compare discovered APIs against documented inventory.&quot;&quot;&quot;
+
+    # Normalize endpoints for comparison
+    def normalize(ep):
+        ep = re.sub(r'/v\d+/', '/vX/', ep)
+        ep = re.sub(r'/\d+', '/{id}', ep)
+        return ep.lower().rstrip('/')
+
+    documented_normalized = {normalize(ep) for ep in documented_endpoints}
+
+    shadow_apis = []  # Discovered but not documented
+    zombie_apis = []  # Old versions still accessible
+
+    for ep in discovered_endpoints:
+        normalized = normalize(ep[&quot;url&quot;])
+
+        if normalized not in documented_normalized:
+            # Check if it is an old version of a documented API
+            if re.search(r'/v[0-9]+/', ep[&quot;url&quot;]):
+                zombie_apis.append(ep)
+            else:
+                shadow_apis.append(ep)
+
+    print(f&quot;\nShadow APIs (undocumented): {len(shadow_apis)}&quot;)
+    for api in shadow_apis:
+        print(f&quot;  [SHADOW] {api['url']} -&gt; {api['status']}&quot;)
+
+    print(f&quot;\nZombie APIs (deprecated versions): {len(zombie_apis)}&quot;)
+    for api in zombie_apis:
+        print(f&quot;  [ZOMBIE] {api['url']} -&gt; {api['status']}&quot;)
+
+    # Check if zombie APIs lack security controls
+    for api in zombie_apis:
+        resp = requests.get(api[&quot;url&quot;], timeout=5)
+        if resp.status_code not in (401, 403):
+            print(f&quot;  [CRITICAL] Zombie API accessible without auth: {api['url']}&quot;)
+
+    return shadow_apis, zombie_apis</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>Shadow API</strong></td>
+<td>An API deployed by a development team without going through the official API management or security review process</td>
+</tr>
+<tr>
+<td><strong>Zombie API</strong></td>
+<td>A deprecated or old API version that remains accessible and running but is no longer maintained or monitored</td>
+</tr>
+<tr>
+<td><strong>API Inventory</strong></td>
+<td>A comprehensive catalog of all APIs in an organization including endpoint URLs, owners, versions, authentication methods, and data classifications</td>
+</tr>
+<tr>
+<td><strong>Improper Inventory Management</strong></td>
+<td>OWASP API9:2023 - failure to maintain an accurate API inventory, leading to unmonitored and unprotected API endpoints</td>
+</tr>
+<tr>
+<td><strong>Attack Surface</strong></td>
+<td>The total set of API endpoints, methods, and parameters that an attacker can potentially interact with</td>
+</tr>
+<tr>
+<td><strong>API Sprawl</strong></td>
+<td>The uncontrolled proliferation of APIs in an organization, often resulting from microservice adoption without centralized governance</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>Amass</strong>: OWASP tool for attack surface mapping through DNS enumeration, web scraping, and API discovery</li>
+<li><strong>httpx</strong>: Fast HTTP probing tool for validating discovered domains and identifying live API endpoints</li>
+<li><strong>nuclei</strong>: Template-based scanner for detecting exposed API documentation, debug endpoints, and misconfigured services</li>
+<li><strong>Swagger UI Detector</strong>: Tool for finding exposed Swagger/OpenAPI documentation endpoints across the organization</li>
+<li><strong>Akto</strong>: API security platform that discovers APIs through traffic analysis and maintains an automated inventory</li>
+</ul>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<h3 id="s-scenario-enterprise-api-attack-surface-assessment">Scenario: Enterprise API Attack Surface Assessment</h3>
+<p><strong>Context</strong>: A large enterprise has 200+ development teams using microservices. The security team suspects many undocumented APIs are exposed to the internet. A comprehensive API inventory is needed for a security audit.</p>
+<p><strong>Approach</strong>:</p>
+<ol>
+<li>DNS enumeration discovers 340 subdomains, 45 contain API-related keywords (api, rest, gateway, backend)</li>
+<li>Active probing of all subdomains with API path wordlist discovers 127 live API endpoints</li>
+<li>JavaScript analysis of the main web application reveals 34 API endpoints, 8 of which point to undocumented internal services</li>
+<li>AWS API Gateway inventory shows 67 REST APIs and 23 HTTP APIs across 12 accounts</li>
+<li>Cross-referencing against the official API catalog: 31 shadow APIs (undocumented), 14 zombie APIs (deprecated versions)</li>
+<li>3 zombie APIs have no authentication, exposing customer data through endpoints that were supposed to be decommissioned</li>
+<li>2 shadow APIs expose internal admin functions to the internet without authorization</li>
+</ol>
+<p><strong>Pitfalls</strong>:</p>
+<ul>
+<li>Only checking documented API endpoints and missing shadow APIs deployed outside the API gateway</li>
+<li>Not scanning JavaScript bundles where frontend applications hardcode API endpoint URLs</li>
+<li>Missing APIs behind non-standard ports or subpaths</li>
+<li>Not checking for multiple API versions where older versions may lack security controls</li>
+<li>Assuming all APIs go through the API gateway when some may be directly exposed</li>
+</ul>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>## API Inventory and Discovery Report
+
+**Organization**: Example Corp
+**Assessment Date**: 2024-12-15
+**Domains Scanned**: 340
+
+### Summary
+
+| Category | Count |
+|----------|-------|
+| Total APIs Discovered | 127 |
+| Documented APIs | 82 |
+| Shadow APIs (undocumented) | 31 |
+| Zombie APIs (deprecated) | 14 |
+| APIs Without Authentication | 8 |
+| APIs Exposing Sensitive Data | 5 |
+
+### Critical Findings
+
+1. **Zombie API**: api-v1.example.com/api/v1/users - Deprecated in 2022,
+   still accessible, no authentication required, returns full user data
+2. **Shadow API**: internal-tools.example.com/api/admin - Admin functions
+   exposed to internet without authorization
+3. **Exposed Documentation**: 12 Swagger UI instances accessible publicly,
+   revealing full API schema and endpoint details</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/api-security">API security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>performing-api-inventory-and-discovery</code></li>
+<li>MITRE ATT&amp;CK: T1190, T1059.007, T1552.001, T1078.004, T1530</li>
+<li>NIST CSF: PR.PS-01, ID.RA-01, PR.DS-10, DE.CM-01</li>
+<li>Tools: <a href="/wiki/security-tools#t-amass">Amass</a>, <a href="/wiki/security-tools#t-httpx">httpx</a>, <a href="/wiki/security-tools#t-nuclei">Nuclei</a>, <a href="/wiki/security-tools#t-swagger-ui-detector">Swagger UI Detector</a>, <a href="/wiki/security-tools#t-akto">Akto</a></li>
+<li><a href="/skills/performing-api-inventory-and-discovery/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/performing-privileged-account-discovery">Performing Privileged Account Discovery</a></li><li><a href="/wiki/guides/detecting-shadow-api-endpoints">Detecting Shadow API Endpoints</a></li><li><a href="/wiki/guides/implementing-api-security-posture-management">Implementing API Security Posture Management</a></li><li><a href="/wiki/guides/conducting-external-reconnaissance-with-osint">Conducting External Reconnaissance with OSINT</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/implementing-attack-path-analysis-with-xm-cyber">Implementing Attack Path Analysis with XM Cyber</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

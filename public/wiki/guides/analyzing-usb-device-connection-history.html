@@ -1,0 +1,423 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Analyzing USB Device Connection History | risks.dev</title>
+<meta name="description" content="Correlate Windows registry keys (USBSTOR, MountedDevices), Event Logs, and setupapi.dev.log to reconstruct USB device connection history,...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/analyzing-usb-device-connection-history">
+<meta property="og:title" content="Analyzing USB Device Connection History | risks.dev">
+<meta property="og:description" content="Correlate Windows registry keys (USBSTOR, MountedDevices), Event Logs, and setupapi.dev.log to reconstruct USB device connection history,...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/analyzing-usb-device-connection-history">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/digital-forensics">Digital forensics</a></nav>
+<h1>Analyzing USB Device Connection History</h1>
+<p class="lead">Correlate Windows registry keys (USBSTOR, MountedDevices), Event Logs, and setupapi.dev.log to reconstruct USB device connection history, first/last-plugged timestamps, and drive letter mappings. Use when investigating removable media usage, tracking device provenance, or building a timeline for suspected data exfiltration.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When investigating potential data exfiltration via removable storage devices</li>
+<li>During insider threat investigations to track USB device usage</li>
+<li>For compliance audits verifying removable media policy enforcement</li>
+<li>When correlating USB connections with file access and copy events</li>
+<li>For establishing a timeline of device connections during an incident</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Forensic image or extracted registry hives and event logs</li>
+<li>Access to SYSTEM, SOFTWARE, and NTUSER.DAT registry hives</li>
+<li>SetupAPI logs (setupapi.dev.log)</li>
+<li>Windows Event Logs (System, Security, DriverFrameworks-UserMode)</li>
+<li>USBDeview, USB Forensic Tracker, or RegRipper</li>
+<li>Understanding of USB device identification (VID, PID, serial number)</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-extract-usb-related-artifacts">Step 1: Extract USB-Related Artifacts</h3>
+<pre tabindex="0"><code># Mount forensic image and copy relevant artifacts
+mount -o ro,loop,offset=$((2048*512)) /cases/case-2024-001/images/evidence.dd /mnt/evidence
+
+mkdir -p /cases/case-2024-001/usb/
+
+# Registry hives
+cp /mnt/evidence/Windows/System32/config/SYSTEM /cases/case-2024-001/usb/
+cp /mnt/evidence/Windows/System32/config/SOFTWARE /cases/case-2024-001/usb/
+cp /mnt/evidence/Users/*/NTUSER.DAT /cases/case-2024-001/usb/
+
+# SetupAPI logs (first connection timestamps)
+cp /mnt/evidence/Windows/INF/setupapi.dev.log /cases/case-2024-001/usb/
+
+# Event logs
+cp /mnt/evidence/Windows/System32/winevt/Logs/System.evtx /cases/case-2024-001/usb/
+cp &quot;/mnt/evidence/Windows/System32/winevt/Logs/Microsoft-Windows-DriverFrameworks-UserMode%4Operational.evtx&quot; \
+   /cases/case-2024-001/usb/ 2&gt;/dev/null
+cp &quot;/mnt/evidence/Windows/System32/winevt/Logs/Microsoft-Windows-Partition%4Diagnostic.evtx&quot; \
+   /cases/case-2024-001/usb/ 2&gt;/dev/null</code></pre>
+<h3 id="s-step-2-parse-usbstor-registry-key">Step 2: Parse USBSTOR Registry Key</h3>
+<pre tabindex="0"><code># Extract USBSTOR entries from SYSTEM hive
+python3 &lt;&lt; 'PYEOF'
+from Registry import Registry
+import json
+
+reg = Registry.Registry(&quot;/cases/case-2024-001/usb/SYSTEM&quot;)
+
+# Find current ControlSet
+select = reg.open(&quot;Select&quot;)
+current = select.value(&quot;Current&quot;).value()
+controlset = f&quot;ControlSet{current:03d}&quot;
+
+# Parse USBSTOR
+usbstor_path = f&quot;{controlset}\\Enum\\USBSTOR&quot;
+usbstor = reg.open(usbstor_path)
+
+devices = []
+print(&quot;=== USBSTOR DEVICES ===\n&quot;)
+
+for device_class in usbstor.subkeys():
+    # Format: Disk&amp;Ven_VENDOR&amp;Prod_PRODUCT&amp;Rev_REVISION
+    class_name = device_class.name()
+    parts = class_name.split('&amp;')
+    vendor = parts[1].replace('Ven_', '') if len(parts) &gt; 1 else 'Unknown'
+    product = parts[2].replace('Prod_', '') if len(parts) &gt; 2 else 'Unknown'
+    revision = parts[3].replace('Rev_', '') if len(parts) &gt; 3 else 'Unknown'
+
+    for instance in device_class.subkeys():
+        serial = instance.name()
+        last_write = instance.timestamp()
+
+        device_info = {
+            'vendor': vendor,
+            'product': product,
+            'revision': revision,
+            'serial': serial,
+            'last_connected': str(last_write),
+        }
+
+        # Get friendly name if available
+        try:
+            friendly = instance.value(&quot;FriendlyName&quot;).value()
+            device_info['friendly_name'] = friendly
+        except:
+            pass
+
+        # Get device parameters
+        try:
+            params = instance.subkey(&quot;Device Parameters&quot;)
+            try:
+                device_info['class_guid'] = params.value(&quot;ClassGUID&quot;).value()
+            except:
+                pass
+        except:
+            pass
+
+        devices.append(device_info)
+        print(f&quot;Device: {vendor} {product}&quot;)
+        print(f&quot;  Serial: {serial}&quot;)
+        print(f&quot;  Last Connected: {last_write}&quot;)
+        print(f&quot;  Friendly Name: {device_info.get('friendly_name', 'N/A')}&quot;)
+        print()
+
+# Save results
+with open('/cases/case-2024-001/analysis/usb_devices.json', 'w') as f:
+    json.dump(devices, f, indent=2)
+
+print(f&quot;\nTotal USB storage devices found: {len(devices)}&quot;)
+PYEOF</code></pre>
+<h3 id="s-step-3-extract-drive-letter-assignments-and-user-associations">Step 3: Extract Drive Letter Assignments and User Associations</h3>
+<pre tabindex="0"><code># Parse MountedDevices from SYSTEM hive
+python3 &lt;&lt; 'PYEOF'
+from Registry import Registry
+import struct
+
+reg = Registry.Registry(&quot;/cases/case-2024-001/usb/SYSTEM&quot;)
+
+mounted = reg.open(&quot;MountedDevices&quot;)
+
+print(&quot;=== MOUNTED DEVICES (Drive Letter Assignments) ===\n&quot;)
+for value in mounted.values():
+    name = value.name()
+    data = value.value()
+
+    if name.startswith(&quot;\\DosDevices\\&quot;):
+        drive_letter = name.replace(&quot;\\DosDevices\\&quot;, &quot;&quot;)
+        if len(data) &gt; 24:
+            # USB device - contains device path string
+            try:
+                device_path = data.decode('utf-16-le').strip('\x00')
+                if 'USBSTOR' in device_path or 'USB#' in device_path:
+                    print(f&quot;  {drive_letter} -&gt; {device_path}&quot;)
+            except:
+                pass
+        else:
+            # Fixed disk - contains disk signature + offset
+            disk_sig = struct.unpack('&lt;I', data[0:4])[0]
+            offset = struct.unpack('&lt;Q', data[4:12])[0]
+            print(f&quot;  {drive_letter} -&gt; Disk Signature: 0x{disk_sig:08X}, Offset: {offset}&quot;)
+PYEOF
+
+# Parse user MountPoints2 (which user accessed which devices)
+python3 &lt;&lt; 'PYEOF'
+from Registry import Registry
+import os, glob
+
+print(&quot;\n=== USER MOUNT POINTS (MountPoints2) ===\n&quot;)
+
+for ntuser in glob.glob(&quot;/cases/case-2024-001/usb/NTUSER*.DAT&quot;):
+    try:
+        reg = Registry.Registry(ntuser)
+        mp2 = reg.open(&quot;Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\MountPoints2&quot;)
+
+        print(f&quot;User hive: {os.path.basename(ntuser)}&quot;)
+        for key in mp2.subkeys():
+            guid = key.name()
+            last_write = key.timestamp()
+            if '{' in guid:
+                print(f&quot;  Volume: {guid} | Last accessed: {last_write}&quot;)
+        print()
+    except Exception as e:
+        print(f&quot;  Error parsing {ntuser}: {e}&quot;)
+PYEOF</code></pre>
+<h3 id="s-step-4-extract-first-connection-timestamps-from-setupapi">Step 4: Extract First Connection Timestamps from SetupAPI</h3>
+<pre tabindex="0"><code># Parse setupapi.dev.log for USB device first-install timestamps
+python3 &lt;&lt; 'PYEOF'
+import re
+
+print(&quot;=== SETUPAPI USB DEVICE INSTALLATIONS ===\n&quot;)
+
+with open('/cases/case-2024-001/usb/setupapi.dev.log', 'r', errors='ignore') as f:
+    content = f.read()
+
+# Find USB device installation sections
+pattern = r'&gt;&gt;&gt;\s+\[Device Install.*?\n.*?Section start (\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2}).*?\n(.*?)&lt;&lt;&lt;'
+matches = re.findall(pattern, content, re.DOTALL)
+
+usb_installs = []
+for timestamp, section in matches:
+    if 'USBSTOR' in section or 'USB\\VID' in section:
+        # Extract device ID
+        dev_match = re.search(r'(USBSTOR\\[^\s]+|USB\\VID_\w+&amp;PID_\w+[^\s]*)', section)
+        if dev_match:
+            device_id = dev_match.group(1)
+            usb_installs.append({
+                'first_install': timestamp,
+                'device_id': device_id
+            })
+            print(f&quot;  {timestamp} | {device_id}&quot;)
+
+print(f&quot;\nTotal USB installations found: {len(usb_installs)}&quot;)
+PYEOF
+
+# Parse Windows Event Logs for USB events
+# Event IDs: 2003, 2010, 2100, 2102 (DriverFrameworks-UserMode)
+# Event IDs: 6416 (Security - new external device recognized)
+python3 &lt;&lt; 'PYEOF'
+import json
+from evtx import PyEvtxParser
+
+try:
+    parser = PyEvtxParser(&quot;/cases/case-2024-001/usb/System.evtx&quot;)
+
+    print(&quot;\n=== SYSTEM EVENT LOG USB EVENTS ===\n&quot;)
+    for record in parser.records_json():
+        data = json.loads(record['data'])
+        event_id = str(data['Event']['System']['EventID'])
+
+        # USB device connection events
+        if event_id in ('20001', '20003', '10000', '10100'):
+            timestamp = data['Event']['System']['TimeCreated']['#attributes']['SystemTime']
+            event_data = data['Event'].get('UserData', data['Event'].get('EventData', {}))
+            print(f&quot;  [{timestamp}] EventID {event_id}: {json.dumps(event_data, default=str)[:200]}&quot;)
+except Exception as e:
+    print(f&quot;Error: {e}&quot;)
+PYEOF</code></pre>
+<h3 id="s-step-5-build-usb-activity-timeline-and-report">Step 5: Build USB Activity Timeline and Report</h3>
+<pre tabindex="0"><code># Compile all USB evidence into a unified timeline
+python3 &lt;&lt; 'PYEOF'
+import json, csv
+
+timeline = []
+
+# Load USBSTOR data
+with open('/cases/case-2024-001/analysis/usb_devices.json') as f:
+    devices = json.load(f)
+
+for device in devices:
+    timeline.append({
+        'timestamp': device['last_connected'],
+        'source': 'USBSTOR Registry',
+        'device': f&quot;{device['vendor']} {device['product']}&quot;,
+        'serial': device['serial'],
+        'event': 'Last Connected',
+        'detail': device.get('friendly_name', '')
+    })
+
+# Sort chronologically
+timeline.sort(key=lambda x: x['timestamp'])
+
+# Write timeline CSV
+with open('/cases/case-2024-001/analysis/usb_timeline.csv', 'w', newline='') as f:
+    writer = csv.DictWriter(f, fieldnames=['timestamp', 'source', 'device', 'serial', 'event', 'detail'])
+    writer.writeheader()
+    writer.writerows(timeline)
+
+print(f&quot;USB Timeline: {len(timeline)} events written to usb_timeline.csv&quot;)
+
+# Print summary
+print(&quot;\n=== USB DEVICE SUMMARY ===&quot;)
+for entry in timeline:
+    print(f&quot;  {entry['timestamp']} | {entry['device']} | {entry['serial'][:20]} | {entry['event']}&quot;)
+PYEOF</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Concept</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>USBSTOR</td>
+<td>Registry key storing USB mass storage device identification and connection data</td>
+</tr>
+<tr>
+<td>VID/PID</td>
+<td>Vendor ID and Product ID uniquely identifying USB device manufacturer and model</td>
+</tr>
+<tr>
+<td>Device serial number</td>
+<td>Unique identifier for individual USB devices (some devices share serials)</td>
+</tr>
+<tr>
+<td>MountedDevices</td>
+<td>Registry key mapping volume GUIDs and drive letters to physical devices</td>
+</tr>
+<tr>
+<td>MountPoints2</td>
+<td>Per-user registry key showing which volumes a user accessed</td>
+</tr>
+<tr>
+<td>SetupAPI log</td>
+<td>Windows driver installation log recording first-time device connections</td>
+</tr>
+<tr>
+<td>DeviceContainers</td>
+<td>Registry key in SOFTWARE hive with device metadata and timestamps</td>
+</tr>
+<tr>
+<td>EMDMgmt</td>
+<td>Registry key tracking ReadyBoost-compatible devices with serial numbers and timestamps</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Tool</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>USB Forensic Tracker</td>
+<td>Specialized tool for USB device history extraction</td>
+</tr>
+<tr>
+<td>USBDeview</td>
+<td>NirSoft tool listing all USB devices connected to a system</td>
+</tr>
+<tr>
+<td>RegRipper (usbstor plugin)</td>
+<td>Automated USB artifact extraction from registry hives</td>
+</tr>
+<tr>
+<td>Registry Explorer</td>
+<td>Interactive registry analysis for USB-related keys</td>
+</tr>
+<tr>
+<td>KAPE</td>
+<td>Automated collection of USB-related artifacts</td>
+</tr>
+<tr>
+<td>Plaso/log2timeline</td>
+<td>Timeline creation including USB connection events</td>
+</tr>
+<tr>
+<td>FTK Imager</td>
+<td>Forensic imaging including removable media</td>
+</tr>
+<tr>
+<td>Velociraptor</td>
+<td>Endpoint agent with USB device history hunting artifacts</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<p><strong>Scenario 1: Data Exfiltration by Departing Employee</strong>
+Extract USBSTOR entries to identify all USB devices ever connected, correlate device serial numbers with MountPoints2 to confirm user access, cross-reference timestamps with file access logs and jump list recent files, check for large file copy patterns in USN journal.</p>
+<p><strong>Scenario 2: Unauthorized Device on Secure System</strong>
+Audit all USBSTOR entries against approved device list, identify unauthorized devices by VID/PID not matching corporate-approved hardware, determine when the unauthorized device was first and last connected, check if any data was transferred.</p>
+<p><strong>Scenario 3: Malware Delivery via USB</strong>
+Identify USB device connected just before malware execution (Prefetch timestamps), extract the device serial and vendor information, check if autorun was enabled for the device, look for executable launch from the removable drive letter in Prefetch and ShimCache.</p>
+<p><strong>Scenario 4: Tracking a Specific USB Drive Across Multiple Systems</strong>
+Search for the same device serial number in USBSTOR across all forensic images, build a map of which systems the drive was connected to and when, identify the chronological path of the device through the organization, correlate with network share access logs.</p>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>USB Device History Analysis:
+  System: DESKTOP-ABC123 (Windows 10 Pro)
+  Total USB Storage Devices: 12
+  Analysis Sources: USBSTOR, MountedDevices, MountPoints2, SetupAPI, Event Logs
+
+  Device Inventory:
+    1. Kingston DataTraveler 3.0 (Serial: 0019E06B4521A2B0)
+       First Connected:  2024-01-10 09:15:32 (SetupAPI)
+       Last Connected:   2024-01-18 14:30:00 (USBSTOR)
+       Drive Letter:     E:
+       User Access:      suspect_user (MountPoints2)
+
+    2. WD My Passport (Serial: 575834314131363035)
+       First Connected:  2024-01-15 20:00:00
+       Last Connected:   2024-01-15 23:45:00
+       Drive Letter:     F:
+       User Access:      suspect_user
+
+  Suspicious Findings:
+    - Kingston drive connected 15 times during investigation period
+    - WD Passport connected only once, late evening (unusual hours)
+    - Unknown device (VID_1234&amp;PID_5678) connected 2024-01-17, no matching approved device
+
+  Timeline: /cases/case-2024-001/analysis/usb_timeline.csv</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/digital-forensics">Digital forensics</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>analyzing-usb-device-connection-history</code></li>
+<li>MITRE ATT&amp;CK: T1052.001, T1025, T1091, T1005, T1074.001</li>
+<li>NIST CSF: RS.AN-03, DE.AE-02, RS.MA-01</li>
+<li>Tools: <a href="/wiki/security-tools#t-usb-forensic-tracker">USB Forensic Tracker</a>, <a href="/wiki/security-tools#t-usbdeview">USBDeview</a>, <a href="/wiki/security-tools#t-regripper-usbstor-plugin">RegRipper (usbstor plugin)</a>, <a href="/wiki/security-tools#t-registry-explorer">Registry Explorer</a>, <a href="/wiki/security-tools#t-kape">KAPE</a>, <a href="/wiki/security-tools#t-plaso-log2timeline-2">Plaso/log2timeline</a>, <a href="/wiki/security-tools#t-ftk-imager">FTK Imager</a>, <a href="/wiki/security-tools#t-velociraptor">Velociraptor</a></li>
+<li><a href="/skills/analyzing-usb-device-connection-history/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/analyzing-windows-shellbag-artifacts">Analyzing Windows Shellbag Artifacts</a></li><li><a href="/wiki/guides/implementing-usb-device-control-policy">Implementing USB Device Control Policy</a></li><li><a href="/wiki/guides/analyzing-network-covert-channels-in-malware">Analyzing Network Covert Channels in Malware</a></li><li><a href="/wiki/guides/detecting-dns-exfiltration-with-dns-query-analysis">Detecting DNS Exfiltration with DNS Query Analysis</a></li><li><a href="/wiki/guides/detecting-s3-data-exfiltration-attempts">Detecting S3 Data Exfiltration Attempts</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

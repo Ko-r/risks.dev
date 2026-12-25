@@ -1,0 +1,334 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Implementing Fuzz Testing in CI/CD with AFL++ | risks.dev</title>
+<meta name="description" content="Integrates AFL++ coverage-guided fuzzing into CI/CD pipelines, covering harness construction, AFL++/AddressSanitizer/CmpLog instrumentation builds, and...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/implementing-fuzz-testing-in-cicd-with-aflplusplus">
+<meta property="og:title" content="Implementing Fuzz Testing in CI/CD with AFL++ | risks.dev">
+<meta property="og:description" content="Integrates AFL++ coverage-guided fuzzing into CI/CD pipelines, covering harness construction, AFL++/AddressSanitizer/CmpLog instrumentation builds, and...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/implementing-fuzz-testing-in-cicd-with-aflplusplus">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/devsecops">DevSecOps</a></nav>
+<h1>Implementing Fuzz Testing in CI/CD with AFL++</h1>
+<p class="lead">Integrates AFL++ coverage-guided fuzzing into CI/CD pipelines, covering harness construction, AFL++/AddressSanitizer/CmpLog instrumentation builds, and persistent-mode fuzzing to discover memory-corruption and input-handling vulnerabilities in C/C++ code. Use when adding automated fuzz testing to a build pipeline or hunting for memory-safety bugs in native/compiled applications.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-core-concepts">Core Concepts</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-ci-cd-best-practices-for-afl">CI/CD Best Practices for AFL++</a></li><li><a href="#s-monitoring-fuzzing-campaigns">Monitoring Fuzzing Campaigns</a></li><li><a href="#s-references">References</a></li></ul></details>
+<h2 id="s-overview">Overview</h2>
+<p>AFL++ (American Fuzzy Lop Plus Plus) is a community-maintained fork of AFL that provides state-of-the-art coverage-guided fuzz testing for discovering vulnerabilities in compiled applications. AFL++ uses genetic algorithms to mutate inputs, tracking code coverage to find new execution paths that trigger crashes, hangs, and undefined behavior. In CI/CD environments, AFL++ can be integrated to continuously test parsers, protocol handlers, file format processors, and any code that handles untrusted input. AFL++ supports persistent mode for high-speed fuzzing (up to 100,000+ executions per second), custom mutators, QEMU mode for binary-only fuzzing, and CmpLog/RedQueen for automatic dictionary extraction.</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When deploying or configuring implementing fuzz testing in cicd with aflplusplus capabilities in your environment</li>
+<li>When establishing security controls aligned to compliance requirements</li>
+<li>When building or improving security architecture for this domain</li>
+<li>When conducting security assessments that require this implementation</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Linux-based CI runners (AFL++ does not support Windows natively)</li>
+<li>GCC or Clang compiler toolchain</li>
+<li>AFL++ installed (<code>apt install aflplusplus</code> or built from source)</li>
+<li>Target application with harness functions isolating input processing</li>
+<li>Seed corpus of valid input samples</li>
+</ul>
+<h2 id="s-core-concepts">Core Concepts</h2>
+<h3 id="s-coverage-guided-fuzzing">Coverage-Guided Fuzzing</h3>
+<p>AFL++ instruments the target binary at compile time (or via QEMU/Frida for binary-only targets) to track which code paths each input exercises. When a mutated input triggers a new code path, it is saved to the corpus for further mutation. This feedback loop enables AFL++ to systematically explore program state space.</p>
+<h3 id="s-instrumentation-modes">Instrumentation Modes</h3>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Mode</th>
+<th>Use Case</th>
+<th>Performance</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>afl-clang-fast</code> (LTO)</td>
+<td>Source available, best performance</td>
+<td>Highest</td>
+</tr>
+<tr>
+<td><code>afl-clang-fast</code></td>
+<td>Source available, standard</td>
+<td>High</td>
+</tr>
+<tr>
+<td><code>afl-gcc-fast</code></td>
+<td>GCC-based projects</td>
+<td>High</td>
+</tr>
+<tr>
+<td><code>QEMU mode</code></td>
+<td>Binary-only, no source</td>
+<td>Medium</td>
+</tr>
+<tr>
+<td><code>Frida mode</code></td>
+<td>Binary-only, cross-platform</td>
+<td>Medium</td>
+</tr>
+<tr>
+<td><code>Unicorn mode</code></td>
+<td>Firmware, embedded</td>
+<td>Low</td>
+</tr>
+</tbody></table></div>
+<h3 id="s-persistent-mode">Persistent Mode</h3>
+<p>Persistent mode avoids fork overhead by fuzzing within a loop:</p>
+<pre tabindex="0"><code>#include &lt;unistd.h&gt;
+
+__AFL_FUZZ_INIT();
+
+int main() {
+    __AFL_INIT();
+    unsigned char *buf = __AFL_FUZZ_TESTCASE_BUF;
+
+    while (__AFL_LOOP(10000)) {
+        int len = __AFL_FUZZ_TESTCASE_LEN;
+        // Process buf[0..len-1]
+        parse_input(buf, len);
+    }
+    return 0;
+}</code></pre>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-build-the-fuzzing-harness">Step 1 --- Build the Fuzzing Harness</h3>
+<p>Create a harness that feeds AFL++ input to the target function:</p>
+<pre tabindex="0"><code>// fuzz_harness.c
+#include &lt;stdio.h&gt;
+#include &lt;stdlib.h&gt;
+#include &lt;string.h&gt;
+#include &quot;target_parser.h&quot;
+
+__AFL_FUZZ_INIT();
+
+int main() {
+    __AFL_INIT();
+    unsigned char *buf = __AFL_FUZZ_TESTCASE_BUF;
+
+    while (__AFL_LOOP(10000)) {
+        int len = __AFL_FUZZ_TESTCASE_LEN;
+        if (len &lt; 4) continue;
+
+        // Reset state between iterations
+        parser_context_t ctx;
+        parser_init(&amp;ctx);
+        parser_process(&amp;ctx, buf, len);
+        parser_cleanup(&amp;ctx);
+    }
+    return 0;
+}</code></pre>
+<h3 id="s-step-2-compile-with-afl-instrumentation">Step 2 --- Compile with AFL++ Instrumentation</h3>
+<pre tabindex="0"><code># Standard instrumentation
+export CC=afl-clang-fast
+export CXX=afl-clang-fast++
+
+# Enable AddressSanitizer for better crash detection
+export AFL_USE_ASAN=1
+
+# Build the target with instrumentation
+$CC -o fuzz_harness fuzz_harness.c -ltarget_parser -fsanitize=address
+
+# Build a CmpLog binary for better coverage
+$CC -o fuzz_harness_cmplog fuzz_harness.c -ltarget_parser \
+  -fsanitize=address -DCMPLOG</code></pre>
+<h3 id="s-step-3-prepare-seed-corpus">Step 3 --- Prepare Seed Corpus</h3>
+<pre tabindex="0"><code>mkdir -p corpus/
+# Add valid input samples
+cp test_inputs/* corpus/
+# Minimize the corpus
+afl-cmin -i corpus/ -o corpus_min/ -- ./fuzz_harness @@
+# Further minimize individual inputs
+mkdir -p corpus_tmin/
+for f in corpus_min/*; do
+    afl-tmin -i &quot;$f&quot; -o &quot;corpus_tmin/$(basename $f)&quot; -- ./fuzz_harness @@
+done</code></pre>
+<h3 id="s-step-4-configure-ci-cd-integration">Step 4 --- Configure CI/CD Integration</h3>
+<p><strong>GitHub Actions:</strong></p>
+<pre tabindex="0"><code>name: Fuzz Testing
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '0 2 * * *'  # Nightly fuzzing
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install AFL++
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y aflplusplus
+
+      - name: Restore corpus cache
+        uses: actions/cache@v4
+        with:
+          path: corpus/
+          key: fuzz-corpus-${{ github.sha }}
+          restore-keys: fuzz-corpus-
+
+      - name: Build fuzzing harness
+        run: |
+          export CC=afl-clang-fast
+          export AFL_USE_ASAN=1
+          make fuzz_harness
+
+      - name: Run AFL++ fuzzing (CI mode)
+        env:
+          AFL_CMPLOG_ONLY_NEW: 1
+          AFL_FAST_CAL: 1
+          AFL_NO_STARTUP_CALIBRATION: 1
+        run: |
+          mkdir -p findings/
+          timeout 7200 afl-fuzz \
+            -S ci_fuzzer \
+            -i corpus/ \
+            -o findings/ \
+            -t 5000 \
+            -- ./fuzz_harness @@ || true
+
+      - name: Check for crashes
+        run: |
+          CRASHES=$(find findings/ -path &quot;*/crashes/*&quot; -not -name &quot;README.txt&quot; | wc -l)
+          echo &quot;Found $CRASHES unique crashes&quot;
+          if [ &quot;$CRASHES&quot; -gt 0 ]; then
+            echo &quot;::error::AFL++ found $CRASHES crashes&quot;
+            for crash in findings/*/crashes/*; do
+              [ -f &quot;$crash&quot; ] &amp;&amp; echo &quot;Crash: $crash ($(wc -c &lt; $crash) bytes)&quot;
+            done
+            exit 1
+          fi
+
+      - name: Update corpus cache
+        if: always()
+        run: |
+          afl-cmin -i findings/ci_fuzzer/queue/ -o corpus/ -- ./fuzz_harness @@</code></pre>
+<h3 id="s-step-5-parallel-fuzzing-for-nightly-runs">Step 5 --- Parallel Fuzzing for Nightly Runs</h3>
+<pre tabindex="0"><code># Launch multiple secondary instances for better coverage
+for i in $(seq 1 $(nproc)); do
+    afl-fuzz -S fuzzer_$i \
+      -i corpus/ \
+      -o findings/ \
+      -- ./fuzz_harness @@ &amp;
+done
+
+# Wait for all fuzzers
+wait
+
+# Merge and minimize corpus
+afl-cmin -i findings/*/queue/ -o corpus_merged/ -- ./fuzz_harness @@</code></pre>
+<h3 id="s-step-6-crash-triage">Step 6 --- Crash Triage</h3>
+<pre tabindex="0"><code># Reproduce and categorize crashes
+for crash in findings/*/crashes/*; do
+    echo &quot;=== Testing: $crash ===&quot;
+    timeout 5 ./fuzz_harness_asan &quot;$crash&quot; 2&gt;&amp;1 | head -20
+    echo &quot;---&quot;
+done
+
+# Deduplicate crashes by stack trace
+afl-collect findings/ crashes_deduped/ -- ./fuzz_harness @@</code></pre>
+<h2 id="s-ci-cd-best-practices-for-afl">CI/CD Best Practices for AFL++</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>CI Short Run</th>
+<th>Nightly Long Run</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Duration</td>
+<td>30-60 min</td>
+<td>4-24 hours</td>
+</tr>
+<tr>
+<td>Mode</td>
+<td><code>-S</code> (secondary only)</td>
+<td><code>-S</code> (no <code>-M</code> for CI)</td>
+</tr>
+<tr>
+<td><code>AFL_CMPLOG_ONLY_NEW</code></td>
+<td>1</td>
+<td>1</td>
+</tr>
+<tr>
+<td><code>AFL_FAST_CAL</code></td>
+<td>1</td>
+<td>0</td>
+</tr>
+<tr>
+<td><code>AFL_NO_STARTUP_CALIBRATION</code></td>
+<td>1</td>
+<td>0</td>
+</tr>
+<tr>
+<td>Corpus caching</td>
+<td>Required</td>
+<td>Required</td>
+</tr>
+<tr>
+<td>Parallel instances</td>
+<td>1-2</td>
+<td>nproc</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-monitoring-fuzzing-campaigns">Monitoring Fuzzing Campaigns</h2>
+<pre tabindex="0"><code># View fuzzing statistics
+afl-whatsup findings/
+
+# Key metrics to track:
+# - Total paths found (code coverage indicator)
+# - Unique crashes / unique hangs
+# - Stability percentage (should be &gt;90%)
+# - Exec speed (execs/sec)
+# - Cycles done (full corpus cycles completed)</code></pre>
+<h2 id="s-references">References</h2>
+<ul>
+<li><a href="https://aflplus.plus/docs/" rel="nofollow noopener">AFL++ Documentation</a></li>
+<li><a href="https://github.com/AFLplusplus/AFLplusplus" rel="nofollow noopener">AFL++ GitHub Repository</a></li>
+<li><a href="https://aflplus.plus/docs/fuzzing_in_depth/" rel="nofollow noopener">AFL++ Fuzzing in Depth Guide</a></li>
+<li><a href="https://appsec.guide/docs/fuzzing/c-cpp/aflpp/" rel="nofollow noopener">Google Testing Handbook - AFL++</a></li>
+<li><a href="https://owasp.org/www-community/Fuzzing" rel="nofollow noopener">OWASP Fuzzing Guide</a></li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/devsecops">DevSecOps</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>implementing-fuzz-testing-in-cicd-with-aflplusplus</code></li>
+<li>MITRE ATT&amp;CK: T1195, T1554, T1059.004, T1005, T1059</li>
+<li>NIST CSF: PR.PS-01, GV.SC-07, ID.IM-04, PR.PS-04</li>
+<li><a href="/skills/implementing-fuzz-testing-in-cicd-with-aflplusplus/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/performing-fuzzing-with-aflplusplus">Performing Fuzzing with AFL++</a></li><li><a href="/wiki/guides/implementing-code-signing-for-artifacts">Implementing Code Signing for Artifacts</a></li><li><a href="/wiki/guides/implementing-infrastructure-as-code-security-scanning">Implementing Infrastructure as Code Security Scanning</a></li><li><a href="/wiki/guides/implementing-policy-as-code-with-open-policy-agent">Implementing Policy as Code with Open Policy Agent</a></li><li><a href="/wiki/guides/implementing-secret-scanning-with-gitleaks">Implementing Secret Scanning with Gitleaks</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

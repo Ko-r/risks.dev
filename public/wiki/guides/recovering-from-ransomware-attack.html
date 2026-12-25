@@ -1,0 +1,322 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Recovering from Ransomware Attack | risks.dev</title>
+<meta name="description" content="Executes structured ransomware incident recovery following NIST/CISA frameworks: environment isolation, forensic evidence preservation, clean...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/recovering-from-ransomware-attack">
+<meta property="og:title" content="Recovering from Ransomware Attack | risks.dev">
+<meta property="og:description" content="Executes structured ransomware incident recovery following NIST/CISA frameworks: environment isolation, forensic evidence preservation, clean...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/recovering-from-ransomware-attack">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/guides?filter=ransomware-defense">Ransomware defense</a></nav>
+<h1>Recovering from Ransomware Attack</h1>
+<p class="lead">Executes structured ransomware incident recovery following NIST/CISA frameworks: environment isolation, forensic evidence preservation, clean infrastructure rebuild, prioritized restoration from verified backups, credential reset, and Active Directory/database recovery in dependency order. Use when recovering from a ransomware attack, performing post-encryption restoration, or executing disaster recovery after ransomware encryption.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>After ransomware has encrypted production systems and the decision has been made to recover from backups</li>
+<li>When building or validating a ransomware recovery runbook before an actual incident</li>
+<li>After receiving a decryption key (paid ransom or law enforcement provided) and needing to safely decrypt</li>
+<li>When partial recovery is needed alongside decryption of remaining systems</li>
+<li>Conducting a recovery drill to validate RTO commitments</li>
+</ul>
+<p><strong>Do not use</strong> before completing containment and forensic scoping. Premature recovery without understanding the attacker&#39;s access and persistence mechanisms risks re-infection.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Incident declared and containment phase completed (all attacker access severed)</li>
+<li>Forensic evidence preserved (disk images, memory dumps, network captures)</li>
+<li>Backup integrity verified (immutable/air-gapped copies confirmed clean)</li>
+<li>Clean build media available (OS installation media, golden images)</li>
+<li>Recovery environment prepared (clean network segment isolated from compromised infrastructure)</li>
+<li>Recovery priority list documented (Tier 1/2/3 systems in dependency order)</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-establish-clean-recovery-environment">Step 1: Establish Clean Recovery Environment</h3>
+<p>Build recovery infrastructure isolated from the compromised network:</p>
+<pre tabindex="0"><code># Create isolated recovery VLAN
+# No connectivity to compromised network segments
+# Dedicated internet access for patch downloads only (via proxy)
+
+# Recovery network architecture:
+# VLAN 999 (Recovery) - 10.99.0.0/24
+#   - Recovery workstations (10.99.0.10-20)
+#   - Recovered DCs (10.99.0.50-55)
+#   - Recovered servers (10.99.0.100+)
+#   - Proxy for internet (10.99.0.1) - patches and updates only
+
+# Firewall rules: DENY all from recovery VLAN to production VLANs
+# Allow: Recovery VLAN -&gt; Internet (HTTPS only, via proxy)
+# Allow: Recovery VLAN -&gt; Backup infrastructure (restore traffic only)</code></pre>
+<h3 id="s-step-2-recover-identity-infrastructure-first">Step 2: Recover Identity Infrastructure First</h3>
+<p>Active Directory must be recovered before any domain-joined systems:</p>
+<pre tabindex="0"><code># AD Recovery Procedure
+# Step 2a: Restore AD from known-good backup
+# Use DSRM (Directory Services Restore Mode) boot
+
+# 1. Build clean Windows Server from ISO
+# 2. Promote as DC using AD restore
+# 3. Restore System State from immutable backup
+
+# Verify AD backup is pre-compromise
+# Check backup timestamp against earliest known compromise date
+wbadmin get versions -backuptarget:E: -machine:DC01
+
+# Restore system state in DSRM
+wbadmin start systemstaterecovery -version:02/15/2026-04:00 -backuptarget:E: -machine:DC01 -quiet
+
+# After restore, reset critical accounts
+# Reset krbtgt password TWICE (invalidates all Kerberos tickets)
+# This prevents Golden Ticket persistence
+Import-Module ActiveDirectory
+Set-ADAccountPassword -Identity krbtgt -Reset -NewPassword (ConvertTo-SecureString &quot;NewKrbtgt2026!Complex#1&quot; -AsPlainText -Force)
+# Wait for replication (minimum 12 hours), then reset again
+Set-ADAccountPassword -Identity krbtgt -Reset -NewPassword (ConvertTo-SecureString &quot;NewKrbtgt2026!Complex#2&quot; -AsPlainText -Force)
+
+# Reset all privileged account passwords
+$privilegedGroups = @(&quot;Domain Admins&quot;, &quot;Enterprise Admins&quot;, &quot;Schema Admins&quot;, &quot;Administrators&quot;)
+foreach ($group in $privilegedGroups) {
+    Get-ADGroupMember -Identity $group -Recursive | ForEach-Object {
+        Set-ADAccountPassword -Identity $_.SamAccountName -Reset `
+            -NewPassword (ConvertTo-SecureString (New-Guid).Guid -AsPlainText -Force)
+        Set-ADUser -Identity $_.SamAccountName -ChangePasswordAtLogon $true
+    }
+}
+
+# Validate AD health
+dcdiag /v /c /d /e /s:DC01
+repadmin /showrepl</code></pre>
+<h3 id="s-step-3-validate-backup-integrity-before-restoration">Step 3: Validate Backup Integrity Before Restoration</h3>
+<pre tabindex="0"><code># Scan backup files for ransomware artifacts before restoring
+# Use offline antivirus scanning on backup mount
+
+# Mount backup as read-only
+mount -o ro,noexec /dev/backup_lv /mnt/backup_verify
+
+# Scan with ClamAV
+clamscan -r --infected --log=/var/log/backup_scan.log /mnt/backup_verify
+
+# Check for known ransomware indicators
+find /mnt/backup_verify -name &quot;*.encrypted&quot; -o -name &quot;*.locked&quot; \
+    -o -name &quot;*.lockbit&quot; -o -name &quot;DECRYPT_*&quot; -o -name &quot;readme.txt&quot; \
+    -o -name &quot;RECOVER-*&quot; -o -name &quot;HOW_TO_*&quot; | tee /var/log/ransomware_check.log
+
+# Verify database consistency (SQL Server example)
+# Restore database to temporary instance for validation
+RESTORE VERIFYONLY FROM DISK = '/mnt/backup_verify/databases/erp_db.bak'
+    WITH CHECKSUM</code></pre>
+<h3 id="s-step-4-restore-systems-in-priority-order">Step 4: Restore Systems in Priority Order</h3>
+<p>Follow dependency-based recovery sequence:</p>
+<pre tabindex="0"><code>Recovery Order:
+Phase 1 (Hours 0-4): Identity &amp; Infrastructure
+  1. Domain Controllers (AD, DNS, DHCP)
+  2. Certificate Authority (if applicable)
+  3. Core network services (DHCP, NTP)
+
+Phase 2 (Hours 4-12): Critical Business Systems
+  4. Database servers (SQL, Oracle, PostgreSQL)
+  5. Core business applications (ERP, CRM)
+  6. Email (Exchange, M365 hybrid)
+
+Phase 3 (Hours 12-24): Important Systems
+  7. File servers
+  8. Web applications
+  9. Monitoring and security tools (SIEM, EDR)
+
+Phase 4 (Hours 24-48): Remaining Systems
+  10. Development environments
+  11. Archive systems
+  12. Non-critical applications</code></pre>
+<pre tabindex="0"><code># Veeam Instant Recovery - fastest restore for VMware/Hyper-V
+# Boots VM directly from backup file, then migrates to production storage
+
+# Instant recovery for Tier 1 system
+Start-VBRInstantRecovery -RestorePoint (Get-VBRRestorePoint -Name &quot;DC01&quot; |
+    Sort-Object CreationTime -Descending | Select-Object -First 1) `
+    -VMName &quot;DC01-Recovered&quot; `
+    -Server (Get-VBRServer -Name &quot;esxi01.recovery.local&quot;) `
+    -Datastore &quot;recovery-datastore&quot;
+
+# After validation, migrate to production storage
+Start-VBRQuickMigration -VM &quot;DC01-Recovered&quot; `
+    -Server (Get-VBRServer -Name &quot;esxi01.prod.local&quot;) `
+    -Datastore &quot;production-datastore&quot;</code></pre>
+<h3 id="s-step-5-validate-recovered-systems-and-harden">Step 5: Validate Recovered Systems and Harden</h3>
+<p>Before connecting recovered systems to production:</p>
+<pre tabindex="0"><code># Check for persistence mechanisms
+# Scheduled Tasks
+Get-ScheduledTask | Where-Object {$_.State -ne &quot;Disabled&quot;} |
+    Select-Object TaskName, TaskPath, State, Author |
+    Export-Csv C:\recovery\scheduled_tasks.csv
+
+# Services
+Get-Service | Where-Object {$_.StartType -eq &quot;Automatic&quot;} |
+    Select-Object Name, DisplayName, StartType, Status |
+    Export-Csv C:\recovery\auto_services.csv
+
+# Startup items
+Get-CimInstance Win32_StartupCommand |
+    Select-Object Name, Command, Location, User |
+    Export-Csv C:\recovery\startup_items.csv
+
+# WMI event subscriptions (common persistence)
+Get-WmiObject -Namespace root\subscription -Class __EventFilter
+Get-WmiObject -Namespace root\subscription -Class __EventConsumer
+
+# Registry run keys
+Get-ItemProperty &quot;HKLM:\Software\Microsoft\Windows\CurrentVersion\Run&quot;
+Get-ItemProperty &quot;HKLM:\Software\Microsoft\Windows\CurrentVersion\RunOnce&quot;
+Get-ItemProperty &quot;HKCU:\Software\Microsoft\Windows\CurrentVersion\Run&quot;
+
+# Verify no unauthorized admin accounts
+Get-LocalGroupMember -Group &quot;Administrators&quot;
+Get-ADGroupMember -Identity &quot;Domain Admins&quot;
+
+# Apply latest patches before connecting to production
+Install-WindowsUpdate -AcceptAll -AutoReboot</code></pre>
+<h3 id="s-step-6-phased-network-reconnection">Step 6: Phased Network Reconnection</h3>
+<pre tabindex="0"><code>Phase 1: Reconnect identity infrastructure
+  - DCs online in production VLAN
+  - Validate replication and authentication
+  - Monitor for suspicious authentication patterns
+
+Phase 2: Reconnect Tier 1 systems
+  - One system at a time
+  - Monitor EDR for 1 hour before proceeding to next
+  - Validate application functionality
+
+Phase 3: Reconnect remaining systems
+  - Groups of 5-10 systems
+  - Continue monitoring for re-infection indicators
+
+Throughout: SOC monitoring on high alert
+  - EDR in aggressive blocking mode
+  - All previous IOCs loaded in detection rules
+  - Canary files deployed on recovered systems</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>DSRM</strong></td>
+<td>Directory Services Restore Mode: special boot mode for domain controllers that allows AD database restoration</td>
+</tr>
+<tr>
+<td><strong>krbtgt Reset</strong></td>
+<td>Resetting the krbtgt account password twice invalidates all Kerberos tickets, defeating Golden Ticket persistence</td>
+</tr>
+<tr>
+<td><strong>Instant Recovery</strong></td>
+<td>Backup technology that boots a VM directly from backup storage for immediate availability while migrating data in background</td>
+</tr>
+<tr>
+<td><strong>Evidence Preservation</strong></td>
+<td>Maintaining forensic images and logs before recovery begins, required for law enforcement and insurance claims</td>
+</tr>
+<tr>
+<td><strong>Clean Build</strong></td>
+<td>Rebuilding systems from trusted installation media rather than attempting to clean infected systems</td>
+</tr>
+<tr>
+<td><strong>Dependency Chain</strong></td>
+<td>The order in which systems must be recovered based on service dependencies (e.g., AD before domain members)</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>Veeam Instant Recovery</strong>: Boots VMs directly from backup with near-zero RTO, then live-migrates to production</li>
+<li><strong>Microsoft DSRM</strong>: AD-specific recovery mode for restoring domain controllers from backup</li>
+<li><strong>DSInternals PowerShell Module</strong>: Validates AD database integrity and identifies compromised credentials post-recovery</li>
+<li><strong>Rubrik Instant Recovery</strong>: Mounts backup as live VM in seconds for rapid recovery validation</li>
+<li><strong>ClamAV</strong>: Open-source antivirus for scanning backup files before restoration</li>
+</ul>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<h3 id="s-scenario-manufacturing-company-full-recovery-after-lockbit-attack">Scenario: Manufacturing Company Full Recovery After LockBit Attack</h3>
+<p><strong>Context</strong>: A manufacturer with 300 servers has 80% of infrastructure encrypted by LockBit. Immutable backups from 48 hours ago are verified clean. Production lines are down, costing $500K/day.</p>
+<p><strong>Approach</strong>:</p>
+<ol>
+<li>Establish recovery VLAN (10.99.0.0/24) isolated from compromised network</li>
+<li>Restore 2 domain controllers from immutable backup using Veeam Instant Recovery (2 hours)</li>
+<li>Reset krbtgt password twice with 12-hour gap, reset all admin passwords</li>
+<li>Validate AD with dcdiag, scan for Golden Ticket indicators with DSInternals</li>
+<li>Restore ERP database (SAP) and verify data consistency (4 hours)</li>
+<li>Restore MES (Manufacturing Execution System) and SCADA historians (3 hours)</li>
+<li>Bring production line controllers online in isolated OT network first</li>
+<li>Phased reconnection over 48 hours with continuous EDR monitoring</li>
+<li>Total recovery: 72 hours (within 96-hour RTO commitment)</li>
+</ol>
+<p><strong>Pitfalls</strong>:</p>
+<ul>
+<li>Rushing to reconnect systems without validating absence of persistence mechanisms, causing re-infection</li>
+<li>Restoring from the most recent backup without verifying it predates the compromise (attacker may have poisoned recent backups)</li>
+<li>Not resetting the krbtgt password twice, allowing attackers to maintain Golden Ticket access</li>
+<li>Restoring systems in the wrong order (application servers before their database dependencies)</li>
+</ul>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>## Ransomware Recovery Status Report
+
+**Incident ID**: [ID]
+**Recovery Start**: [Timestamp]
+**Current Phase**: [1-4]
+**Estimated Completion**: [Timestamp]
+
+### Recovery Progress
+| Phase | Systems | Status | Started | Completed | RTO Target |
+|-------|---------|--------|---------|-----------|------------|
+| 1 - Identity | DC01, DC02, DNS | Complete | HH:MM | HH:MM | 4 hours |
+| 2 - Critical | ERP, DB01, DB02 | In Progress | HH:MM | -- | 12 hours |
+| 3 - Important | FS01, Email, Web | Pending | -- | -- | 24 hours |
+| 4 - Remaining | Dev, Archive | Pending | -- | -- | 48 hours |
+
+### Validation Checklist
+- [ ] AD integrity verified (dcdiag, repadmin)
+- [ ] krbtgt password reset (2x with interval)
+- [ ] All admin passwords reset
+- [ ] Persistence mechanisms scanned
+- [ ] EDR deployed and active on recovered systems
+- [ ] IOCs loaded in detection rules
+- [ ] Canary files deployed</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/guides?filter=ransomware-defense">Ransomware defense</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>recovering-from-ransomware-attack</code></li>
+<li>MITRE ATT&amp;CK: T1078, T1190, T1059, T1003, T1110</li>
+<li>NIST CSF: PR.DS-11, RS.MA-01, RC.RP-01, PR.IR-01</li>
+<li>Tools: <a href="/wiki/security-tools#t-veeam-instant-recovery">Veeam Instant Recovery</a>, <a href="/wiki/security-tools#t-microsoft-dsrm">Microsoft DSRM</a>, <a href="/wiki/security-tools#t-dsinternals-powershell-module">DSInternals PowerShell Module</a>, <a href="/wiki/security-tools#t-rubrik-instant-recovery">Rubrik Instant Recovery</a>, <a href="/wiki/security-tools#t-clamav">ClamAV</a></li>
+<li><a href="/skills/recovering-from-ransomware-attack/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/implementing-ransomware-backup-strategy">Implementing Ransomware Backup Strategy</a></li><li><a href="/wiki/guides/implementing-immutable-backup-with-restic">Implementing Immutable Backup with Restic</a></li><li><a href="/wiki/guides/detecting-ransomware-precursors-in-network">Detecting Ransomware Precursors in Network Traffic</a></li><li><a href="/wiki/guides/performing-ransomware-tabletop-exercise">Performing Ransomware Tabletop Exercise</a></li><li><a href="/wiki/guides/testing-ransomware-recovery-procedures">Testing Ransomware Recovery Procedures</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

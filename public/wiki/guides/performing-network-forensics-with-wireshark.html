@@ -1,0 +1,371 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Performing Network Forensics with Wireshark | risks.dev</title>
+<meta name="description" content="Capture and analyze network traffic using Wireshark and tshark to reconstruct network events from PCAP/PCAPNG files, extract transferred files and...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/performing-network-forensics-with-wireshark">
+<meta property="og:title" content="Performing Network Forensics with Wireshark | risks.dev">
+<meta property="og:description" content="Capture and analyze network traffic using Wireshark and tshark to reconstruct network events from PCAP/PCAPNG files, extract transferred files and...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/performing-network-forensics-with-wireshark">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/digital-forensics">Digital forensics</a></nav>
+<h1>Performing Network Forensics with Wireshark</h1>
+<p class="lead">Capture and analyze network traffic using Wireshark and tshark to reconstruct network events from PCAP/PCAPNG files, extract transferred files and credentials, and identify command-and-control communications. Use when analyzing captured traffic from a security incident, reconstructing data exfiltration, or finding network indicators of compromise during malware analysis.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 20, 2026: corrected Wireshark field names.</p>
+</blockquote>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When analyzing captured network traffic (PCAP files) from a security incident</li>
+<li>For identifying command-and-control (C2) communications in captured traffic</li>
+<li>When reconstructing data exfiltration activities from packet captures</li>
+<li>During malware analysis to identify network indicators of compromise</li>
+<li>For extracting files, credentials, and artifacts transferred over the network</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Wireshark or tshark installed for packet analysis</li>
+<li>PCAP/PCAPNG files from network captures (tcpdump, Wireshark, network TAP)</li>
+<li>NetworkMiner for automated artifact extraction</li>
+<li>Sufficient RAM for large capture files (1GB+ PCAPs need 8GB+ RAM)</li>
+<li>Understanding of TCP/IP, HTTP, DNS, TLS protocols</li>
+<li>GeoIP databases for IP geolocation</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-prepare-and-validate-the-capture-file">Step 1: Prepare and Validate the Capture File</h3>
+<pre tabindex="0"><code># Install Wireshark and tshark
+sudo apt-get install wireshark tshark
+
+# Verify the PCAP file
+capinfos /cases/case-2024-001/network/capture.pcap
+
+# Output includes: file type, packet count, capture duration, data size
+# Example output:
+# File name:           capture.pcap
+# File type:           Wireshark/tcpdump/... - pcap
+# Number of packets:   1,245,678
+# File size:           856 MB
+# Data size:           823 MB
+# Capture duration:    3600.123456 seconds
+# First packet time:   2024-01-15 14:00:00.000000
+# Last packet time:    2024-01-15 15:00:00.123456
+
+# Hash the PCAP for integrity
+sha256sum /cases/case-2024-001/network/capture.pcap \
+   &gt; /cases/case-2024-001/network/pcap_hash.txt
+
+# Get a protocol hierarchy statistics overview
+tshark -r /cases/case-2024-001/network/capture.pcap -q -z io,phs</code></pre>
+<h3 id="s-step-2-filter-and-identify-suspicious-traffic">Step 2: Filter and Identify Suspicious Traffic</h3>
+<pre tabindex="0"><code># Extract conversation statistics
+tshark -r /cases/case-2024-001/network/capture.pcap -q -z conv,tcp
+
+# Find top talkers by bytes transferred
+tshark -r /cases/case-2024-001/network/capture.pcap -q -z endpoints,ip \
+   | sort -t$'\t' -k3 -rn | head -20
+
+# Filter for DNS queries (potential C2 or exfiltration)
+tshark -r /cases/case-2024-001/network/capture.pcap \
+   -Y &quot;dns.flags.response == 0&quot; \
+   -T fields -e frame.time -e ip.src -e dns.qry.name \
+   &gt; /cases/case-2024-001/analysis/dns_queries.txt
+
+# Find DNS queries to unusual TLDs or long domain names (DNS tunneling)
+tshark -r /cases/case-2024-001/network/capture.pcap \
+   -Y &quot;dns.flags.response == 0 &amp;&amp; dns.qry.name matches \&quot;[a-z0-9]{30,}\&quot;&quot; \
+   -T fields -e frame.time -e ip.src -e dns.qry.name \
+   &gt; /cases/case-2024-001/analysis/suspicious_dns.txt
+
+# Filter HTTP traffic
+tshark -r /cases/case-2024-001/network/capture.pcap \
+   -Y &quot;http.request&quot; \
+   -T fields -e frame.time -e ip.src -e ip.dst -e http.request.method \
+   -e http.host -e http.request.uri -e http.user_agent \
+   &gt; /cases/case-2024-001/analysis/http_requests.txt
+
+# Find connections to known malicious ports
+tshark -r /cases/case-2024-001/network/capture.pcap \
+   -Y &quot;tcp.dstport == 4444 || tcp.dstport == 8080 || tcp.dstport == 1337 || tcp.dstport == 6667&quot; \
+   -T fields -e frame.time -e ip.src -e ip.dst -e tcp.dstport \
+   &gt; /cases/case-2024-001/analysis/suspicious_ports.txt
+
+# Detect beaconing patterns (regular interval connections)
+tshark -r /cases/case-2024-001/network/capture.pcap \
+   -Y &quot;ip.dst == 185.0.0.1&quot; \
+   -T fields -e frame.time_epoch \
+   &gt; /tmp/beacon_times.txt</code></pre>
+<h3 id="s-step-3-extract-files-and-objects-from-traffic">Step 3: Extract Files and Objects from Traffic</h3>
+<pre tabindex="0"><code># Export HTTP objects (files transferred over HTTP)
+tshark -r /cases/case-2024-001/network/capture.pcap \
+   --export-objects http,/cases/case-2024-001/analysis/http_objects/
+
+# Export SMB objects
+tshark -r /cases/case-2024-001/network/capture.pcap \
+   --export-objects smb,/cases/case-2024-001/analysis/smb_objects/
+
+# Export DICOM objects (medical imaging)
+tshark -r /cases/case-2024-001/network/capture.pcap \
+   --export-objects dicom,/cases/case-2024-001/analysis/dicom_objects/
+
+# Export FTP data transfers
+tshark -r /cases/case-2024-001/network/capture.pcap \
+   -Y &quot;ftp-data&quot; \
+   -T fields -e ftp-data.data \
+   --export-objects ftp-data,/cases/case-2024-001/analysis/ftp_objects/
+
+# Hash all extracted objects
+find /cases/case-2024-001/analysis/http_objects/ -type f -exec sha256sum {} \; \
+   &gt; /cases/case-2024-001/analysis/extracted_file_hashes.txt
+
+# Check extracted file hashes against VirusTotal
+while read hash filepath; do
+   echo &quot;Checking $filepath ($hash)&quot;
+   curl -s &quot;https://www.virustotal.com/api/v3/files/$hash&quot; \
+      -H &quot;x-apikey: YOUR_API_KEY&quot; | python3 -c &quot;
+import json,sys
+data=json.load(sys.stdin)
+if 'data' in data:
+   stats=data['data']['attributes']['last_analysis_stats']
+   print(f'  Malicious: {stats[\&quot;malicious\&quot;]}, Undetected: {stats[\&quot;undetected\&quot;]}')
+else:
+   print('  Not found on VT')
+&quot;
+done &lt; /cases/case-2024-001/analysis/extracted_file_hashes.txt</code></pre>
+<h3 id="s-step-4-reconstruct-tcp-streams-and-sessions">Step 4: Reconstruct TCP Streams and Sessions</h3>
+<pre tabindex="0"><code># Follow a specific TCP stream (stream index 42)
+tshark -r /cases/case-2024-001/network/capture.pcap \
+   -q -z &quot;follow,tcp,ascii,42&quot; \
+   &gt; /cases/case-2024-001/analysis/stream_42.txt
+
+# Extract all HTTP request-response pairs for a suspicious host
+tshark -r /cases/case-2024-001/network/capture.pcap \
+   -Y &quot;http &amp;&amp; ip.addr == 185.0.0.1&quot; \
+   -T fields -e frame.time -e http.request.method -e http.host \
+   -e http.request.uri -e http.response.code -e http.content_length \
+   &gt; /cases/case-2024-001/analysis/suspicious_http.txt
+
+# Extract TLS/SSL certificate information
+tshark -r /cases/case-2024-001/network/capture.pcap \
+   -Y &quot;tls.handshake.type == 11&quot; \
+   -T fields -e ip.dst -e tls.handshake.certificate \
+   &gt; /cases/case-2024-001/analysis/tls_certs.txt
+
+# Extract TLS SNI (Server Name Indication) values
+tshark -r /cases/case-2024-001/network/capture.pcap \
+   -Y &quot;tls.handshake.extensions_server_name&quot; \
+   -T fields -e frame.time -e ip.src -e ip.dst \
+   -e tls.handshake.extensions_server_name \
+   &gt; /cases/case-2024-001/analysis/tls_sni.txt
+
+# Extract credentials from unencrypted protocols
+tshark -r /cases/case-2024-001/network/capture.pcap \
+   -Y &quot;ftp.request.command == \&quot;USER\&quot; || ftp.request.command == \&quot;PASS\&quot;&quot; \
+   -T fields -e frame.time -e ip.src -e ftp.request.command -e ftp.request.arg
+
+tshark -r /cases/case-2024-001/network/capture.pcap \
+   -Y &quot;http.authorization&quot; \
+   -T fields -e frame.time -e ip.src -e http.host -e http.authorization</code></pre>
+<h3 id="s-step-5-use-networkminer-for-automated-analysis">Step 5: Use NetworkMiner for Automated Analysis</h3>
+<pre tabindex="0"><code># Install NetworkMiner (Mono required on Linux)
+sudo apt-get install mono-complete
+wget https://www.netresec.com/?download=NetworkMiner -O NetworkMiner.zip
+unzip NetworkMiner.zip -d /opt/NetworkMiner/
+
+# Run NetworkMiner
+mono /opt/NetworkMiner/NetworkMiner.exe /cases/case-2024-001/network/capture.pcap
+
+# NetworkMiner automatically extracts:
+# - Host inventory (OS fingerprinting, open ports)
+# - Files transferred over HTTP, FTP, SMB, TFTP
+# - Images from web traffic
+# - Credentials (plaintext and NTLM hashes)
+# - DNS records
+# - Session parameters
+# - Anomalies and alerts</code></pre>
+<h3 id="s-step-6-generate-network-forensics-report">Step 6: Generate Network Forensics Report</h3>
+<pre tabindex="0"><code># Compile findings
+cat &lt;&lt; 'EOF' &gt; /cases/case-2024-001/analysis/network_forensics_report.txt
+NETWORK FORENSICS ANALYSIS REPORT
+===================================
+Case: 2024-001
+Capture File: capture.pcap (856 MB, 1,245,678 packets)
+Capture Period: 2024-01-15 14:00 to 15:00 UTC
+Analyst: [Examiner Name]
+
+TRAFFIC OVERVIEW:
+  Total packets: 1,245,678
+  Unique source IPs: 45
+  Unique destination IPs: 234
+  Protocols: TCP (78%), UDP (18%), ICMP (2%), Other (2%)
+
+C2 COMMUNICATION:
+  Destination: 185.0.0.1:443
+  Beaconing interval: ~60 seconds
+  Total connections: 58
+  Data transferred: 4.2 MB outbound, 12.3 MB inbound
+  TLS SNI: update-service.malware-c2.com
+
+EXFILTRATION:
+  Method: HTTPS POST to 185.0.0.1
+  Volume: 4.2 MB over 45 minutes
+  Files: 3 ZIP archives extracted from HTTP objects
+
+DNS TUNNELING:
+  Suspicious queries to: data.evil-dns.com
+  Average subdomain length: 45 characters
+  Query count: 1,234 (normal baseline: 50)
+EOF</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Concept</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>PCAP/PCAPNG</td>
+<td>Packet capture file formats storing raw network traffic</td>
+</tr>
+<tr>
+<td>TCP stream</td>
+<td>Complete bidirectional communication between two endpoints</td>
+</tr>
+<tr>
+<td>Deep packet inspection</td>
+<td>Analysis of packet payload content beyond header information</td>
+</tr>
+<tr>
+<td>Beaconing</td>
+<td>Regular-interval callbacks from malware to C2 servers</td>
+</tr>
+<tr>
+<td>DNS tunneling</td>
+<td>Encoding data within DNS queries for covert exfiltration</td>
+</tr>
+<tr>
+<td>TLS/SNI</td>
+<td>Server Name Indication revealing the target hostname in encrypted connections</td>
+</tr>
+<tr>
+<td>Network flow</td>
+<td>Summary of communication between endpoints (IPs, ports, bytes, duration)</td>
+</tr>
+<tr>
+<td>Protocol hierarchy</td>
+<td>Statistical breakdown of protocols present in a capture</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Tool</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Wireshark</td>
+<td>GUI-based packet analyzer with deep protocol dissection</td>
+</tr>
+<tr>
+<td>tshark</td>
+<td>Command-line version of Wireshark for scripted analysis</td>
+</tr>
+<tr>
+<td>NetworkMiner</td>
+<td>Automated network forensic analysis and file extraction</td>
+</tr>
+<tr>
+<td>tcpdump</td>
+<td>Command-line packet capture utility</td>
+</tr>
+<tr>
+<td>zeek (Bro)</td>
+<td>Network security monitor generating structured connection logs</td>
+</tr>
+<tr>
+<td>ngrep</td>
+<td>Network grep for pattern matching in packet content</td>
+</tr>
+<tr>
+<td>capinfos</td>
+<td>PCAP file statistics and metadata utility</td>
+</tr>
+<tr>
+<td>mergecap</td>
+<td>Merge multiple PCAP files into a single capture</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<p><strong>Scenario 1: Malware C2 Communication Analysis</strong>
+Load PCAP in Wireshark, identify beaconing patterns to external IPs, examine TLS certificates for self-signed or unusual issuers, extract HTTP POST data containing encoded commands, correlate C2 IPs with threat intelligence feeds.</p>
+<p><strong>Scenario 2: Data Exfiltration Detection</strong>
+Analyze traffic statistics for unusually large outbound transfers, examine DNS query lengths for DNS tunneling indicators, track FTP and HTTP file uploads to external servers, reconstruct exfiltrated files from packet data.</p>
+<p><strong>Scenario 3: Lateral Movement in Enterprise Network</strong>
+Filter for SMB, RDP, WMI, and PSExec traffic between internal hosts, identify credential usage patterns across multiple systems, trace the propagation path of the attacker through the network, correlate with Windows Event Log authentication events.</p>
+<p><strong>Scenario 4: Web Application Attack Reconstruction</strong>
+Filter HTTP traffic to the web server, identify SQL injection, XSS, and directory traversal attempts, follow the TCP stream of the successful exploit, extract uploaded webshells or payloads, document the attack chain for the incident report.</p>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>Network Forensics Summary:
+  Capture: capture.pcap
+  Duration: 1 hour (14:00-15:00 UTC, 2024-01-15)
+  Packets: 1,245,678 | Size: 856 MB
+
+  Top Suspicious Connections:
+    192.168.1.50 -&gt; 185.0.0.1:443   (C2, 58 connections, 4.2MB out)
+    192.168.1.50 -&gt; 10.0.0.25:445   (SMB lateral movement)
+    192.168.1.50 -&gt; 10.0.0.30:3389  (RDP lateral movement)
+
+  Extracted Artifacts:
+    Files:        23 (3 malicious per VT)
+    Credentials:  2 plaintext FTP logins
+    DNS Queries:  1,234 suspicious (possible tunneling)
+    TLS Certs:    5 self-signed certificates
+
+  IOCs Identified:
+    IPs:     185.0.0.1, 203.0.113.50
+    Domains: update-service.malware-c2.com, data.evil-dns.com
+    Hashes:  3 file hashes flagged as malware</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/digital-forensics">Digital forensics</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>performing-network-forensics-with-wireshark</code></li>
+<li>MITRE ATT&amp;CK: T1005, T1074, T1119, T1070, T1059</li>
+<li>NIST CSF: RS.AN-03, DE.AE-02, RS.MA-01</li>
+<li>Tools: <a href="/wiki/security-tools#t-wireshark">Wireshark</a>, <a href="/wiki/security-tools#t-tshark">tshark</a>, <a href="/wiki/security-tools#t-networkminer">NetworkMiner</a>, <a href="/wiki/security-tools#t-tcpdump">tcpdump</a>, <a href="/wiki/security-tools#t-zeek-bro">Zeek (Bro)</a>, <a href="/wiki/security-tools#t-ngrep">ngrep</a>, <a href="/wiki/security-tools#t-capinfos">capinfos</a>, <a href="/wiki/security-tools#t-mergecap">mergecap</a></li>
+<li><a href="/skills/performing-network-forensics-with-wireshark/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/performing-network-traffic-analysis-with-tshark">Performing Network Traffic Analysis with TShark</a></li><li><a href="/wiki/guides/analyzing-network-traffic-with-wireshark">Analyzing Network Traffic with Wireshark</a></li><li><a href="/wiki/guides/analyzing-network-packets-with-scapy">Analyzing Network Packets with Scapy</a></li><li><a href="/wiki/guides/performing-network-packet-capture-analysis">Performing Network Packet Capture Analysis</a></li><li><a href="/wiki/guides/analyzing-network-traffic-for-incidents">Analyzing Network Traffic for Incidents</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

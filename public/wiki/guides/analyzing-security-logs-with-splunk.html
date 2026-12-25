@@ -1,0 +1,262 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Analyzing Security Logs with Splunk | risks.dev</title>
+<meta name="description" content="Leverages Splunk Enterprise Security and SPL (Search Processing Language) to investigate security incidents through log correlation, timeline...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/analyzing-security-logs-with-splunk">
+<meta property="og:title" content="Analyzing Security Logs with Splunk | risks.dev">
+<meta property="og:description" content="Leverages Splunk Enterprise Security and SPL (Search Processing Language) to investigate security incidents through log correlation, timeline...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/analyzing-security-logs-with-splunk">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/incident-response">Incident response</a></nav>
+<h1>Analyzing Security Logs with Splunk</h1>
+<p class="lead">Leverages Splunk Enterprise Security and SPL (Search Processing Language) to investigate security incidents through log correlation, timeline reconstruction, and anomaly detection. Covers Windows event logs, firewall logs, proxy logs, and authentication data analysis. Activates for requests involving Splunk investigation, SPL queries, SIEM log analysis, security event correlation, or log-based incident investigation.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>Investigating a security incident that requires correlation across multiple log sources</li>
+<li>Hunting for adversary activity using known TTPs and IOCs</li>
+<li>Building detection rules for specific attack patterns</li>
+<li>Reconstructing an incident timeline from disparate log sources</li>
+<li>Analyzing authentication anomalies, lateral movement, or data exfiltration patterns</li>
+</ul>
+<p><strong>Do not use</strong> for real-time packet-level analysis; use Wireshark or Zeek for full packet capture analysis.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Splunk Enterprise or Splunk Cloud with Enterprise Security (ES) app installed</li>
+<li>Log sources ingested: Windows Event Logs (via Splunk Universal Forwarder or WEF), firewall, proxy, DNS, EDR, email gateway</li>
+<li>Splunk CIM (Common Information Model) data models configured for normalized field names</li>
+<li>SPL proficiency at intermediate level or higher</li>
+<li>Role-based access with <code>search</code> and <code>accelerate_search</code> capabilities in Splunk</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-scope-the-investigation-in-splunk">Step 1: Scope the Investigation in Splunk</h3>
+<p>Define search parameters based on incident triage data:</p>
+<pre tabindex="0"><code>| Set initial investigation scope
+index=windows OR index=firewall OR index=proxy
+  earliest=&quot;2025-11-14T00:00:00&quot; latest=&quot;2025-11-16T00:00:00&quot;
+  (host=&quot;WKSTN-042&quot; OR src_ip=&quot;10.1.5.42&quot; OR user=&quot;jsmith&quot;)
+| stats count by index, sourcetype, host
+| sort -count</code></pre>
+<p>This query establishes which log sources contain relevant data for the investigation timeframe and affected assets.</p>
+<h3 id="s-step-2-analyze-authentication-events">Step 2: Analyze Authentication Events</h3>
+<p>Investigate suspicious authentication patterns using Windows Security Event Logs:</p>
+<pre tabindex="0"><code>| Detect brute force and credential stuffing
+index=windows sourcetype=&quot;WinEventLog:Security&quot; EventCode=4625
+  earliest=-24h
+| stats count as failed_attempts, values(src_ip) as source_ips,
+  dc(src_ip) as unique_sources by TargetUserName
+| where failed_attempts &gt; 10
+| sort -failed_attempts
+
+| Detect pass-the-hash (Logon Type 9 - NewCredentials)
+index=windows sourcetype=&quot;WinEventLog:Security&quot; EventCode=4624
+  Logon_Type=9
+| table _time, host, TargetUserName, src_ip, LogonProcessName
+
+| Detect lateral movement via RDP
+index=windows sourcetype=&quot;WinEventLog:Security&quot; EventCode=4624
+  Logon_Type=10
+| stats count, values(host) as targets by TargetUserName, src_ip
+| where count &gt; 3
+| sort -count</code></pre>
+<h3 id="s-step-3-trace-process-execution">Step 3: Trace Process Execution</h3>
+<p>Use Sysmon logs to reconstruct process execution chains:</p>
+<pre tabindex="0"><code>| Process creation with parent chain (Sysmon Event ID 1)
+index=sysmon EventCode=1 host=&quot;WKSTN-042&quot;
+  earliest=&quot;2025-11-15T14:00:00&quot; latest=&quot;2025-11-15T15:00:00&quot;
+| table _time, ParentImage, ParentCommandLine, Image, CommandLine, User, Hashes
+| sort _time
+
+| Detect suspicious PowerShell execution
+index=sysmon EventCode=1 Image=&quot;*\\powershell.exe&quot;
+  (CommandLine=&quot;*-enc*&quot; OR CommandLine=&quot;*-encodedcommand*&quot;
+   OR CommandLine=&quot;*downloadstring*&quot; OR CommandLine=&quot;*iex*&quot;)
+| table _time, host, User, ParentImage, CommandLine
+| sort _time
+
+| Detect LSASS credential dumping
+index=sysmon EventCode=10 TargetImage=&quot;*\\lsass.exe&quot;
+  GrantedAccess=0x1010
+| table _time, host, SourceImage, SourceUser, GrantedAccess</code></pre>
+<h3 id="s-step-4-analyze-network-activity">Step 4: Analyze Network Activity</h3>
+<p>Correlate network logs with endpoint events:</p>
+<pre tabindex="0"><code>| Detect C2 beaconing pattern
+index=proxy OR index=firewall dest_ip=&quot;185.220.101.42&quot;
+| timechart span=1m count by src_ip
+| where count &gt; 0
+
+| Detect DNS tunneling (high query volume to single domain)
+index=dns
+| rex field=query &quot;(?&lt;subdomain&gt;[^\.]+)\.(?&lt;domain&gt;[^\.]+\.[^\.]+)$&quot;
+| stats count, avg(len(query)) as avg_query_len by domain, src_ip
+| where count &gt; 500 AND avg_query_len &gt; 40
+| sort -count
+
+| Detect large data transfers (potential exfiltration)
+index=proxy action=allowed
+| stats sum(bytes_out) as total_bytes by src_ip, dest_ip, dest_host
+| eval total_MB=round(total_bytes/1024/1024,2)
+| where total_MB &gt; 100
+| sort -total_MB</code></pre>
+<h3 id="s-step-5-build-the-incident-timeline">Step 5: Build the Incident Timeline</h3>
+<p>Reconstruct a unified timeline across all log sources:</p>
+<pre tabindex="0"><code>| Unified incident timeline
+index=windows OR index=sysmon OR index=proxy OR index=firewall
+  (host=&quot;WKSTN-042&quot; OR src_ip=&quot;10.1.5.42&quot; OR user=&quot;jsmith&quot;)
+  earliest=&quot;2025-11-15T14:00:00&quot; latest=&quot;2025-11-15T16:00:00&quot;
+| eval event_summary=case(
+    sourcetype==&quot;WinEventLog:Security&quot; AND EventCode==4624, &quot;Logon: &quot;.TargetUserName.&quot; from &quot;.src_ip,
+    sourcetype==&quot;WinEventLog:Security&quot; AND EventCode==4625, &quot;Failed logon: &quot;.TargetUserName,
+    sourcetype==&quot;XmlWinEventLog:Microsoft-Windows-Sysmon/Operational&quot; AND EventCode==1,
+      &quot;Process: &quot;.Image.&quot; by &quot;.User,
+    sourcetype==&quot;proxy&quot;, &quot;Web: &quot;.http_method.&quot; &quot;.url,
+    1==1, sourcetype.&quot;: &quot;.EventCode)
+| table _time, sourcetype, host, event_summary
+| sort _time</code></pre>
+<h3 id="s-step-6-create-detection-rules">Step 6: Create Detection Rules</h3>
+<p>Convert investigation findings into persistent Splunk correlation searches:</p>
+<pre tabindex="0"><code>| Correlation search: PowerShell spawned by Office applications
+index=sysmon EventCode=1
+  Image=&quot;*\\powershell.exe&quot;
+  (ParentImage=&quot;*\\winword.exe&quot; OR ParentImage=&quot;*\\excel.exe&quot;
+   OR ParentImage=&quot;*\\outlook.exe&quot;)
+| eval severity=&quot;high&quot;
+| eval mitre_technique=&quot;T1059.001&quot;
+| collect index=notable_events</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>SPL (Search Processing Language)</strong></td>
+<td>Splunk&#39;s query language for searching, filtering, transforming, and visualizing machine data</td>
+</tr>
+<tr>
+<td><strong>CIM (Common Information Model)</strong></td>
+<td>Splunk&#39;s field normalization standard that maps vendor-specific field names to common names for cross-source queries</td>
+</tr>
+<tr>
+<td><strong>Notable Event</strong></td>
+<td>An event in Splunk Enterprise Security flagged for analyst review based on a correlation search match</td>
+</tr>
+<tr>
+<td><strong>Data Model</strong></td>
+<td>Structured representation of indexed data in Splunk enabling accelerated searches and pivot-based analysis</td>
+</tr>
+<tr>
+<td><strong>Sourcetype</strong></td>
+<td>Classification label in Splunk that defines the format and parsing rules for a specific log type</td>
+</tr>
+<tr>
+<td><strong>Correlation Search</strong></td>
+<td>Scheduled Splunk search that runs continuously and generates notable events when conditions are met</td>
+</tr>
+<tr>
+<td><strong>Timechart</strong></td>
+<td>SPL command that creates time-series visualizations for identifying patterns, anomalies, and trends</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>Splunk Enterprise Security (ES)</strong>: Premium SIEM application providing correlation searches, risk-based alerting, and investigation workbench</li>
+<li><strong>Splunk SOAR</strong>: Orchestration platform integrated with Splunk ES for automated response playbooks</li>
+<li><strong>Sysmon</strong>: Microsoft system monitoring tool providing detailed process, network, and file change telemetry ingested into Splunk</li>
+<li><strong>Splunk Attack Analyzer</strong>: Automated threat analysis that detonates suspicious files and URLs, feeding results into Splunk</li>
+<li><strong>BOSS of the SOC (BOTS)</strong>: SANS/Splunk training dataset for practicing incident investigation SPL queries</li>
+</ul>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<h3 id="s-scenario-investigating-credential-stuffing-leading-to-account-takeover">Scenario: Investigating Credential Stuffing Leading to Account Takeover</h3>
+<p><strong>Context</strong>: Security operations receives an alert for multiple successful logins to a single account from geographically dispersed IP addresses within a 30-minute window.</p>
+<p><strong>Approach</strong>:</p>
+<ol>
+<li>Query Event ID 4624 for the affected account to map all login sources and times</li>
+<li>Correlate login IPs against threat intelligence feeds using a Splunk lookup table</li>
+<li>Check proxy logs for suspicious activity from the authenticated sessions</li>
+<li>Search for lateral movement from the compromised account (Event ID 4624 Type 3 to other hosts)</li>
+<li>Build a timeline showing credential stuffing attempts, successful login, and post-compromise activity</li>
+<li>Create a correlation search to detect similar patterns on other accounts</li>
+</ol>
+<p><strong>Pitfalls</strong>:</p>
+<ul>
+<li>Searching only the last 24 hours when the credential stuffing may have occurred over weeks</li>
+<li>Not checking for VPN logs that may show the same account authenticating from impossible travel distances</li>
+<li>Failing to normalize timestamps across log sources in different time zones</li>
+</ul>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>SPLUNK INVESTIGATION REPORT
+============================
+Incident:        INC-2025-1547
+Analyst:         [Name]
+Investigation Period: 2025-11-14 00:00 UTC - 2025-11-16 00:00 UTC
+
+SEARCH SCOPE
+Indexes:         windows, sysmon, proxy, firewall, dns
+Hosts:           WKSTN-042, SRV-FILE01
+Users:           jsmith, svc-backup
+Source IPs:      10.1.5.42, 10.1.10.15
+
+KEY FINDINGS
+1. [timestamp] - Initial compromise via phishing (Sysmon Event 1)
+2. [timestamp] - C2 established (proxy logs, beacon pattern detected)
+3. [timestamp] - Credential theft (Sysmon Event 10, LSASS access)
+4. [timestamp] - Lateral movement to SRV-FILE01 (Event 4624 Type 3)
+5. [timestamp] - Data staging and exfiltration (proxy bytes_out anomaly)
+
+SPL QUERIES USED
+[numbered list of key queries with descriptions]
+
+DETECTION GAPS IDENTIFIED
+- No Sysmon deployed on SRV-FILE01 (blind spot)
+- Proxy logs missing SSL inspection for C2 domain
+- PowerShell ScriptBlock logging not enabled
+
+RECOMMENDED DETECTIONS
+1. Correlation search for Office-spawned PowerShell
+2. Threshold alert for LSASS access patterns
+3. Behavioral rule for beacon-interval network traffic</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/incident-response">Incident response</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>analyzing-security-logs-with-splunk</code></li>
+<li>MITRE ATT&amp;CK: T1110, T1550.002, T1021.001, T1059.001, T1003.001</li>
+<li>NIST CSF: RS.MA-01, RS.MA-02, RS.AN-03, RC.RP-01</li>
+<li>Tools: <a href="/wiki/security-tools#t-splunk-enterprise-security-es">Splunk Enterprise Security (ES)</a>, <a href="/wiki/security-tools#t-splunk-soar">Splunk SOAR</a>, <a href="/wiki/security-tools#t-sysmon">Sysmon</a>, <a href="/wiki/security-tools#t-splunk-attack-analyzer">Splunk Attack Analyzer</a>, <a href="/wiki/security-tools#t-boss-of-the-soc-bots">BOSS of the SOC (BOTS)</a></li>
+<li><a href="/skills/analyzing-security-logs-with-splunk/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/implementing-security-monitoring-with-datadog">Implementing Security Monitoring with Datadog</a></li><li><a href="/wiki/guides/building-detection-rule-with-splunk-spl">Building Detection Rules with Splunk SPL</a></li><li><a href="/wiki/guides/performing-log-analysis-for-forensic-investigation">Performing Log Analysis for Forensic Investigation</a></li><li><a href="/wiki/guides/analyzing-linux-system-artifacts">Analyzing Linux System Artifacts</a></li><li><a href="/wiki/guides/implementing-cloud-trail-log-analysis">Implementing CloudTrail Log Analysis</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

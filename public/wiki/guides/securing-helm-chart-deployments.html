@@ -1,0 +1,272 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Securing Helm Chart Deployments | risks.dev</title>
+<meta name="description" content="Secures Helm chart deployments by verifying chart signatures and provenance, rendering and linting templates for misconfiguration, enforcing pod...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/securing-helm-chart-deployments">
+<meta property="og:title" content="Securing Helm Chart Deployments | risks.dev">
+<meta property="og:description" content="Secures Helm chart deployments by verifying chart signatures and provenance, rendering and linting templates for misconfiguration, enforcing pod...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/securing-helm-chart-deployments">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/container-security">Container security</a></nav>
+<h1>Securing Helm Chart Deployments</h1>
+<p class="lead">Secures Helm chart deployments by verifying chart signatures and provenance, rendering and linting templates for misconfiguration, enforcing pod security contexts through values.yaml, moving secrets into an external store instead of Helm values, and scoping RBAC for Helm operations in CI/CD. Use when deploying charts to Kubernetes or reviewing chart provenance, templates, or release RBAC. Keywords: Helm, provenance file, helm verify, helm lint, values.yaml, Tiller-less, release RBAC, external secrets. Do not use for scanning the rendered manifests themselves - use scanning-kubernetes-manifests-with-kubesec.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-chart-provenance-and-integrity">Chart Provenance and Integrity</a></li><li><a href="#s-template-security-scanning">Template Security Scanning</a></li><li><a href="#s-security-context-enforcement-in-values-yaml">Security Context Enforcement in values.yaml</a></li><li><a href="#s-secrets-management">Secrets Management</a></li><li><a href="#s-rbac-for-helm-operations">RBAC for Helm Operations</a></li><li><a href="#s-ci-cd-helm-security-pipeline">CI/CD Helm Security Pipeline</a></li><li><a href="#s-best-practices">Best Practices</a></li></ul></details>
+<h2 id="s-overview">Overview</h2>
+<p>Helm is the Kubernetes package manager. Securing Helm deployments requires validating chart provenance, scanning templates for security misconfigurations, enforcing pod security contexts, managing secrets securely, and controlling RBAC for Helm operations.</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When deploying or configuring securing helm chart deployments capabilities in your environment</li>
+<li>When establishing security controls aligned to compliance requirements</li>
+<li>When building or improving security architecture for this domain</li>
+<li>When conducting security assessments that require this implementation</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Helm 3.12+ installed</li>
+<li>kubectl with cluster access</li>
+<li>GnuPG for chart signing/verification</li>
+<li>kubesec or checkov for template scanning</li>
+</ul>
+<h2 id="s-chart-provenance-and-integrity">Chart Provenance and Integrity</h2>
+<h3 id="s-sign-a-helm-chart">Sign a Helm Chart</h3>
+<pre tabindex="0"><code># Generate GPG key for signing
+gpg --full-generate-key
+
+# Package and sign chart
+helm package ./mychart --sign --key &quot;helm-signing@example.com&quot; --keyring ~/.gnupg/pubring.gpg
+
+# Verify chart signature
+helm verify mychart-0.1.0.tgz --keyring ~/.gnupg/pubring.gpg</code></pre>
+<h3 id="s-verify-chart-before-install">Verify Chart Before Install</h3>
+<pre tabindex="0"><code># Verify chart from repository
+helm pull myrepo/mychart --verify --keyring /path/to/keyring.gpg
+
+# Check chart provenance file
+cat mychart-0.1.0.tgz.prov</code></pre>
+<h2 id="s-template-security-scanning">Template Security Scanning</h2>
+<h3 id="s-render-and-scan-templates">Render and Scan Templates</h3>
+<pre tabindex="0"><code># Render templates without deploying
+helm template myrelease ./mychart --values values-prod.yaml &gt; rendered.yaml
+
+# Scan with kubesec
+kubesec scan rendered.yaml
+
+# Scan with checkov
+checkov -f rendered.yaml --framework kubernetes
+
+# Scan with trivy
+trivy config rendered.yaml
+
+# Scan with kube-linter
+kube-linter lint rendered.yaml</code></pre>
+<h3 id="s-helm-lint-for-misconfigurations">Helm Lint for Misconfigurations</h3>
+<pre tabindex="0"><code># Lint chart
+helm lint ./mychart --values values-prod.yaml --strict
+
+# Lint with debug output
+helm lint ./mychart --debug</code></pre>
+<h2 id="s-security-context-enforcement-in-values-yaml">Security Context Enforcement in values.yaml</h2>
+<pre tabindex="0"><code># values.yaml - Security hardened defaults
+securityContext:
+  runAsNonRoot: true
+  runAsUser: 1000
+  runAsGroup: 3000
+  fsGroup: 2000
+  readOnlyRootFilesystem: true
+  allowPrivilegeEscalation: false
+  capabilities:
+    drop:
+      - ALL
+
+podSecurityContext:
+  seccompProfile:
+    type: RuntimeDefault
+
+resources:
+  limits:
+    cpu: 500m
+    memory: 512Mi
+  requests:
+    cpu: 100m
+    memory: 128Mi
+
+networkPolicy:
+  enabled: true
+
+serviceAccount:
+  create: true
+  automountServiceAccountToken: false
+
+image:
+  pullPolicy: Always
+  # Use digest instead of tag for immutability
+  # tag: &quot;1.0.0&quot;
+  # digest: &quot;sha256:abc123...&quot;</code></pre>
+<h3 id="s-template-with-security-contexts">Template with Security Contexts</h3>
+<pre tabindex="0"><code># templates/deployment.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include &quot;mychart.fullname&quot; . }}
+spec:
+  template:
+    spec:
+      automountServiceAccountToken: {{ .Values.serviceAccount.automountServiceAccountToken }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: {{ .Chart.Name }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          image: &quot;{{ .Values.image.repository }}:{{ .Values.image.tag }}&quot;
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}</code></pre>
+<h2 id="s-secrets-management">Secrets Management</h2>
+<h3 id="s-use-external-secrets-not-helm-values">Use External Secrets (Not Helm Values)</h3>
+<pre tabindex="0"><code># templates/external-secret.yaml
+apiVersion: external-secrets.io/v1beta1
+kind: ExternalSecret
+metadata:
+  name: {{ include &quot;mychart.fullname&quot; . }}-secrets
+spec:
+  refreshInterval: 1h
+  secretStoreRef:
+    name: aws-secretsmanager
+    kind: ClusterSecretStore
+  target:
+    name: {{ include &quot;mychart.fullname&quot; . }}-secrets
+  data:
+    - secretKey: db-password
+      remoteRef:
+        key: production/database
+        property: password</code></pre>
+<h3 id="s-helm-secrets-plugin">helm-secrets Plugin</h3>
+<pre tabindex="0"><code># Install helm-secrets plugin
+helm plugin install https://github.com/jkroepke/helm-secrets
+
+# Encrypt values file
+helm secrets encrypt values-secrets.yaml
+
+# Deploy with encrypted secrets
+helm secrets install myrelease ./mychart -f values.yaml -f values-secrets.yaml
+
+# Decrypt for editing
+helm secrets edit values-secrets.yaml</code></pre>
+<h2 id="s-rbac-for-helm-operations">RBAC for Helm Operations</h2>
+<pre tabindex="0"><code># helm-deployer-role.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: helm-deployer
+  namespace: production
+rules:
+  - apiGroups: [&quot;&quot;, &quot;apps&quot;, &quot;batch&quot;, &quot;networking.k8s.io&quot;]
+    resources: [&quot;deployments&quot;, &quot;services&quot;, &quot;configmaps&quot;, &quot;secrets&quot;, &quot;ingresses&quot;, &quot;jobs&quot;]
+    verbs: [&quot;get&quot;, &quot;list&quot;, &quot;create&quot;, &quot;update&quot;, &quot;patch&quot;, &quot;delete&quot;]
+  - apiGroups: [&quot;&quot;]
+    resources: [&quot;pods&quot;, &quot;pods/log&quot;]
+    verbs: [&quot;get&quot;, &quot;list&quot;]
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: helm-deployer-binding
+  namespace: production
+subjects:
+  - kind: ServiceAccount
+    name: helm-deployer
+    namespace: production
+roleRef:
+  kind: Role
+  name: helm-deployer
+  apiGroup: rbac.authorization.k8s.io</code></pre>
+<h2 id="s-ci-cd-helm-security-pipeline">CI/CD Helm Security Pipeline</h2>
+<pre tabindex="0"><code># .github/workflows/helm-security.yaml
+name: Helm Chart Security
+on:
+  pull_request:
+    paths: ['charts/**']
+
+jobs:
+  lint-and-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Helm lint
+        run: helm lint ./charts/mychart --strict
+
+      - name: Render templates
+        run: helm template test ./charts/mychart -f charts/mychart/values.yaml &gt; rendered.yaml
+
+      - name: Scan with kube-linter
+        uses: stackrox/kube-linter-action@v1
+        with:
+          directory: rendered.yaml
+
+      - name: Scan with trivy
+        uses: aquasecurity/trivy-action@master
+        with:
+          scan-type: config
+          scan-ref: rendered.yaml
+
+      - name: Scan with checkov
+        uses: bridgecrewio/checkov-action@master
+        with:
+          file: rendered.yaml
+          framework: kubernetes</code></pre>
+<h2 id="s-best-practices">Best Practices</h2>
+<ol>
+<li><strong>Sign charts</strong> with GPG and verify before installation</li>
+<li><strong>Render and scan</strong> templates before deploying to catch misconfigurations</li>
+<li><strong>Enforce security contexts</strong> in values.yaml defaults</li>
+<li><strong>Never store secrets</strong> in Helm values - use external secrets or helm-secrets plugin</li>
+<li><strong>Use image digests</strong> instead of tags for immutable references</li>
+<li><strong>Restrict Helm RBAC</strong> to least privilege per namespace</li>
+<li><strong>Pin chart versions</strong> in requirements - never use <code>latest</code></li>
+<li><strong>Lint strictly</strong> in CI with <code>--strict</code> flag</li>
+<li><strong>Review third-party charts</strong> before deploying to production</li>
+<li><strong>Use Helm test hooks</strong> to validate deployments post-install</li>
+</ol>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/container-security">Container security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>securing-helm-chart-deployments</code></li>
+<li>MITRE ATT&amp;CK: T1610, T1611, T1609, T1525, T1195</li>
+<li>NIST CSF: PR.PS-01, PR.IR-01, ID.AM-08, DE.CM-01</li>
+<li><a href="/skills/securing-helm-chart-deployments/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/implementing-container-image-minimal-base-with-distroless">Implementing Container Image Minimal Base with Distroless</a></li><li><a href="/wiki/guides/performing-container-security-scanning-with-trivy">Performing Container Security Scanning with Trivy</a></li><li><a href="/wiki/guides/implementing-image-provenance-verification-with-cosign">Implementing Image Provenance Verification with Cosign</a></li><li><a href="/wiki/guides/scanning-container-images-with-grype">Scanning Container Images with Grype</a></li><li><a href="/wiki/guides/auditing-kubernetes-rbac-privilege-escalation">Auditing Kubernetes RBAC Privilege Escalation</a> <span class="badge">Authorized testing</span></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

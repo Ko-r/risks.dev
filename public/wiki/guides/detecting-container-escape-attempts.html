@@ -1,0 +1,349 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Detecting Container Escape Attempts | risks.dev</title>
+<meta name="description" content="Detects container escape at runtime across tooling - namespace manipulation, capability abuse, kernel exploits, sensitive host mounts, and anomalous...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/detecting-container-escape-attempts">
+<meta property="og:title" content="Detecting Container Escape Attempts | risks.dev">
+<meta property="og:description" content="Detects container escape at runtime across tooling - namespace manipulation, capability abuse, kernel exploits, sensitive host mounts, and anomalous...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/detecting-container-escape-attempts">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/container-security">Container security</a></nav>
+<h1>Detecting Container Escape Attempts</h1>
+<p class="lead">Detects container escape at runtime across tooling - namespace manipulation, capability abuse, kernel exploits, sensitive host mounts, and anomalous syscalls - and explains which signals matter regardless of whether Falco, Sysdig, auditd, or an EDR is doing the collection. Use when deciding what breakout behaviour to monitor, investigating a suspected Docker or Kubernetes breakout, or comparing escape coverage across runtime sensors. Keywords: container escape, breakout, namespaces, CAP_SYS_ADMIN, privileged, hostPath, kernel exploit, syscall. Do not use for Falco rule syntax itself - use detecting-container-escape-with-falco-rules; for a static configuration sweep use performing-container-escape-detection.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-core-concepts">Core Concepts</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-validation-commands">Validation Commands</a></li><li><a href="#s-references">References</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 19, 2026: installs now use fixed versions and check downloads before running them.</p>
+</blockquote>
+<h2 id="s-overview">Overview</h2>
+<p>Container escape is a critical attack technique where an adversary breaks out of container isolation to access the host system or other containers. Detection involves monitoring for escape indicators such as namespace manipulation, capability abuse, kernel exploits, mounted sensitive paths, and anomalous syscall patterns using runtime security tools like Falco, Sysdig, and custom seccomp/audit rules.</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When investigating security incidents that require detecting container escape attempts</li>
+<li>When building detection rules or threat hunting queries for this domain</li>
+<li>When SOC analysts need structured procedures for this analysis type</li>
+<li>When validating security monitoring coverage for related attack techniques</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Linux host with kernel 5.10+ (eBPF support)</li>
+<li>Falco 0.37+ installed (kernel module or eBPF probe)</li>
+<li>Docker Engine or containerd runtime</li>
+<li>auditd configured</li>
+<li>Root access for eBPF/kernel module loading</li>
+</ul>
+<h2 id="s-core-concepts">Core Concepts</h2>
+<h3 id="s-common-container-escape-vectors">Common Container Escape Vectors</h3>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Vector</th>
+<th>Technique</th>
+<th>MITRE ID</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Privileged containers</td>
+<td>Mount host filesystem, load kernel modules</td>
+<td>T1611</td>
+</tr>
+<tr>
+<td>Docker socket mount</td>
+<td>Create privileged container from within</td>
+<td>T1610</td>
+</tr>
+<tr>
+<td>Kernel exploits</td>
+<td>CVE-2022-0185 (fsconfig), Dirty Pipe, runc CVEs</td>
+<td>T1068</td>
+</tr>
+<tr>
+<td>Capability abuse</td>
+<td>CAP_SYS_ADMIN, CAP_SYS_PTRACE, CAP_NET_ADMIN</td>
+<td>T1548</td>
+</tr>
+<tr>
+<td>Sensitive mounts</td>
+<td>/proc/sysrq-trigger, /proc/kcore, cgroup release_agent</td>
+<td>T1611</td>
+</tr>
+<tr>
+<td>Namespace escape</td>
+<td>nsenter, unshare to host namespaces</td>
+<td>T1611</td>
+</tr>
+<tr>
+<td>Symlink/bind mount</td>
+<td>Escape through /proc/self/root</td>
+<td>T1611</td>
+</tr>
+</tbody></table></div>
+<h3 id="s-detection-layers">Detection Layers</h3>
+<ol>
+<li><strong>Syscall monitoring</strong> - eBPF/kernel module captures syscalls in real-time</li>
+<li><strong>File integrity</strong> - Detect modification of escape-enabling paths</li>
+<li><strong>Process monitoring</strong> - Track process creation, namespace changes</li>
+<li><strong>Network monitoring</strong> - Detect container-to-host connections</li>
+<li><strong>Audit logging</strong> - Linux auditd for capability and mount operations</li>
+</ol>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-deploy-falco-for-runtime-detection">Step 1: Deploy Falco for Runtime Detection</h3>
+<pre tabindex="0"><code># falco-values.yaml for Helm deployment
+driver:
+  kind: modern_ebpf   # needs kernel 5.8+; the older ebpf driver was removed
+falco:
+  rules_files:
+    - /etc/falco/falco_rules.yaml
+    - /etc/falco/falco_rules.local.yaml
+    - /etc/falco/rules.d
+  json_output: true
+  json_include_output_property: true
+  http_output:
+    enabled: true
+    url: &quot;http://falcosidekick:2801&quot;
+  grpc:
+    enabled: true
+  priority: warning</code></pre>
+<pre tabindex="0"><code># Install Falco via Helm
+helm repo add falcosecurity https://falcosecurity.github.io/charts
+helm install falco falcosecurity/falco --version 9.2.2 \
+  --namespace falco-system --create-namespace \
+  -f falco-values.yaml</code></pre>
+<h3 id="s-step-2-custom-falco-rules-for-escape-detection">Step 2: Custom Falco Rules for Escape Detection</h3>
+<pre tabindex="0"><code># /etc/falco/rules.d/container_escape.yaml
+
+# Detect container escape via privileged container
+- rule: Container Escape via Privileged Mode
+  desc: Detect attempts to escape container using privileged capabilities
+  condition: &gt;
+    spawned_process and container and
+    (proc.name in (nsenter, unshare, mount, umount, modprobe, insmod) or
+     (proc.name = chroot and proc.args contains &quot;/host&quot;))
+  output: &gt;
+    Container escape attempt via privileged operation
+    (user=%user.name container=%container.name image=%container.image.repository
+     command=%proc.cmdline pid=%proc.pid %container.info)
+  priority: CRITICAL
+  tags: [container, escape, T1611]
+
+# Detect Docker socket access from container
+- rule: Container Access to Docker Socket
+  desc: Detect container reading/writing to Docker socket
+  condition: &gt;
+    (open_read or open_write) and container and
+    fd.name = /var/run/docker.sock
+  output: &gt;
+    Docker socket accessed from container
+    (user=%user.name container=%container.name image=%container.image.repository
+     fd=%fd.name command=%proc.cmdline %container.info)
+  priority: CRITICAL
+  tags: [container, escape, docker_socket]
+
+# Detect sensitive proc filesystem access
+- rule: Container Access to Sensitive Proc Paths
+  desc: Detect container accessing host-sensitive proc paths
+  condition: &gt;
+    open_read and container and
+    (fd.name startswith /proc/sysrq-trigger or
+     fd.name startswith /proc/kcore or
+     fd.name startswith /proc/kmsg or
+     fd.name startswith /proc/kallsyms or
+     fd.name startswith /sys/kernel)
+  output: &gt;
+    Sensitive proc/sys access from container
+    (user=%user.name container=%container.name path=%fd.name
+     command=%proc.cmdline %container.info)
+  priority: CRITICAL
+  tags: [container, escape, proc_access]
+
+# Detect cgroup escape technique
+- rule: Container Cgroup Escape Attempt
+  desc: Detect writing to cgroup release_agent (escape technique)
+  condition: &gt;
+    open_write and container and
+    (fd.name contains release_agent or
+     fd.name contains notify_on_release)
+  output: &gt;
+    Cgroup escape attempt detected
+    (user=%user.name container=%container.name path=%fd.name
+     command=%proc.cmdline %container.info)
+  priority: CRITICAL
+  tags: [container, escape, cgroup]
+
+# Detect kernel module loading from container
+- rule: Container Loading Kernel Module
+  desc: Detect container attempting to load kernel modules
+  condition: &gt;
+    spawned_process and container and
+    (proc.name in (modprobe, insmod, rmmod) or
+     (evt.type = init_module or evt.type = finit_module))
+  output: &gt;
+    Kernel module load attempt from container
+    (user=%user.name container=%container.name command=%proc.cmdline
+     %container.info)
+  priority: CRITICAL
+  tags: [container, escape, kernel_module]
+
+# Detect namespace manipulation
+- rule: Container Namespace Manipulation
+  desc: Detect setns/unshare syscalls from container
+  condition: &gt;
+    container and (evt.type = setns or evt.type = unshare) and
+    not proc.name in (containerd-shim, runc)
+  output: &gt;
+    Namespace manipulation from container
+    (user=%user.name container=%container.name syscall=%evt.type
+     command=%proc.cmdline %container.info)
+  priority: CRITICAL
+  tags: [container, escape, namespace]
+
+# Detect mount operations from container
+- rule: Container Mount Sensitive Filesystem
+  desc: Detect container mounting host filesystems
+  condition: &gt;
+    spawned_process and container and proc.name = mount and
+    (proc.args contains &quot;/dev/&quot; or proc.args contains &quot;proc&quot; or
+     proc.args contains &quot;sysfs&quot;)
+  output: &gt;
+    Sensitive mount operation from container
+    (user=%user.name container=%container.name command=%proc.cmdline
+     %container.info)
+  priority: HIGH
+  tags: [container, escape, mount]</code></pre>
+<h3 id="s-step-3-configure-seccomp-profile-for-escape-prevention">Step 3: Configure Seccomp Profile for Escape Prevention</h3>
+<pre tabindex="0"><code>{
+  &quot;defaultAction&quot;: &quot;SCMP_ACT_ERRNO&quot;,
+  &quot;archMap&quot;: [
+    { &quot;architecture&quot;: &quot;SCMP_ARCH_X86_64&quot;, &quot;subArchitectures&quot;: [&quot;SCMP_ARCH_X86&quot;, &quot;SCMP_ARCH_X32&quot;] }
+  ],
+  &quot;syscalls&quot;: [
+    {
+      &quot;names&quot;: [
+        &quot;read&quot;, &quot;write&quot;, &quot;open&quot;, &quot;close&quot;, &quot;stat&quot;, &quot;fstat&quot;, &quot;lstat&quot;,
+        &quot;poll&quot;, &quot;lseek&quot;, &quot;mmap&quot;, &quot;mprotect&quot;, &quot;munmap&quot;, &quot;brk&quot;,
+        &quot;rt_sigaction&quot;, &quot;rt_sigprocmask&quot;, &quot;ioctl&quot;, &quot;access&quot;,
+        &quot;pipe&quot;, &quot;select&quot;, &quot;sched_yield&quot;, &quot;dup&quot;, &quot;dup2&quot;,
+        &quot;nanosleep&quot;, &quot;getpid&quot;, &quot;socket&quot;, &quot;connect&quot;, &quot;accept&quot;,
+        &quot;sendto&quot;, &quot;recvfrom&quot;, &quot;bind&quot;, &quot;listen&quot;, &quot;getsockname&quot;,
+        &quot;getpeername&quot;, &quot;socketpair&quot;, &quot;setsockopt&quot;, &quot;getsockopt&quot;,
+        &quot;clone&quot;, &quot;fork&quot;, &quot;vfork&quot;, &quot;execve&quot;, &quot;exit&quot;, &quot;wait4&quot;,
+        &quot;kill&quot;, &quot;getuid&quot;, &quot;getgid&quot;, &quot;geteuid&quot;, &quot;getegid&quot;,
+        &quot;epoll_create&quot;, &quot;epoll_wait&quot;, &quot;epoll_ctl&quot;, &quot;epoll_create1&quot;,
+        &quot;futex&quot;, &quot;set_tid_address&quot;, &quot;set_robust_list&quot;,
+        &quot;openat&quot;, &quot;newfstatat&quot;, &quot;readlinkat&quot;, &quot;fchownat&quot;,
+        &quot;clock_gettime&quot;, &quot;clock_getres&quot;, &quot;clock_nanosleep&quot;,
+        &quot;getrandom&quot;, &quot;memfd_create&quot;, &quot;statx&quot;, &quot;rseq&quot;
+      ],
+      &quot;action&quot;: &quot;SCMP_ACT_ALLOW&quot;
+    },
+    {
+      &quot;names&quot;: [&quot;unshare&quot;, &quot;setns&quot;, &quot;mount&quot;, &quot;umount2&quot;, &quot;pivot_root&quot;,
+                &quot;init_module&quot;, &quot;finit_module&quot;, &quot;delete_module&quot;,
+                &quot;kexec_load&quot;, &quot;kexec_file_load&quot;, &quot;ptrace&quot;,
+                &quot;reboot&quot;, &quot;swapon&quot;, &quot;swapoff&quot;, &quot;sethostname&quot;,
+                &quot;setdomainname&quot;, &quot;keyctl&quot;, &quot;bpf&quot;],
+      &quot;action&quot;: &quot;SCMP_ACT_LOG&quot;,
+      &quot;comment&quot;: &quot;Log escape-relevant syscalls for detection&quot;
+    }
+  ]
+}</code></pre>
+<h3 id="s-step-4-audit-rules-for-container-escape">Step 4: Audit Rules for Container Escape</h3>
+<pre tabindex="0"><code># /etc/audit/rules.d/container-escape.rules
+
+# Monitor namespace operations
+-a always,exit -F arch=b64 -S setns -S unshare -k container_escape
+-a always,exit -F arch=b64 -S mount -S umount2 -k container_mount
+-a always,exit -F arch=b64 -S init_module -S finit_module -S delete_module -k kernel_module
+-a always,exit -F arch=b64 -S ptrace -k process_trace
+
+# Monitor sensitive paths
+-w /var/run/docker.sock -p rwxa -k docker_socket
+-w /proc/sysrq-trigger -p w -k sysrq
+-w /proc/kcore -p r -k kcore_read
+
+# Monitor container runtime
+-w /usr/bin/runc -p x -k container_runtime
+-w /usr/bin/containerd -p x -k container_runtime
+-w /usr/bin/docker -p x -k container_runtime</code></pre>
+<h3 id="s-step-5-real-time-alert-pipeline">Step 5: Real-Time Alert Pipeline</h3>
+<pre tabindex="0"><code># Falcosidekick configuration for alert routing
+config:
+  slack:
+    webhookurl: &quot;https://hooks.slack.com/services/xxx&quot;
+    minimumpriority: &quot;critical&quot;
+    messageformat: |
+      *Container Escape Alert*
+      Rule: {{ .Rule }}
+      Priority: {{ .Priority }}
+      Output: {{ .Output }}
+
+  elasticsearch:
+    hostport: &quot;https://elasticsearch:9200&quot;
+    index: &quot;falco-alerts&quot;
+    minimumpriority: &quot;warning&quot;
+
+  pagerduty:
+    routingkey: &quot;xxxx&quot;
+    minimumpriority: &quot;critical&quot;</code></pre>
+<h2 id="s-validation-commands">Validation Commands</h2>
+<pre tabindex="0"><code># Test Falco rules with event generator
+kubectl run falco-event-generator \
+  --image=falcosecurity/event-generator \
+  --restart=Never \
+  -- run syscall --action PtraceAttachContainer
+
+# Check Falco alerts
+kubectl logs -n falco-system -l app.kubernetes.io/name=falco --tail=50
+
+# Verify seccomp profile is loaded
+docker inspect --format '{{.HostConfig.SecurityOpt}}' &lt;container-id&gt;
+
+# Check audit logs for escape-related events
+ausearch -k container_escape --interpret</code></pre>
+<h2 id="s-references">References</h2>
+<ul>
+<li><a href="https://falco.org/docs/" rel="nofollow noopener">Falco Runtime Security</a></li>
+<li><a href="https://book.hacktricks.xyz/linux-hardening/privilege-escalation/docker-security/docker-breakout-privilege-escalation" rel="nofollow noopener">Container Escape Techniques - HackTricks</a></li>
+<li><a href="https://attack.mitre.org/techniques/T1611/" rel="nofollow noopener">MITRE ATT&amp;CK T1611 - Escape to Host</a></li>
+<li><a href="https://sysdig.com/products/secure/" rel="nofollow noopener">Sysdig Container Security</a></li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/container-security">Container security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>detecting-container-escape-attempts</code></li>
+<li>MITRE ATT&amp;CK: T1610, T1611, T1609, T1525</li>
+<li>NIST CSF: PR.PS-01, PR.IR-01, ID.AM-08, DE.CM-01</li>
+<li><a href="/skills/detecting-container-escape-attempts/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/securing-container-registry-with-harbor">Securing Container Registry with Harbor</a></li><li><a href="/wiki/guides/hardening-docker-containers-for-production">Hardening Docker Containers for Production</a></li><li><a href="/wiki/guides/performing-docker-bench-security-assessment">Performing Docker Bench Security Assessment</a></li><li><a href="/wiki/guides/scanning-docker-images-with-trivy">Scanning Docker Images with Trivy</a></li><li><a href="/wiki/guides/implementing-kubernetes-pod-security-standards">Implementing Kubernetes Pod Security Standards</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

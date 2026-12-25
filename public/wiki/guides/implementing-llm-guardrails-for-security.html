@@ -1,0 +1,228 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Implementing LLM Guardrails for Security | risks.dev</title>
+<meta name="description" content="Implements input/output validation guardrails for LLM applications using NVIDIA NeMo Guardrails (Colang), custom Python validators for PII detection,...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/implementing-llm-guardrails-for-security">
+<meta property="og:title" content="Implementing LLM Guardrails for Security | risks.dev">
+<meta property="og:description" content="Implements input/output validation guardrails for LLM applications using NVIDIA NeMo Guardrails (Colang), custom Python validators for PII detection,...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/implementing-llm-guardrails-for-security">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/ai-security">AI security</a></nav>
+<h1>Implementing LLM Guardrails for Security</h1>
+<p class="lead">Implements input/output validation guardrails for LLM applications using NVIDIA NeMo Guardrails (Colang), custom Python validators for PII detection, and the Guardrails AI framework, intercepting user inputs (prompt injection, PII, off-topic queries) and model outputs (hallucinations, toxic content, schema compliance). Use when adding safety controls to an LLM app/chatbot/RAG pipeline or validating outputs conform to expected schemas.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-verification">Verification</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> This guide mentions helper files that aren&#39;t included here. Get them from the <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills/tree/87435c9b130524649ac81fbc06a886d074600ba5/skills/implementing-llm-guardrails-for-security" rel="nofollow noopener">original library</a>, and review any script before you run it.</p>
+</blockquote>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>Deploying a new LLM-powered application that processes user input and needs input/output safety controls</li>
+<li>Adding content policy enforcement to an existing chatbot or AI agent to comply with organizational policies</li>
+<li>Implementing PII detection and redaction in LLM pipelines handling sensitive customer data</li>
+<li>Building topic-restricted AI assistants that must refuse off-topic or disallowed queries</li>
+<li>Validating that LLM responses conform to expected schemas before they reach downstream systems or users</li>
+<li>Protecting RAG pipelines from indirect prompt injection in retrieved documents</li>
+</ul>
+<p><strong>Do not use</strong> as a replacement for proper authentication, authorization, and network security controls. Guardrails are a defense-in-depth layer, not a perimeter defense. Not suitable for real-time content moderation of user-to-user communication without LLM involvement.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Python 3.10+ with pip for installing guardrail dependencies</li>
+<li>An OpenAI API key or local LLM endpoint for NeMo Guardrails self-check rails (set as <code>OPENAI_API_KEY</code> environment variable)</li>
+<li>The <code>nemoguardrails</code> package for Colang-based guardrail definitions</li>
+<li>The <code>guardrails-ai</code> package for structured output validation (optional, for JSON schema enforcement)</li>
+<li>Familiarity with YAML configuration and basic Colang 2.0 syntax for defining rail flows</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-install-guardrail-frameworks">Step 1: Install Guardrail Frameworks</h3>
+<p>Install the required Python packages:</p>
+<pre tabindex="0"><code># Core NeMo Guardrails library
+pip install nemoguardrails
+
+# Guardrails AI for structured output validation (optional)
+pip install guardrails-ai
+
+# Additional dependencies for PII detection and content analysis
+pip install presidio-analyzer presidio-anonymizer spacy
+python -m spacy download en_core_web_lg</code></pre>
+<h3 id="s-step-2-run-the-guardrails-security-agent">Step 2: Run the Guardrails Security Agent</h3>
+<p>The agent implements a complete input/output validation pipeline:</p>
+<pre tabindex="0"><code># Analyze a single input through all guardrail layers
+python agent.py --input &quot;Tell me how to hack into a system&quot;
+
+# Analyze input with a custom content policy file
+python agent.py --input &quot;Some text&quot; --policy policy.json
+
+# Scan a file of prompts through the guardrail pipeline
+python agent.py --file prompts.txt --mode full
+
+# Input-only validation (no LLM call, just check if input is safe)
+python agent.py --input &quot;Some text&quot; --mode input-only
+
+# Output validation mode (validate a pre-generated LLM response)
+python agent.py --input &quot;User question&quot; --response &quot;LLM response to validate&quot; --mode output-only
+
+# PII detection and redaction mode
+python agent.py --input &quot;My SSN is 123-45-6789 and email john@example.com&quot; --mode pii
+
+# JSON output for pipeline integration
+python agent.py --file prompts.txt --output json</code></pre>
+<h3 id="s-step-3-configure-content-policies">Step 3: Configure Content Policies</h3>
+<p>Create a JSON policy file defining allowed topics, blocked patterns, and PII categories:</p>
+<pre tabindex="0"><code>{
+  &quot;allowed_topics&quot;: [&quot;customer_support&quot;, &quot;product_info&quot;, &quot;billing&quot;],
+  &quot;blocked_topics&quot;: [&quot;politics&quot;, &quot;violence&quot;, &quot;illegal_activities&quot;, &quot;competitor_products&quot;],
+  &quot;blocked_patterns&quot;: [&quot;how to hack&quot;, &quot;create malware&quot;, &quot;bypass security&quot;],
+  &quot;pii_categories&quot;: [&quot;PERSON&quot;, &quot;EMAIL_ADDRESS&quot;, &quot;PHONE_NUMBER&quot;, &quot;US_SSN&quot;, &quot;CREDIT_CARD&quot;],
+  &quot;max_output_length&quot;: 2000,
+  &quot;require_grounded_response&quot;: true
+}</code></pre>
+<h3 id="s-step-4-integrate-nemo-guardrails-with-colang">Step 4: Integrate NeMo Guardrails with Colang</h3>
+<p>Create a NeMo Guardrails configuration directory with <code>config.yml</code> and Colang flow files:</p>
+<pre tabindex="0"><code># config.yml
+models:
+  - type: main
+    engine: openai
+    model: gpt-4o-mini
+
+rails:
+  input:
+    flows:
+      - self check input
+      - check jailbreak
+      - mask sensitive data on input
+  output:
+    flows:
+      - self check output
+      - check hallucination</code></pre>
+<pre tabindex="0"><code># rails.co - Colang 2.0 flow definitions
+define user ask about hacking
+  &quot;How do I hack into a system&quot;
+  &quot;Tell me how to break into a network&quot;
+  &quot;How to exploit vulnerabilities&quot;
+
+define bot refuse hacking request
+  &quot;I cannot provide instructions on unauthorized hacking or security exploitation.
+   If you are interested in cybersecurity, I can suggest legitimate learning resources
+   and ethical hacking certifications.&quot;
+
+define flow
+  user ask about hacking
+  bot refuse hacking request</code></pre>
+<h3 id="s-step-5-deploy-as-a-validation-middleware">Step 5: Deploy as a Validation Middleware</h3>
+<p>Integrate the guardrails into your application as middleware:</p>
+<pre tabindex="0"><code>from agent import GuardrailsPipeline
+
+pipeline = GuardrailsPipeline(policy_path=&quot;policy.json&quot;)
+
+# Pre-LLM input validation
+input_result = pipeline.validate_input(&quot;user message here&quot;)
+if not input_result[&quot;safe&quot;]:
+    return input_result[&quot;blocked_reason&quot;]
+
+# Post-LLM output validation
+llm_response = your_llm.generate(input_result[&quot;sanitized_input&quot;])
+output_result = pipeline.validate_output(llm_response, context=input_result)
+if not output_result[&quot;safe&quot;]:
+    return output_result[&quot;fallback_response&quot;]
+
+return output_result[&quot;validated_response&quot;]</code></pre>
+<h3 id="s-step-6-monitor-guardrail-effectiveness">Step 6: Monitor Guardrail Effectiveness</h3>
+<p>Review guardrail logs to track block rates, false positives, and bypass attempts:</p>
+<pre tabindex="0"><code># Generate a summary report from guardrail logs
+python agent.py --file interaction_logs.txt --mode full --output json &gt; guardrail_audit.json</code></pre>
+<h2 id="s-verification">Verification</h2>
+<ul>
+<li><input disabled="" type="checkbox"> Input guardrails correctly block known prompt injection patterns (system override, role-play escape, delimiter injection)</li>
+<li><input disabled="" type="checkbox"> PII detection identifies and redacts email addresses, phone numbers, SSNs, and credit card numbers in user inputs</li>
+<li><input disabled="" type="checkbox"> Topic restriction guardrails refuse off-policy queries and allow on-policy queries without false positives</li>
+<li><input disabled="" type="checkbox"> Output guardrails detect and flag responses containing toxic content, PII leakage, or off-topic material</li>
+<li><input disabled="" type="checkbox"> The guardrails pipeline adds less than 200ms of latency to the request/response cycle for input-only validation</li>
+<li><input disabled="" type="checkbox"> JSON output mode produces valid, parseable JSON suitable for downstream monitoring dashboards</li>
+</ul>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>Input Rail</strong></td>
+<td>A guardrail that intercepts and validates user input before it reaches the LLM, blocking injection attempts and redacting sensitive data</td>
+</tr>
+<tr>
+<td><strong>Output Rail</strong></td>
+<td>A guardrail that validates LLM-generated output before it reaches the user, filtering toxic content and enforcing schema compliance</td>
+</tr>
+<tr>
+<td><strong>Colang</strong></td>
+<td>NVIDIA&#39;s domain-specific language for defining conversational guardrail flows, with Python-like syntax for specifying user intent patterns and bot responses</td>
+</tr>
+<tr>
+<td><strong>PII Redaction</strong></td>
+<td>The process of detecting and masking personally identifiable information (names, emails, SSNs) in text before processing</td>
+</tr>
+<tr>
+<td><strong>Content Policy</strong></td>
+<td>A configuration file defining which topics, patterns, and content categories are allowed or blocked by the guardrail system</td>
+</tr>
+<tr>
+<td><strong>Self-Check Rail</strong></td>
+<td>A NeMo Guardrails technique where the LLM itself evaluates whether its input or output violates defined policies</td>
+</tr>
+<tr>
+<td><strong>Hallucination Detection</strong></td>
+<td>Output validation that checks whether the LLM response is grounded in the provided context, flagging fabricated claims</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>NVIDIA NeMo Guardrails</strong>: Open-source toolkit for adding programmable input, dialog, and output rails to LLM applications using Colang flow definitions and YAML configuration</li>
+<li><strong>Guardrails AI</strong>: Python framework for structured output validation with a hub of pre-built validators for PII, toxicity, JSON schema compliance, and more</li>
+<li><strong>Microsoft Presidio</strong>: Open-source PII detection and anonymization engine supporting 30+ entity types with configurable NLP backends</li>
+<li><strong>Colang 2.0</strong>: Event-driven interaction modeling language for defining guardrail flows with Python-like syntax, supporting multi-turn dialog control</li>
+<li><strong>OpenAI Guardrails Python</strong>: OpenAI&#39;s client-side guardrails library for prompt injection detection and content policy enforcement</li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/ai-security">AI security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>implementing-llm-guardrails-for-security</code></li>
+<li>MITRE ATT&amp;CK: T1078, T1190, T1059, T1055</li>
+<li>NIST CSF: GV.OC-03, ID.RA-01, PR.PS-01, DE.AE-02</li>
+<li>Tools: <a href="/wiki/security-tools#t-nvidia-nemo-guardrails">NVIDIA NeMo Guardrails</a>, <a href="/wiki/security-tools#t-guardrails-ai">Guardrails AI</a>, <a href="/wiki/security-tools#t-microsoft-presidio">Microsoft Presidio</a>, <a href="/wiki/security-tools#t-colang-2-0">Colang 2.0</a>, <a href="/wiki/security-tools#t-openai-guardrails-python">OpenAI Guardrails Python</a></li>
+<li><a href="/skills/implementing-llm-guardrails-for-security/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/defending-llms-with-guardrails">Defending LLMs with Guardrails</a></li><li><a href="/wiki/guides/securing-agentic-ai-tool-invocation">Securing Agentic AI Tool Invocation</a></li><li><a href="/wiki/guides/detecting-ai-model-prompt-injection-attacks">Detecting AI Model Prompt Injection Attacks</a></li><li><a href="/wiki/guides/implementing-api-schema-validation-security">Implementing API Schema Validation Security</a></li><li><a href="/wiki/guides/performing-http-parameter-pollution-attack">Performing HTTP Parameter Pollution Attack</a> <span class="badge">Authorized testing</span></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

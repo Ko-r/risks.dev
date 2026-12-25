@@ -1,0 +1,426 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Performing Network Traffic Analysis with Zeek | risks.dev</title>
+<meta name="description" content="Deploy Zeek (formerly Bro) as a passive network security monitor to generate structured logs of protocol metadata (HTTP, DNS, TLS, SSH, SMTP, FTP, and...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/performing-network-traffic-analysis-with-zeek">
+<meta property="og:title" content="Performing Network Traffic Analysis with Zeek | risks.dev">
+<meta property="og:description" content="Deploy Zeek (formerly Bro) as a passive network security monitor to generate structured logs of protocol metadata (HTTP, DNS, TLS, SSH, SMTP, FTP, and...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/performing-network-traffic-analysis-with-zeek">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/network-security">Network security</a></nav>
+<h1>Performing Network Traffic Analysis with Zeek</h1>
+<p class="lead">Deploy Zeek (formerly Bro) as a passive network security monitor to generate structured logs of protocol metadata (HTTP, DNS, TLS, SSH, SMTP, FTP, and more), write custom detection scripts, and integrate outputs with SIEM platforms. Use when standing up continuous, high-fidelity network traffic monitoring for threat detection, anomaly identification, or forensic investigation beyond what raw PCAP analysis provides.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-core-concepts">Core Concepts</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-analysis-techniques">Analysis Techniques</a></li><li><a href="#s-best-practices">Best Practices</a></li><li><a href="#s-references">References</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 20, 2026: corrected Zeek scripts that were loaded from the wrong place, which stopped Zeek from starting.</p>
+</blockquote>
+<h2 id="s-overview">Overview</h2>
+<p>Zeek (formerly Bro) is an open-source network analysis framework that operates as a passive network security monitor. Unlike traditional signature-based IDS tools, Zeek generates high-fidelity structured logs from observed network traffic, capturing detailed metadata for protocols including HTTP, DNS, TLS, SSH, SMTP, FTP, and dozens more. Zeek&#39;s extensible scripting language enables custom detection logic, behavioral analysis, and automated response. This skill covers deploying Zeek, understanding its log architecture, writing custom detection scripts, and integrating outputs with SIEM platforms.</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When conducting security assessments that involve performing network traffic analysis with zeek</li>
+<li>When following incident response procedures for related security events</li>
+<li>When performing scheduled security testing or auditing activities</li>
+<li>When validating security controls through hands-on testing</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Linux server (Ubuntu 22.04+ or CentOS 8+) with 4+ CPU cores and 8GB+ RAM</li>
+<li>Network TAP or SPAN port mirroring configured for traffic capture</li>
+<li>Zeek 6.0+ installed (via package manager or source compilation)</li>
+<li>Root or capture group privileges for packet capture</li>
+<li>SIEM platform (Splunk, ELK Stack, or QRadar) for log ingestion</li>
+</ul>
+<h2 id="s-core-concepts">Core Concepts</h2>
+<h3 id="s-zeek-architecture">Zeek Architecture</h3>
+<p>Zeek operates in two main modes:</p>
+<ol>
+<li><strong>Live Capture</strong> - Monitors traffic in real-time on one or more network interfaces</li>
+<li><strong>Offline Analysis</strong> - Processes saved PCAP files for retrospective analysis</li>
+</ol>
+<p>The processing pipeline consists of:</p>
+<ul>
+<li><strong>Packet Capture Layer</strong> - Reads raw packets from interfaces or PCAP files</li>
+<li><strong>Event Engine</strong> - Reassembles TCP streams and generates protocol events</li>
+<li><strong>Script Interpreter</strong> - Executes Zeek scripts that process events and generate logs</li>
+<li><strong>Log Framework</strong> - Writes structured logs in TSV, JSON, or custom formats</li>
+</ul>
+<h3 id="s-log-architecture">Log Architecture</h3>
+<p>Zeek generates protocol-specific log files:</p>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Log File</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>conn.log</code></td>
+<td>TCP/UDP/ICMP connection summaries with duration, bytes, state</td>
+</tr>
+<tr>
+<td><code>dns.log</code></td>
+<td>DNS queries and responses with query type, answers, TTL</td>
+</tr>
+<tr>
+<td><code>http.log</code></td>
+<td>HTTP requests/responses with URIs, user agents, MIME types</td>
+</tr>
+<tr>
+<td><code>ssl.log</code></td>
+<td>TLS handshake details including certificate chain, JA3/JA3S</td>
+</tr>
+<tr>
+<td><code>files.log</code></td>
+<td>File transfers with MIME types, hashes (MD5, SHA1, SHA256)</td>
+</tr>
+<tr>
+<td><code>notice.log</code></td>
+<td>Alerts generated by Zeek detection scripts</td>
+</tr>
+<tr>
+<td><code>weird.log</code></td>
+<td>Protocol anomalies and unexpected behaviors</td>
+</tr>
+<tr>
+<td><code>x509.log</code></td>
+<td>Certificate details from TLS connections</td>
+</tr>
+<tr>
+<td><code>smtp.log</code></td>
+<td>Email metadata including sender, recipient, subject</td>
+</tr>
+<tr>
+<td><code>ssh.log</code></td>
+<td>SSH connection details and authentication results</td>
+</tr>
+<tr>
+<td><code>pe.log</code></td>
+<td>Portable Executable file metadata</td>
+</tr>
+<tr>
+<td><code>dpd.log</code></td>
+<td>Dynamic Protocol Detection failures</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-install-and-configure-zeek">Step 1: Install and Configure Zeek</h3>
+<pre tabindex="0"><code># Install Zeek on Ubuntu
+sudo apt-get install -y zeek
+
+# Or install from Zeek repository
+echo 'deb http://download.opensuse.org/repositories/security:/zeek/xUbuntu_22.04/ /' | \
+    sudo tee /etc/apt/sources.list.d/zeek.list
+sudo apt-get update &amp;&amp; sudo apt-get install -y zeek-lts
+
+# Verify installation
+zeek --version</code></pre>
+<p>Configure the node layout in <code>/opt/zeek/etc/node.cfg</code>:</p>
+<pre tabindex="0"><code>[manager]
+type=manager
+host=localhost
+
+[proxy-1]
+type=proxy
+host=localhost
+
+[worker-1]
+type=worker
+host=localhost
+interface=eth0
+lb_method=pf_ring
+lb_procs=4
+
+[worker-2]
+type=worker
+host=localhost
+interface=eth1
+lb_method=pf_ring
+lb_procs=4</code></pre>
+<p>Configure network definitions in <code>/opt/zeek/etc/networks.cfg</code>:</p>
+<pre tabindex="0"><code># Internal network ranges
+10.0.0.0/8         Private RFC1918
+172.16.0.0/12      Private RFC1918
+192.168.0.0/16     Private RFC1918</code></pre>
+<h3 id="s-step-2-configure-logging-and-output">Step 2: Configure Logging and Output</h3>
+<p>Edit <code>/opt/zeek/share/zeek/site/local.zeek</code>:</p>
+<pre tabindex="0"><code># Load standard detection scripts
+@load base/protocols/conn
+@load base/protocols/dns
+@load base/protocols/http
+@load base/protocols/ssl
+@load base/protocols/ssh
+@load base/protocols/smtp
+@load base/protocols/ftp
+
+# Load file analysis
+@load policy/frameworks/files/hash-all-files
+@load policy/frameworks/files/extract-all-files
+
+# Load detection frameworks
+@load base/frameworks/notice
+@load base/frameworks/intel
+@load base/frameworks/files
+@load base/frameworks/software
+
+# Load additional protocol analyzers
+@load policy/protocols/ssl/validate-certs
+@load policy/protocols/ssl/log-hostcerts-only
+@load policy/protocols/ssh/detect-bruteforcing
+@load policy/protocols/dns/detect-external-names
+@load policy/protocols/http/detect-sql-injection
+
+# Enable JA3 fingerprinting (an add-on: run &quot;zkg install ja3&quot; first)
+@load packages
+
+# Enable JSON output for SIEM ingestion
+@load policy/tuning/json-logs
+
+redef LogAscii::use_json = T;
+
+# Configure file extraction directory
+redef FileExtract::prefix = &quot;/opt/zeek/extracted/&quot;;
+
+# Set notice email
+redef Notice::mail_dest = &quot;soc@example.com&quot;;</code></pre>
+<h3 id="s-step-3-write-custom-detection-scripts">Step 3: Write Custom Detection Scripts</h3>
+<p>Create detection scripts for common threats:</p>
+<p><strong>Detect DNS Tunneling</strong> (<code>/opt/zeek/share/zeek/site/detect-dns-tunnel.zeek</code>):</p>
+<pre tabindex="0"><code>@load base/protocols/dns
+
+module DNSTunnel;
+
+export {
+    redef enum Notice::Type += {
+        DNS_Tunnel_Suspected
+    };
+
+    # Threshold for suspicious DNS query length
+    const query_len_threshold = 50 &amp;redef;
+
+    # Track query counts per host per domain
+    global dns_query_counts: table[addr, string] of count &amp;default=0 &amp;create_expire=5min;
+
+    # High query volume threshold
+    const query_volume_threshold = 100 &amp;redef;
+}
+
+event dns_request(c: connection, msg: dns_msg, query: string, qtype: count, qclass: count)
+{
+    if ( |query| &gt; query_len_threshold )
+    {
+        local parts = split_string(query, /\./);
+        if ( |parts| &gt; 3 )
+        {
+            local base_domain = cat(parts[|parts|-2], &quot;.&quot;, parts[|parts|-1]);
+            dns_query_counts[c$id$orig_h, base_domain] += 1;
+
+            if ( dns_query_counts[c$id$orig_h, base_domain] &gt; query_volume_threshold )
+            {
+                NOTICE([$note=DNS_Tunnel_Suspected,
+                        $msg=fmt(&quot;Possible DNS tunneling: %s queries to %s with long query names&quot;,
+                                 c$id$orig_h, base_domain),
+                        $conn=c,
+                        $identifier=cat(c$id$orig_h, base_domain),
+                        $suppress_for=30min]);
+            }
+        }
+    }
+}</code></pre>
+<p><strong>Detect Beaconing Behavior</strong> (<code>/opt/zeek/share/zeek/site/detect-beaconing.zeek</code>):</p>
+<pre tabindex="0"><code>@load base/protocols/conn
+
+module Beaconing;
+
+export {
+    redef enum Notice::Type += {
+        C2_Beacon_Detected
+    };
+
+    # Track connection intervals
+    global conn_intervals: table[addr, addr, port] of vector of time &amp;create_expire=1hr;
+
+    const min_connections = 20 &amp;redef;
+    const jitter_threshold = 0.15 &amp;redef;
+}
+
+event connection_state_remove(c: connection)
+{
+    if ( c$id$resp_p == 80/tcp || c$id$resp_p == 443/tcp )
+    {
+        local key = [c$id$orig_h, c$id$resp_h, c$id$resp_p];
+
+        if ( key !in conn_intervals )
+            conn_intervals[key] = vector();
+
+        conn_intervals[key] += network_time();
+
+        if ( |conn_intervals[key]| &gt;= min_connections )
+        {
+            local intervals: vector of interval = vector();
+            local i = 1;
+            while ( i &lt; |conn_intervals[key]| )
+            {
+                intervals += conn_intervals[key][i] - conn_intervals[key][i-1];
+                i += 1;
+            }
+
+            # Calculate mean and standard deviation
+            local sum_val = 0.0;
+            for ( idx in intervals )
+                sum_val += interval_to_double(intervals[idx]);
+
+            local mean_val = sum_val / |intervals|;
+
+            local variance = 0.0;
+            for ( idx in intervals )
+            {
+                local diff = interval_to_double(intervals[idx]) - mean_val;
+                variance += diff * diff;
+            }
+            variance = variance / |intervals|;
+            local stddev = sqrt(variance);
+
+            if ( mean_val &gt; 0 &amp;&amp; (stddev / mean_val) &lt; jitter_threshold )
+            {
+                NOTICE([$note=C2_Beacon_Detected,
+                        $msg=fmt(&quot;Possible C2 beaconing: %s -&gt; %s:%s (interval=%.1fs, jitter=%.2f)&quot;,
+                                 c$id$orig_h, c$id$resp_h, c$id$resp_p,
+                                 mean_val, stddev/mean_val),
+                        $conn=c,
+                        $identifier=cat(c$id$orig_h, c$id$resp_h),
+                        $suppress_for=1hr]);
+            }
+        }
+    }
+}</code></pre>
+<h3 id="s-step-4-configure-intel-framework">Step 4: Configure Intel Framework</h3>
+<p>Load threat intelligence feeds into Zeek:</p>
+<pre tabindex="0"><code># In local.zeek
+@load frameworks/intel/seen
+@load frameworks/intel/do_notice
+
+redef Intel::read_files += {
+    &quot;/opt/zeek/intel/malicious-ips.intel&quot;,
+    &quot;/opt/zeek/intel/malicious-domains.intel&quot;,
+    &quot;/opt/zeek/intel/malicious-hashes.intel&quot;,
+};</code></pre>
+<p>Intel file format (<code>/opt/zeek/intel/malicious-ips.intel</code>):</p>
+<pre tabindex="0"><code>#fields	indicator	indicator_type	meta.source	meta.desc	meta.do_notice
+198.51.100.50	Intel::ADDR	abuse.ch	Known C2 server	T
+203.0.113.100	Intel::ADDR	threatfeed	Ransomware infrastructure	T</code></pre>
+<h3 id="s-step-5-deploy-and-operate">Step 5: Deploy and Operate</h3>
+<pre tabindex="0"><code># Deploy Zeek cluster
+sudo /opt/zeek/bin/zeekctl deploy
+
+# Check cluster status
+sudo /opt/zeek/bin/zeekctl status
+
+# Process offline PCAP
+zeek -r capture.pcap local.zeek
+
+# View logs
+cat /opt/zeek/logs/current/conn.log | zeek-cut id.orig_h id.resp_h id.resp_p proto service duration orig_bytes resp_bytes
+
+# Search for specific connections
+cat /opt/zeek/logs/current/dns.log | zeek-cut query answers | grep -i &quot;suspicious&quot;
+
+# Rotate logs
+sudo /opt/zeek/bin/zeekctl cron</code></pre>
+<h3 id="s-step-6-siem-integration">Step 6: SIEM Integration</h3>
+<p><strong>Filebeat configuration for ELK Stack:</strong></p>
+<pre tabindex="0"><code>filebeat.inputs:
+  - type: log
+    enabled: true
+    paths:
+      - /opt/zeek/logs/current/*.log
+    json.keys_under_root: true
+    json.add_error_key: true
+    fields:
+      source: zeek
+    fields_under_root: true
+
+output.elasticsearch:
+  hosts: [&quot;https://elasticsearch:9200&quot;]
+  index: &quot;zeek-%{+yyyy.MM.dd}&quot;
+
+setup.template.name: &quot;zeek&quot;
+setup.template.pattern: &quot;zeek-*&quot;</code></pre>
+<h2 id="s-analysis-techniques">Analysis Techniques</h2>
+<h3 id="s-connection-analysis">Connection Analysis</h3>
+<pre tabindex="0"><code># Find top talkers by bytes
+cat conn.log | zeek-cut id.orig_h orig_bytes | sort -t$'\t' -k2 -rn | head -20
+
+# Find long-duration connections (potential C2)
+cat conn.log | zeek-cut id.orig_h id.resp_h id.resp_p duration | awk '$4 &gt; 3600' | sort -t$'\t' -k4 -rn
+
+# Find connections with unusual ports
+cat conn.log | zeek-cut id.resp_p proto | sort | uniq -c | sort -rn | head -30</code></pre>
+<h3 id="s-tls-analysis">TLS Analysis</h3>
+<pre tabindex="0"><code># Find self-signed certificates
+cat ssl.log | zeek-cut server_name validation_status | grep &quot;self signed&quot;
+
+# Extract JA3 fingerprints for known malware
+cat ssl.log | zeek-cut ja3 server_name | sort | uniq -c | sort -rn
+
+# Find expired certificates
+cat ssl.log | zeek-cut server_name not_valid_after | awk -F'\t' '$2 &lt; systime()'</code></pre>
+<h2 id="s-best-practices">Best Practices</h2>
+<ul>
+<li><strong>TAP Over SPAN</strong> - Use network TAPs instead of SPAN ports to avoid packet loss under load</li>
+<li><strong>Worker Scaling</strong> - Assign 1 Zeek worker per 1 Gbps of monitored traffic</li>
+<li><strong>AF_PACKET Clusters</strong> - Use AF_PACKET with load balancing for multi-core processing</li>
+<li><strong>Log Rotation</strong> - Configure automatic log rotation and archival (default: hourly)</li>
+<li><strong>Intel Updates</strong> - Automate threat intelligence feed updates at least daily</li>
+<li><strong>Packet Loss Monitoring</strong> - Monitor <code>capture_loss.log</code> for dropped packets</li>
+<li><strong>Custom Scripts</strong> - Develop organization-specific detections based on threat landscape</li>
+</ul>
+<h2 id="s-references">References</h2>
+<ul>
+<li><a href="https://docs.zeek.org/en/master/" rel="nofollow noopener">Zeek Documentation</a></li>
+<li><a href="https://docs.zeek.org/en/master/script-reference/index.html" rel="nofollow noopener">Zeek Scripting Reference</a></li>
+<li><a href="https://docs.zeek.org/en/master/frameworks/intel.html" rel="nofollow noopener">Zeek Intel Framework</a></li>
+<li><a href="https://www.cisa.gov/resources-tools/services/kismet" rel="nofollow noopener">CISA Zeek Resources</a></li>
+<li><a href="https://github.com/zeek/zeek" rel="nofollow noopener">Zeek GitHub Repository</a></li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/network-security">Network security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>performing-network-traffic-analysis-with-zeek</code></li>
+<li>MITRE ATT&amp;CK: T1046, T1040, T1557, T1071, T1685.002</li>
+<li>NIST CSF: PR.IR-01, DE.CM-01, ID.AM-03, PR.DS-02</li>
+<li><a href="/skills/performing-network-traffic-analysis-with-zeek/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/building-threat-feed-aggregation-with-misp">Building Threat Feed Aggregation with MISP</a></li><li><a href="/wiki/guides/building-threat-intelligence-feed-integration">Building Threat Intelligence Feed Integration</a></li><li><a href="/wiki/guides/configuring-suricata-for-network-monitoring">Configuring Suricata for Network Monitoring</a></li><li><a href="/wiki/guides/performing-network-forensics-with-wireshark">Performing Network Forensics with Wireshark</a></li><li><a href="/wiki/guides/analyzing-network-packets-with-scapy">Analyzing Network Packets with Scapy</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

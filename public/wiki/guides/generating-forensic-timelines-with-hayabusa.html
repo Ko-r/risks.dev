@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Generating Forensic Timelines with Hayabusa | risks.dev</title>
+<meta name="description" content="Run Hayabusa against collected Windows EVTX files to apply Sigma detection rules and produce a prioritized, chronological CSV/JSON timeline with...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/generating-forensic-timelines-with-hayabusa">
+<meta property="og:title" content="Generating Forensic Timelines with Hayabusa | risks.dev">
+<meta property="og:description" content="Run Hayabusa against collected Windows EVTX files to apply Sigma detection rules and produce a prioritized, chronological CSV/JSON timeline with...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/generating-forensic-timelines-with-hayabusa">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/digital-forensics">Digital forensics</a></nav>
+<h1>Generating Forensic Timelines with Hayabusa</h1>
+<p class="lead">Run Hayabusa against collected Windows EVTX files to apply Sigma detection rules and produce a prioritized, chronological CSV/JSON timeline with severity levels, MITRE ATT&amp;CK mappings, and per-host/per-Event-ID metrics. Use during DFIR triage to turn raw event logs into a fast, SIEM-free incident timeline, or to export results into Timesketch or Timeline Explorer for collaborative analysis.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-objectives">Objectives</a></li><li><a href="#s-mitre-att-ck-mapping">MITRE ATT&amp;CK Mapping</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-tools-and-resources">Tools and Resources</a></li><li><a href="#s-validation-criteria">Validation Criteria</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 19, 2026: installs now use fixed versions and check downloads before running them.</p>
+</blockquote>
+<h2 id="s-overview">Overview</h2>
+<p>Hayabusa (隼, Japanese for &quot;peregrine falcon&quot;) is a Sigma-based threat-hunting and fast-forensics timeline generator for Windows event logs, developed by Yamato Security in Rust. It parses <code>.evtx</code> files (offline or via live analysis of a local host), applies a large built-in library of Sigma detection rules plus Hayabusa-specific rules, and produces a single, readable, chronological timeline of high-signal events with severity levels, MITRE ATT&amp;CK tactics, and rule references. This collapses thousands of raw event-log records into a prioritized incident timeline that an analyst can review quickly.</p>
+<p>Hayabusa is purpose-built for DFIR triage. Instead of loading EVTX into a SIEM, an investigator runs a single binary against a directory of collected logs and gets a CSV or JSON timeline plus metrics (events per computer, per Event ID, per channel). Because detections are Sigma-based, coverage tracks the open detection-engineering community, and rules can be updated on demand with <code>update-rules</code>. The tool&#39;s output integrates with downstream analysis: CSV opens in Timeline Explorer, JSONL feeds into <code>jq</code>, and <code>timesketch-*</code> profiles export directly into Timesketch.</p>
+<p>A frequent finding in Hayabusa timelines is malicious PowerShell — MITRE ATT&amp;CK <strong>T1059.001 (Command and Scripting Interpreter: PowerShell)</strong> — surfaced via Sigma rules over Event ID 4104 (script-block logging), 4103, and Sysmon process creation. This skill maps to NIST CSF <strong>RS.AN-03</strong> (analysis is performed to establish what has taken place during an incident).</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>During incident-response triage, to turn a pile of collected <code>.evtx</code> files into a prioritized timeline.</li>
+<li>When you need fast, SIEM-free detection over Windows event logs with community Sigma coverage.</li>
+<li>To enumerate suspicious activity (PowerShell, account changes, lateral movement) across many hosts&#39; logs.</li>
+<li>To produce metrics (events per computer/Event ID/channel) and pivot keywords for deeper hunting.</li>
+<li>To export an incident timeline into Timesketch or Timeline Explorer for collaborative analysis.</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Hayabusa binary. Download a pre-compiled release (Windows/Linux/macOS) from GitHub:<pre tabindex="0"><code># Linux example
+# Download a fixed release, and only unpack it if the SHA-256 matches
+# To use a newer release, change the version and the SHA-256 together, using the maker's release page.
+curl -fsSLO https://github.com/Yamato-Security/hayabusa/releases/download/v4.5.2/hayabusa-4.5.2-lin-x64-gnu.zip
+echo &quot;2e8b61c3ec33bb28648c8449a312a8cf83883052be8994cec6e811a65f12680f  hayabusa-4.5.2-lin-x64-gnu.zip&quot; | sha256sum -c - &amp;&amp; \
+  unzip -q hayabusa-4.5.2-lin-x64-gnu.zip -d hayabusa &amp;&amp; cd hayabusa &amp;&amp; \
+  chmod +x hayabusa-4.5.2-lin-x64-gnu &amp;&amp; ./hayabusa-4.5.2-lin-x64-gnu help</code></pre>
+Or build from source (rules are a submodule):<pre tabindex="0"><code>git clone --branch v4.5.2 https://github.com/Yamato-Security/hayabusa.git --recursive
+cd hayabusa &amp;&amp; cargo build --release</code></pre>
+</li>
+<li>Collected Windows <code>.evtx</code> files (or run with <code>--live-analysis</code> on the host, as Administrator).</li>
+<li>Updated detection rules:<pre tabindex="0"><code>./hayabusa update-rules</code></pre>
+</li>
+<li>Optional: Timeline Explorer (Windows) or Timesketch for visualizing output; <code>jq</code> for JSONL.</li>
+</ul>
+<h2 id="s-objectives">Objectives</h2>
+<ul>
+<li>Build a CSV or JSON forensic timeline from a directory of <code>.evtx</code> files.</li>
+<li>Update and tune the Sigma rule set used for detection.</li>
+<li>Select an output profile appropriate to the investigation (minimal vs. verbose vs. timesketch).</li>
+<li>Generate metrics (computer, Event ID, log) and pivot keywords for hunting leads.</li>
+<li>Filter the timeline by minimum severity to focus triage.</li>
+<li>Search logs for specific IOCs by keyword or regex.</li>
+</ul>
+<h2 id="s-mitre-att-ck-mapping">MITRE ATT&amp;CK Mapping</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Technique ID</th>
+<th>Official Name</th>
+<th>Why Hayabusa Detects It</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>T1059.001</td>
+<td>Command and Scripting Interpreter: PowerShell</td>
+<td>Sigma rules over Event IDs 4104/4103 and Sysmon flag malicious PowerShell</td>
+</tr>
+<tr>
+<td>T1059.003</td>
+<td>Command and Scripting Interpreter: Windows Command Shell</td>
+<td>Rules over process-creation events surface suspicious cmd usage</td>
+</tr>
+<tr>
+<td>T1078</td>
+<td>Valid Accounts</td>
+<td>Logon events (4624/4625/4672) reveal anomalous authentication</td>
+</tr>
+<tr>
+<td>T1547.001</td>
+<td>Boot or Logon Autostart Execution: Registry Run Keys / Startup Folder</td>
+<td>Rules over registry-modification events flag persistence</td>
+</tr>
+<tr>
+<td>T1053.005</td>
+<td>Scheduled Task/Job: Scheduled Task</td>
+<td>Event ID 4698/106 rules surface task creation</td>
+</tr>
+<tr>
+<td>T1003</td>
+<td>OS Credential Dumping</td>
+<td>Rules flag LSASS access and credential-dumping patterns</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-1-update-the-rule-set">1. Update the rule set</h3>
+<p>Pull the latest Sigma and Hayabusa rules before every investigation.</p>
+<pre tabindex="0"><code>./hayabusa update-rules</code></pre>
+<h3 id="s-2-build-a-csv-timeline-from-collected-logs">2. Build a CSV timeline from collected logs</h3>
+<p>Point Hayabusa at a directory of <code>.evtx</code> files and write a CSV timeline. <code>-w</code> skips the interactive wizard for scripted runs.</p>
+<pre tabindex="0"><code>./hayabusa csv-timeline -d ./collected_evtx -o timeline.csv -w
+# UTC timestamps for cross-host correlation
+./hayabusa csv-timeline -d ./collected_evtx -o timeline_utc.csv -U -w</code></pre>
+<h3 id="s-3-choose-an-output-profile">3. Choose an output profile</h3>
+<p>Profiles control detail. Use <code>verbose</code> to include MITRE ATT&amp;CK tactics, tags, and the source rule/EVTX file; <code>all-field-info</code> to retain every original field.</p>
+<pre tabindex="0"><code># Verbose: adds MITRE tactics, tags, rule file, evtx file
+./hayabusa csv-timeline -d ./collected_evtx -o timeline_verbose.csv -p verbose -w
+# Preserve all original event fields
+./hayabusa csv-timeline -d ./collected_evtx -o timeline_full.csv -p all-field-info -w</code></pre>
+<p>Available profiles: <code>minimal</code>, <code>standard</code> (default), <code>verbose</code>, <code>all-field-info</code>, <code>all-field-info-verbose</code>, <code>super-verbose</code>, <code>timesketch-minimal</code>, <code>timesketch-verbose</code>.</p>
+<h3 id="s-4-filter-by-minimum-severity">4. Filter by minimum severity</h3>
+<p>Focus triage on the highest-confidence detections with <code>-m</code>/<code>--min-level</code>.</p>
+<pre tabindex="0"><code>./hayabusa csv-timeline -d ./collected_evtx -o critical.csv -m high -w</code></pre>
+<p>Levels: <code>informational</code>, <code>low</code>, <code>medium</code>, <code>high</code>, <code>critical</code>.</p>
+<h3 id="s-5-produce-a-json-jsonl-timeline-for-tooling">5. Produce a JSON/JSONL timeline for tooling</h3>
+<p>JSONL feeds cleanly into <code>jq</code> and downstream pipelines.</p>
+<pre tabindex="0"><code>./hayabusa json-timeline -d ./collected_evtx -L -o timeline.jsonl -w
+# Example: top rule titles
+jq -r '.RuleTitle' timeline.jsonl | sort | uniq -c | sort -rn | head</code></pre>
+<h3 id="s-6-generate-metrics-and-pivot-keywords">6. Generate metrics and pivot keywords</h3>
+<p>Summaries reveal which hosts and Event IDs dominate, and pivot keywords give hunting leads.</p>
+<pre tabindex="0"><code>./hayabusa computer-metrics -d ./collected_evtx -o computers.csv
+./hayabusa eid-metrics -d ./collected_evtx -o eid.csv
+./hayabusa log-metrics -d ./collected_evtx -o logs.csv
+./hayabusa pivot-keywords-list -d ./collected_evtx -m medium -o pivots</code></pre>
+<h3 id="s-7-search-logs-for-specific-iocs">7. Search logs for specific IOCs</h3>
+<p>Use the <code>search</code> command for keyword or regex hunting independent of detection rules.</p>
+<pre tabindex="0"><code># Keyword search (case-insensitive) for a suspicious binary
+./hayabusa search -d ./collected_evtx -k &quot;powershell&quot; -i
+# Regex search for base64-looking PowerShell encoded commands
+./hayabusa search -d ./collected_evtx -r &quot;-[Ee]nc(odedCommand)?\s+[A-Za-z0-9+/=]{20,}&quot;</code></pre>
+<h3 id="s-8-live-triage-on-a-running-host">8. Live triage on a running host</h3>
+<p>On the affected machine (Administrator), analyze local logs without exporting first.</p>
+<pre tabindex="0"><code>./hayabusa csv-timeline -l -o live_timeline.csv -m high -w</code></pre>
+<h2 id="s-tools-and-resources">Tools and Resources</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Tool</th>
+<th>Purpose</th>
+<th>Source</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Hayabusa</td>
+<td>Sigma-based EVTX timeline/threat hunting</td>
+<td><a href="https://github.com/Yamato-Security/hayabusa" rel="nofollow noopener">https://github.com/Yamato-Security/hayabusa</a></td>
+</tr>
+<tr>
+<td>hayabusa-rules</td>
+<td>Sigma + Hayabusa detection rules</td>
+<td><a href="https://github.com/Yamato-Security/hayabusa-rules" rel="nofollow noopener">https://github.com/Yamato-Security/hayabusa-rules</a></td>
+</tr>
+<tr>
+<td>Takajō</td>
+<td>Hayabusa results analyzer</td>
+<td><a href="https://github.com/Yamato-Security/takajo" rel="nofollow noopener">https://github.com/Yamato-Security/takajo</a></td>
+</tr>
+<tr>
+<td>Timeline Explorer</td>
+<td>Review CSV timelines</td>
+<td><a href="https://ericzimmerman.github.io/" rel="nofollow noopener">https://ericzimmerman.github.io/</a></td>
+</tr>
+<tr>
+<td>Timesketch</td>
+<td>Collaborative timeline analysis</td>
+<td><a href="https://timesketch.org/" rel="nofollow noopener">https://timesketch.org/</a></td>
+</tr>
+<tr>
+<td>Sigma</td>
+<td>Generic detection rule format</td>
+<td><a href="https://github.com/SigmaHQ/sigma" rel="nofollow noopener">https://github.com/SigmaHQ/sigma</a></td>
+</tr>
+</tbody></table></div>
+<h2 id="s-validation-criteria">Validation Criteria</h2>
+<ul>
+<li><input disabled="" type="checkbox"> Hayabusa binary installed and <code>--version</code> confirmed.</li>
+<li><input disabled="" type="checkbox"> Rules updated with <code>update-rules</code> before analysis.</li>
+<li><input disabled="" type="checkbox"> CSV timeline generated from the collected <code>.evtx</code> directory.</li>
+<li><input disabled="" type="checkbox"> Appropriate output profile selected for the investigation goal.</li>
+<li><input disabled="" type="checkbox"> Timeline filtered by minimum severity for triage focus.</li>
+<li><input disabled="" type="checkbox"> JSON/JSONL timeline produced for downstream tooling where needed.</li>
+<li><input disabled="" type="checkbox"> Computer/EID/log metrics generated.</li>
+<li><input disabled="" type="checkbox"> Pivot keywords list produced for hunting leads.</li>
+<li><input disabled="" type="checkbox"> Targeted IOC searches run with keyword/regex.</li>
+<li><input disabled="" type="checkbox"> Findings (e.g., PowerShell T1059.001 detections) documented in the incident timeline.</li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/digital-forensics">Digital forensics</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>generating-forensic-timelines-with-hayabusa</code></li>
+<li>MITRE ATT&amp;CK: T1059.001</li>
+<li>NIST CSF: RS.AN-03</li>
+<li>Tools: <a href="/wiki/security-tools#t-hayabusa">Hayabusa</a>, <a href="/wiki/security-tools#t-hayabusa-rules">hayabusa-rules</a>, <a href="/wiki/security-tools#t-takaj">Takajō</a>, <a href="/wiki/security-tools#t-timeline-explorer">Timeline Explorer</a>, <a href="/wiki/security-tools#t-timesketch">Timesketch</a>, <a href="/wiki/security-tools#t-sigma">Sigma</a></li>
+<li><a href="/skills/generating-forensic-timelines-with-hayabusa/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/extracting-windows-event-logs-artifacts">Extracting Windows Event Logs Artifacts</a></li><li><a href="/wiki/guides/hunting-evtx-with-chainsaw">Hunting EVTX with Chainsaw</a></li><li><a href="/wiki/guides/hunting-for-anomalous-powershell-execution">Hunting for Anomalous PowerShell Execution</a></li><li><a href="/wiki/guides/building-detection-rules-with-sigma">Building Detection Rules with Sigma</a></li><li><a href="/wiki/guides/detecting-rdp-brute-force-attacks">Detecting RDP Brute Force Attacks</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Implementing Sigstore for Software Signing | risks.dev</title>
+<meta name="description" content="Implements Sigstore-based software signing and verification using Cosign keyless signing, Rekor transparency log verification, and Fulcio certificate...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/implementing-sigstore-for-software-signing">
+<meta property="og:title" content="Implementing Sigstore for Software Signing | risks.dev">
+<meta property="og:description" content="Implements Sigstore-based software signing and verification using Cosign keyless signing, Rekor transparency log verification, and Fulcio certificate...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/implementing-sigstore-for-software-signing">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/supply-chain-security">Supply chain security</a></nav>
+<h1>Implementing Sigstore for Software Signing</h1>
+<p class="lead">Implements Sigstore-based software signing and verification using Cosign keyless signing, Rekor transparency log verification, and Fulcio certificate authority integration to establish cryptographic provenance for container images, binaries, and software artifacts, including OIDC-based identity binding and CI/CD pipeline integration. Use when setting up keyless container/artifact signing, verifying signatures against the Rekor transparency log, or deploying Sigstore in a supply-chain security workflow.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 19, 2026: installs now use fixed versions and check downloads before running them.</p>
+</blockquote>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>Signing container images and software artifacts without managing long-lived cryptographic keys</li>
+<li>Establishing verifiable provenance for build outputs in CI/CD pipelines using OIDC identity binding</li>
+<li>Querying the Rekor transparency log to audit when and by whom an artifact was signed</li>
+<li>Verifying that container images pulled from registries were signed by authorized identities and issuers</li>
+<li>Integrating Sigstore verification into Kubernetes admission controllers to enforce signed-image policies</li>
+</ul>
+<p><strong>Do not use</strong> for signing artifacts that require air-gapped or offline signing workflows where OIDC authentication is unavailable, for environments that cannot reach the public Sigstore infrastructure (Fulcio, Rekor) and have no private instance deployed, or as a replacement for traditional PGP/GPG signing where regulatory compliance mandates specific key management procedures.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Cosign CLI v2.4+ installed (<code>go install github.com/sigstore/cosign/v2/cmd/cosign@v2.6.6</code> or binary release)</li>
+<li>Access to an OIDC identity provider supported by Fulcio (Google, GitHub, Microsoft, or a custom OIDC issuer)</li>
+<li>Container registry credentials (for signing container images) with push access to store signature objects</li>
+<li>Python 3.9+ with <code>sigstore</code>, <code>requests</code>, and <code>cryptography</code> packages for the automation agent</li>
+<li>Network access to <code>fulcio.sigstore.dev</code>, <code>rekor.sigstore.dev</code>, and <code>tuf-repo-cdn.sigstore.dev</code> (or private Sigstore instance URLs)</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-install-and-configure-cosign">Step 1: Install and Configure Cosign</h3>
+<p>Install Cosign and verify it can reach the Sigstore infrastructure:</p>
+<ul>
+<li><strong>Install from binary release</strong>: Download the appropriate binary from the Cosign GitHub releases page and verify its checksum. On Linux: <code>curl -fsSLO https://github.com/sigstore/cosign/releases/download/v2.6.6/cosign-linux-amd64 &amp;&amp; echo &quot;5fa3aa8eb78b8bdb29f129ee080a7581b411fa2240e270174f8b0ce18ef78905  cosign-linux-amd64&quot; | sha256sum -c - &amp;&amp; sudo install -m 755 cosign-linux-amd64 /usr/local/bin/cosign</code></li>
+<li><strong>Verify installation</strong>: Run <code>cosign version</code> to confirm the version and check connectivity to Sigstore services with <code>cosign initialize</code> which fetches the TUF root of trust</li>
+<li><strong>Configure custom infrastructure</strong> (optional): If running a private Sigstore stack, set <code>--fulcio-url</code>, <code>--rekor-url</code>, and <code>--oidc-issuer</code> flags or use environment variables <code>COSIGN_REKOR_URL</code> and <code>COSIGN_FULCIO_URL</code></li>
+</ul>
+<h3 id="s-step-2-keyless-signing-with-cosign-and-fulcio">Step 2: Keyless Signing with Cosign and Fulcio</h3>
+<p>Perform identity-based signing where Fulcio issues a short-lived certificate bound to your OIDC identity:</p>
+<ul>
+<li><strong>Sign a container image</strong>: Run <code>cosign sign &lt;IMAGE_DIGEST&gt;</code> which triggers an OIDC authentication flow. Cosign generates an ephemeral key pair, obtains a short-lived certificate from Fulcio binding the public key to the OIDC identity, signs the image digest, and records the signing event in Rekor. The private key is destroyed immediately after signing.</li>
+<li><strong>Sign a blob (file)</strong>: Run <code>cosign sign-blob &lt;file&gt; --bundle artifact.sigstore.json</code> to sign arbitrary files. The bundle contains the signature, certificate, timestamp, and Rekor inclusion proof.</li>
+<li><strong>Non-interactive signing in CI</strong>: Set <code>SIGSTORE_ID_TOKEN</code> environment variable with a valid OIDC token (e.g., from GitHub Actions OIDC or GCP workload identity) to skip the browser-based authentication flow:<pre tabindex="0"><code>export SIGSTORE_ID_TOKEN=$(curl -sH &quot;Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN&quot; \
+  &quot;$ACTIONS_ID_TOKEN_REQUEST_URL&amp;audience=sigstore&quot; | jq -r '.value')
+cosign sign $IMAGE_DIGEST</code></pre>
+</li>
+<li><strong>Supported OIDC providers</strong>: Google (<code>https://accounts.google.com</code>), GitHub (<code>https://github.com/login/oauth</code>), Microsoft (<code>https://login.microsoftonline.com</code>), GitLab (<code>https://gitlab.com</code>), and custom providers registered with a private Fulcio instance</li>
+</ul>
+<h3 id="s-step-3-verify-signed-artifacts">Step 3: Verify Signed Artifacts</h3>
+<p>Verify that artifacts were signed by expected identities from expected OIDC issuers:</p>
+<ul>
+<li><strong>Verify a container image</strong>: Run <code>cosign verify &lt;IMAGE_URI&gt; --certificate-identity=name@example.com --certificate-oidc-issuer=https://accounts.google.com</code> to confirm the image was signed by the specified identity. Cosign validates the certificate chain, checks the Rekor inclusion proof, and verifies the signature matches the current image digest.</li>
+<li><strong>Verify a signed blob</strong>: Run <code>cosign verify-blob &lt;file&gt; --bundle artifact.sigstore.json --certificate-identity=name@example.com --certificate-oidc-issuer=https://accounts.google.com</code></li>
+<li><strong>Regex matching for CI identities</strong>: Use <code>--certificate-identity-regexp</code> to match CI workflow identities:<pre tabindex="0"><code>cosign verify $IMAGE --certificate-identity-regexp=&quot;https://github.com/myorg/myrepo/.*&quot; \
+  --certificate-oidc-issuer=https://token.actions.githubusercontent.com</code></pre>
+</li>
+<li><strong>Verification failure modes</strong>: Cosign returns a non-zero exit code on failure. Common failures include certificate identity mismatch, expired certificates without a valid Rekor timestamp, missing Rekor entry, and image digest mismatch (image was modified after signing).</li>
+</ul>
+<h3 id="s-step-4-query-the-rekor-transparency-log">Step 4: Query the Rekor Transparency Log</h3>
+<p>Search and verify entries in the Rekor transparency log to audit signing events:</p>
+<ul>
+<li><strong>Search by email identity</strong>: Use <code>rekor-cli search --email user@example.com</code> to find all signing events for an identity</li>
+<li><strong>Search by artifact hash</strong>: Use <code>rekor-cli search --sha sha256:&lt;hash&gt;</code> to find signing events for a specific artifact</li>
+<li><strong>Retrieve and verify an entry</strong>: Use <code>rekor-cli get --uuid &lt;entry_uuid&gt;</code> to retrieve full entry details including the certificate, signature, and artifact hash</li>
+<li><strong>Verify log inclusion</strong>: Use <code>rekor-cli verify --entry-uuid &lt;uuid&gt;</code> to verify the entry&#39;s inclusion proof against the signed tree head, confirming the entry exists in the append-only log and has not been tampered with</li>
+<li><strong>REST API queries</strong>: Query <code>https://rekor.sigstore.dev/api/v1/index/retrieve</code> with POST body <code>{&quot;hash&quot;: &quot;sha256:&lt;hash&gt;&quot;}</code> to retrieve entry UUIDs, then fetch full entries from <code>/api/v1/log/entries/&lt;uuid&gt;</code></li>
+<li><strong>Monitor for consistency</strong>: Use the rekor-monitor tool or Omniwitness to continuously verify the log remains append-only and entries are never mutated or removed</li>
+</ul>
+<h3 id="s-step-5-integrate-into-ci-cd-pipelines">Step 5: Integrate into CI/CD Pipelines</h3>
+<p>Embed signing and verification into build and deployment pipelines:</p>
+<ul>
+<li><strong>GitHub Actions</strong>: Use <code>sigstore/cosign-installer</code> action to install Cosign, then sign images using the GitHub OIDC token as the identity. The signing identity will be the workflow URL (e.g., <code>https://github.com/org/repo/.github/workflows/build.yml@refs/heads/main</code>).</li>
+<li><strong>Kubernetes admission enforcement</strong>: Deploy Sigstore Policy Controller or Kyverno with Cosign verification policies to reject unsigned or incorrectly signed images at admission time</li>
+<li><strong>Supply chain metadata</strong>: Use <code>cosign attest</code> to attach in-toto attestations (SLSA provenance, SBOM, vulnerability scan results) to images, signed with the same keyless flow, enabling consumers to verify both the artifact and its build metadata</li>
+</ul>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>Keyless Signing</strong></td>
+<td>Identity-based signing that uses short-lived certificates from Fulcio bound to OIDC identities instead of long-lived cryptographic keys, eliminating key management overhead</td>
+</tr>
+<tr>
+<td><strong>Fulcio</strong></td>
+<td>Sigstore&#39;s certificate authority that issues short-lived X.509 certificates after verifying OIDC tokens, binding an ephemeral public key to a verified identity</td>
+</tr>
+<tr>
+<td><strong>Rekor</strong></td>
+<td>Sigstore&#39;s immutable, append-only transparency log that records signing events with timestamps, enabling auditors to verify when and by whom an artifact was signed</td>
+</tr>
+<tr>
+<td><strong>Cosign</strong></td>
+<td>The primary CLI tool for signing and verifying container images and blobs using the Sigstore infrastructure (Fulcio + Rekor)</td>
+</tr>
+<tr>
+<td><strong>TUF Root of Trust</strong></td>
+<td>The Update Framework distribution mechanism for Sigstore&#39;s root CA certificate and Rekor public key, ensuring clients trust the correct Sigstore infrastructure</td>
+</tr>
+<tr>
+<td><strong>OIDC Identity Binding</strong></td>
+<td>The process where Fulcio verifies a user&#39;s identity through an OpenID Connect token and binds it to a short-lived signing certificate</td>
+</tr>
+<tr>
+<td><strong>Inclusion Proof</strong></td>
+<td>A cryptographic proof from Rekor demonstrating that a signing event entry exists within the transparency log&#39;s Merkle tree</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>Cosign</strong>: CLI tool for signing containers and blobs, verifying signatures, and attaching attestations using Sigstore keyless signing or traditional key-based signing</li>
+<li><strong>Fulcio</strong>: Free root certificate authority for code signing certificates issued based on OIDC identity verification with a validity period of approximately 10 minutes</li>
+<li><strong>Rekor</strong>: Transparency log server providing tamper-evident storage of signing metadata, searchable by identity, artifact hash, or public key</li>
+<li><strong>Sigstore Policy Controller</strong>: Kubernetes admission webhook that enforces image signing policies by verifying Cosign signatures and attestations before allowing pod creation</li>
+<li><strong>rekor-cli</strong>: Command-line client for querying, uploading, and verifying entries in the Rekor transparency log</li>
+</ul>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<h3 id="s-scenario-securing-a-container-image-build-pipeline-with-keyless-signing">Scenario: Securing a Container Image Build Pipeline with Keyless Signing</h3>
+<p><strong>Context</strong>: A DevOps team builds container images in GitHub Actions and deploys to a Kubernetes cluster. They need to ensure only images built by their CI pipeline can be deployed, preventing supply chain attacks from compromised registries or unauthorized pushes.</p>
+<p><strong>Approach</strong>:</p>
+<ol>
+<li>Add <code>sigstore/cosign-installer@v3</code> to the GitHub Actions workflow and enable OIDC token permissions with <code>id-token: write</code></li>
+<li>After building and pushing the image, sign it with <code>cosign sign $IMAGE_DIGEST</code> using the GitHub Actions OIDC identity automatically</li>
+<li>Deploy Sigstore Policy Controller to the Kubernetes cluster with a ClusterImagePolicy requiring signatures from <code>--certificate-identity-regexp=https://github.com/myorg/myrepo/.*</code> and <code>--certificate-oidc-issuer=https://token.actions.githubusercontent.com</code></li>
+<li>Verify the signing entry appears in Rekor by querying with the image digest hash to confirm the transparency log recorded the event</li>
+<li>Test the admission controller by attempting to deploy an unsigned image and confirming it is rejected with a policy violation error</li>
+</ol>
+<p><strong>Pitfalls</strong>:</p>
+<ul>
+<li>Signing the image tag instead of the digest (<code>cosign sign myimage:latest</code> vs <code>cosign sign myimage@sha256:abc...</code>) means verification breaks when the tag is updated to point to a different digest</li>
+<li>Not pinning the <code>--certificate-oidc-issuer</code> during verification allows signatures from any OIDC provider to pass, defeating the purpose of identity binding</li>
+<li>Forgetting to set <code>id-token: write</code> permission in GitHub Actions results in OIDC token retrieval failure and signing errors</li>
+<li>Using <code>--certificate-identity-regexp=.*</code> in production verification policies effectively disables identity verification</li>
+</ul>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>## Sigstore Signing Verification Report
+
+**Artifact**: ghcr.io/myorg/myapp@sha256:a1b2c3d4...
+**Verification Status**: PASSED
+
+**Certificate Details**:
+  Subject: https://github.com/myorg/myapp/.github/workflows/build.yml@refs/heads/main
+  Issuer: https://token.actions.githubusercontent.com
+  Valid From: 2026-03-19T10:00:00Z
+  Valid To: 2026-03-19T10:10:00Z
+
+**Rekor Entry**:
+  UUID: 24296fb24b8ad77a8d52...
+  Log Index: 89234567
+  Integrated Time: 2026-03-19T10:00:05Z
+  Inclusion Proof: VERIFIED (tree size: 92000000, root hash: e4f5a6...)
+
+**Policy Check**: Image signed by authorized CI workflow identity</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/supply-chain-security">Supply chain security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>implementing-sigstore-for-software-signing</code></li>
+<li>MITRE ATT&amp;CK: T1078, T1190, T1059, T1610, T1611</li>
+<li>NIST CSF: GV.SC-01, GV.SC-03, GV.SC-06, GV.SC-07</li>
+<li>Tools: <a href="/wiki/security-tools#t-cosign">Cosign</a>, <a href="/wiki/security-tools#t-fulcio">Fulcio</a>, <a href="/wiki/security-tools#t-rekor">Rekor</a>, <a href="/wiki/security-tools#t-sigstore-policy-controller">Sigstore Policy Controller</a>, <a href="/wiki/security-tools#t-rekor-cli">rekor-cli</a></li>
+<li><a href="/skills/implementing-sigstore-for-software-signing/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/verifying-build-provenance-with-slsa-sigstore">Verifying Build Provenance with SLSA and Sigstore</a></li><li><a href="/wiki/guides/implementing-image-provenance-verification-with-cosign">Implementing Image Provenance Verification with Cosign</a></li><li><a href="/wiki/guides/securing-container-registry-images">Securing Container Registry Images</a></li><li><a href="/wiki/guides/implementing-code-signing-for-artifacts">Implementing Code Signing for Artifacts</a></li><li><a href="/wiki/guides/configuring-oauth2-authorization-flow">Configuring OAuth 2.0 Authorization Flow</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

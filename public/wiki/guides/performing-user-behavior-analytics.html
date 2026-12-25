@@ -1,0 +1,266 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Performing User Behavior Analytics | risks.dev</title>
+<meta name="description" content="Performs User and Entity Behavior Analytics (UEBA) to detect anomalous user activities including impossible travel, unusual access patterns, privilege...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/performing-user-behavior-analytics">
+<meta property="og:title" content="Performing User Behavior Analytics | risks.dev">
+<meta property="og:description" content="Performs User and Entity Behavior Analytics (UEBA) to detect anomalous user activities including impossible travel, unusual access patterns, privilege...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/performing-user-behavior-analytics">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/soc-operations">SOC operations</a></nav>
+<h1>Performing User Behavior Analytics</h1>
+<p class="lead">Performs User and Entity Behavior Analytics (UEBA) to detect anomalous user activities including impossible travel, unusual access patterns, privilege abuse, and insider threats using SIEM-based behavioral baselines and statistical analysis. Use when SOC teams need to identify compromised accounts or insider threats through deviation from established behavioral norms.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<h2 id="s-when-to-use">When to Use</h2>
+<p>Use this skill when:</p>
+<ul>
+<li>SOC teams need to detect compromised accounts through abnormal authentication patterns</li>
+<li>Insider threat programs require behavioral monitoring beyond rule-based detection</li>
+<li>Impossible travel or geographic anomalies indicate credential compromise</li>
+<li>Privileged account monitoring requires baseline deviation detection</li>
+</ul>
+<p><strong>Do not use</strong> as the sole basis for disciplinary action — UEBA findings are indicators requiring investigation, not proof of malicious intent.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>SIEM with 30+ days of authentication and access log history for baseline creation</li>
+<li>VPN, O365, and Active Directory authentication logs normalized to CIM</li>
+<li>GeoIP database (MaxMind GeoLite2) for location-based anomaly detection</li>
+<li>Identity enrichment data (department, role, manager, typical work hours)</li>
+<li>Splunk Enterprise Security with UBA module or equivalent UEBA capability</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-build-user-authentication-baselines">Step 1: Build User Authentication Baselines</h3>
+<p>Create behavioral baselines from historical data:</p>
+<pre tabindex="0"><code>index=auth sourcetype IN (&quot;o365:management:activity&quot;, &quot;vpn_logs&quot;, &quot;WinEventLog:Security&quot;)
+earliest=-30d latest=-1d
+| stats dc(src_ip) AS unique_ips,
+        dc(src_country) AS unique_countries,
+        dc(app) AS unique_apps,
+        count AS total_logins,
+        earliest(_time) AS first_login,
+        latest(_time) AS last_login,
+        values(src_country) AS countries,
+        avg(eval(strftime(_time, &quot;%H&quot;))) AS avg_login_hour,
+        stdev(eval(strftime(_time, &quot;%H&quot;))) AS stdev_login_hour
+  by user
+| eval avg_daily_logins = round(total_logins / 30, 1)
+| eval login_hour_range = round(avg_login_hour, 0).&quot; +/- &quot;.round(stdev_login_hour, 1).&quot; hrs&quot;
+| table user, unique_ips, unique_countries, unique_apps, avg_daily_logins,
+        login_hour_range, countries</code></pre>
+<h3 id="s-step-2-detect-impossible-travel">Step 2: Detect Impossible Travel</h3>
+<p>Identify logins from geographically distant locations within impossible timeframes:</p>
+<pre tabindex="0"><code>index=auth sourcetype IN (&quot;o365:management:activity&quot;, &quot;vpn_logs&quot;)
+action=success earliest=-24h
+| iplocation src_ip
+| sort user, _time
+| streamstats current=f last(lat) AS prev_lat, last(lon) AS prev_lon,
+              last(_time) AS prev_time, last(City) AS prev_city,
+              last(Country) AS prev_country, last(src_ip) AS prev_ip
+  by user
+| where isnotnull(prev_lat)
+| eval distance_km = round(
+    6371 * acos(
+      cos(pi()/180 * lat) * cos(pi()/180 * prev_lat) *
+      cos(pi()/180 * (lon - prev_lon)) +
+      sin(pi()/180 * lat) * sin(pi()/180 * prev_lat)
+    ), 0)
+| eval time_diff_hours = round((_time - prev_time) / 3600, 2)
+| eval speed_kmh = if(time_diff_hours &gt; 0, round(distance_km / time_diff_hours, 0), 0)
+| where speed_kmh &gt; 900 AND distance_km &gt; 500
+| eval alert = &quot;IMPOSSIBLE TRAVEL: &quot;.prev_city.&quot;, &quot;.prev_country.&quot; -&gt; &quot;.City.&quot;, &quot;.Country
+| table _time, user, prev_city, prev_country, City, Country, distance_km,
+        time_diff_hours, speed_kmh, alert
+| sort - speed_kmh</code></pre>
+<h3 id="s-step-3-detect-anomalous-login-timing">Step 3: Detect Anomalous Login Timing</h3>
+<p>Identify logins outside a user&#39;s normal working hours:</p>
+<pre tabindex="0"><code>index=auth action=success earliest=-7d
+| eval hour = strftime(_time, &quot;%H&quot;)
+| eval day_of_week = strftime(_time, &quot;%A&quot;)
+| eval is_weekend = if(day_of_week IN (&quot;Saturday&quot;, &quot;Sunday&quot;), 1, 0)
+| eval is_off_hours = if(hour &lt; 6 OR hour &gt; 22, 1, 0)
+| join user type=left [
+    search index=auth action=success earliest=-60d latest=-7d
+    | eval hour = strftime(_time, &quot;%H&quot;)
+    | stats avg(hour) AS baseline_avg_hour, stdev(hour) AS baseline_stdev_hour,
+            perc95(hour) AS baseline_latest_hour by user
+  ]
+| where (is_off_hours=1 OR is_weekend=1) AND
+        (hour &gt; baseline_latest_hour + 2 OR hour &lt; baseline_avg_hour - baseline_stdev_hour * 2)
+| stats count, values(hour) AS login_hours, values(day_of_week) AS login_days,
+        values(src_ip) AS source_ips
+  by user, baseline_avg_hour, baseline_latest_hour
+| where count &gt; 0
+| sort - count</code></pre>
+<h3 id="s-step-4-detect-unusual-data-access-patterns">Step 4: Detect Unusual Data Access Patterns</h3>
+<p>Monitor for abnormal file or database access volumes:</p>
+<pre tabindex="0"><code>index=file_access OR index=sharepoint earliest=-24h
+| stats sum(bytes) AS total_bytes, dc(file_path) AS unique_files,
+        count AS access_count by user
+| join user type=left [
+    search index=file_access OR index=sharepoint earliest=-30d latest=-1d
+    | stats avg(eval(count)) AS baseline_avg_files,
+            stdev(eval(count)) AS baseline_stdev_files,
+            avg(eval(sum(bytes))) AS baseline_avg_bytes
+      by user
+  ]
+| eval bytes_gb = round(total_bytes / 1073741824, 2)
+| eval z_score_files = round((unique_files - baseline_avg_files) / baseline_stdev_files, 2)
+| where z_score_files &gt; 3 OR bytes_gb &gt; 5
+| eval anomaly_level = case(
+    z_score_files &gt; 5, &quot;CRITICAL&quot;,
+    z_score_files &gt; 3, &quot;HIGH&quot;,
+    bytes_gb &gt; 10, &quot;CRITICAL&quot;,
+    bytes_gb &gt; 5, &quot;HIGH&quot;,
+    1=1, &quot;MEDIUM&quot;
+  )
+| sort - z_score_files
+| table user, unique_files, bytes_gb, baseline_avg_files, z_score_files, anomaly_level</code></pre>
+<h3 id="s-step-5-detect-privilege-abuse-patterns">Step 5: Detect Privilege Abuse Patterns</h3>
+<p>Monitor privileged account usage anomalies:</p>
+<pre tabindex="0"><code>index=wineventlog sourcetype=&quot;WinEventLog:Security&quot;
+(EventCode=4672 OR EventCode=4624 OR EventCode=4648) earliest=-24h
+| eval is_privileged = if(EventCode=4672, 1, 0)
+| eval is_explicit_cred = if(EventCode=4648, 1, 0)
+| stats sum(is_privileged) AS priv_events,
+        sum(is_explicit_cred) AS explicit_cred_events,
+        dc(ComputerName) AS unique_hosts,
+        values(ComputerName) AS hosts_accessed
+  by TargetUserName, src_ip
+| join TargetUserName type=left [
+    search index=wineventlog EventCode IN (4672, 4624, 4648) earliest=-30d latest=-1d
+    | stats dc(ComputerName) AS baseline_hosts,
+            avg(eval(count)) AS baseline_daily_events by TargetUserName
+  ]
+| where unique_hosts &gt; baseline_hosts * 2 OR priv_events &gt; baseline_daily_events * 3
+| eval risk_score = (unique_hosts / baseline_hosts * 30) + (priv_events / baseline_daily_events * 20)
+| sort - risk_score
+| table TargetUserName, src_ip, unique_hosts, baseline_hosts, priv_events,
+        baseline_daily_events, risk_score, hosts_accessed</code></pre>
+<h3 id="s-step-6-generate-risk-score-and-prioritize-investigation">Step 6: Generate Risk Score and Prioritize Investigation</h3>
+<p>Aggregate all UEBA signals into a composite risk score:</p>
+<pre tabindex="0"><code>| inputlookup ueba_impossible_travel.csv
+| append [| inputlookup ueba_off_hours_access.csv]
+| append [| inputlookup ueba_data_access_anomaly.csv]
+| append [| inputlookup ueba_privilege_abuse.csv]
+| stats sum(risk_points) AS total_risk,
+        values(anomaly_type) AS anomaly_types,
+        dc(anomaly_type) AS anomaly_count
+  by user
+| lookup identity_lookup_expanded identity AS user
+  OUTPUT department, managedBy, priority AS user_priority
+| eval final_risk = total_risk * case(
+    user_priority=&quot;critical&quot;, 2.0,
+    user_priority=&quot;high&quot;, 1.5,
+    user_priority=&quot;medium&quot;, 1.0,
+    1=1, 0.8
+  )
+| sort - final_risk
+| head 20
+| table user, department, managedBy, anomaly_types, anomaly_count, total_risk, final_risk</code></pre>
+<h2 id="s-key-concepts">Key Concepts</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>UEBA</strong></td>
+<td>User and Entity Behavior Analytics — behavioral analysis detecting anomalies against established baselines</td>
+</tr>
+<tr>
+<td><strong>Impossible Travel</strong></td>
+<td>Login events from geographically distant locations within timeframes making physical travel impossible</td>
+</tr>
+<tr>
+<td><strong>Behavioral Baseline</strong></td>
+<td>Statistical profile of normal user activity patterns built from 30-90 days of historical data</td>
+</tr>
+<tr>
+<td><strong>Z-Score</strong></td>
+<td>Statistical measure of how many standard deviations an observation is from the mean — values &gt; 3 indicate anomalies</td>
+</tr>
+<tr>
+<td><strong>Risk Score</strong></td>
+<td>Composite numerical score aggregating multiple behavioral anomalies weighted by asset criticality</td>
+</tr>
+<tr>
+<td><strong>Peer Group Analysis</strong></td>
+<td>Comparing a user&#39;s behavior to others in the same department/role to identify outliers</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-tools-systems">Tools &amp; Systems</h2>
+<ul>
+<li><strong>Splunk UBA</strong>: Dedicated User Behavior Analytics module integrating with Splunk ES for ML-driven anomaly detection</li>
+<li><strong>Microsoft Sentinel UEBA</strong>: Built-in UEBA capability in Azure Sentinel with entity pages and investigation graphs</li>
+<li><strong>Exabeam Advanced Analytics</strong>: Standalone UEBA platform with session stitching and automatic timeline creation</li>
+<li><strong>Securonix</strong>: Cloud-native SIEM/UEBA with pre-built behavioral models for insider threat detection</li>
+</ul>
+<h2 id="s-common-scenarios">Common Scenarios</h2>
+<ul>
+<li><strong>Compromised Account</strong>: Impossible travel + off-hours login + unusual app access = likely credential compromise</li>
+<li><strong>Insider Data Theft</strong>: Employee accessing 10x normal file volume in notice period before departure</li>
+<li><strong>Privilege Escalation Abuse</strong>: Admin account used from unusual location accessing systems outside normal scope</li>
+<li><strong>Shared Account Detection</strong>: Service account logging in from multiple geographies simultaneously</li>
+<li><strong>Dormant Account Reactivation</strong>: Account with no activity for 90+ days suddenly performing privileged operations</li>
+</ul>
+<h2 id="s-output-format">Output Format</h2>
+<pre tabindex="0"><code>UEBA ANOMALY REPORT — Weekly Summary
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+Period:       2024-03-11 to 2024-03-17
+Users Baselined:  2,847
+Anomalies Detected: 23
+
+TOP RISK USERS:
+#  User          Dept       Risk   Anomalies
+1. jsmith        Finance    94.5   Impossible travel (NYC-&gt;Moscow, 2h), off-hours access, 15GB download
+2. admin_svc01   IT Ops     82.0   Login from 12 new IPs, 47 hosts accessed (baseline: 8)
+3. mwilson       HR         67.3   Off-hours file access (2AM), 3x normal download volume
+
+INVESTIGATION STATUS:
+  jsmith:      Escalated to Tier 2 — possible account compromise (IR-2024-0445)
+  admin_svc01: Under review — may be new automation deployment (checking with IT Ops)
+  mwilson:     Pending HR context — employee on notice period, monitoring increased</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/soc-operations">SOC operations</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>performing-user-behavior-analytics</code></li>
+<li>MITRE ATT&amp;CK: T1078, T1685.002, T1685.005, T1566, T0816</li>
+<li>NIST CSF: DE.CM-01, DE.AE-02, RS.MA-01, DE.AE-06</li>
+<li>Tools: <a href="/wiki/security-tools#t-splunk-uba">Splunk UBA</a>, <a href="/wiki/security-tools#t-microsoft-sentinel-ueba">Microsoft Sentinel UEBA</a>, <a href="/wiki/security-tools#t-exabeam-advanced-analytics">Exabeam Advanced Analytics</a>, <a href="/wiki/security-tools#t-securonix">Securonix</a></li>
+<li><a href="/skills/performing-user-behavior-analytics/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/implementing-file-integrity-monitoring-with-aide">Implementing File Integrity Monitoring with AIDE</a></li><li><a href="/wiki/guides/detecting-insider-threat-with-ueba">Detecting Insider Threat with UEBA</a></li><li><a href="/wiki/guides/investigating-insider-threat-indicators">Investigating Insider Threat Indicators</a></li><li><a href="/wiki/guides/detecting-insider-data-exfiltration-via-dlp">Detecting Insider Data Exfiltration via DLP</a></li><li><a href="/wiki/guides/detecting-insider-threat-behaviors">Detecting Insider Threat Behaviors</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

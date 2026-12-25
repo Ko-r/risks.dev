@@ -1,0 +1,240 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Building Detection Rules with Splunk SPL | risks.dev</title>
+<meta name="description" content="Build effective detection rules using Splunk Search Processing Language (SPL) correlation searches to identify security threats in SOC environments.">
+<link rel="canonical" href="https://risks.dev/wiki/guides/building-detection-rule-with-splunk-spl">
+<meta property="og:title" content="Building Detection Rules with Splunk SPL | risks.dev">
+<meta property="og:description" content="Build effective detection rules using Splunk Search Processing Language (SPL) correlation searches to identify security threats in SOC environments.">
+<meta property="og:url" content="https://risks.dev/wiki/guides/building-detection-rule-with-splunk-spl">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/soc-operations">SOC operations</a></nav>
+<h1>Building Detection Rules with Splunk SPL</h1>
+<p class="lead">Build effective detection rules using Splunk Search Processing Language (SPL) correlation searches to identify security threats in SOC environments.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-core-spl-detection-rule-patterns">Core SPL Detection Rule Patterns</a></li><li><a href="#s-building-correlation-searches-in-splunk-es">Building Correlation Searches in Splunk ES</a></li><li><a href="#s-performance-optimization">Performance Optimization</a></li><li><a href="#s-testing-and-validation">Testing and Validation</a></li><li><a href="#s-mitre-att-ck-mapping">MITRE ATT&amp;CK Mapping</a></li><li><a href="#s-references">References</a></li></ul></details>
+<h2 id="s-overview">Overview</h2>
+<p>Splunk Search Processing Language (SPL) is the primary query language used in Splunk Enterprise Security for building correlation searches that detect suspicious events and patterns. A well-crafted detection rule aggregates, correlates, and enriches security events to generate actionable notable events for SOC analysts. Enterprise SIEMs on average cover only 21% of MITRE ATT&amp;CK techniques, making skilled SPL rule writing essential for closing detection gaps.</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When deploying or configuring building detection rule with splunk spl capabilities in your environment</li>
+<li>When establishing security controls aligned to compliance requirements</li>
+<li>When building or improving security architecture for this domain</li>
+<li>When conducting security assessments that require this implementation</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Splunk Enterprise Security (ES) deployed and configured</li>
+<li>Access to Splunk Search &amp; Reporting app with appropriate roles</li>
+<li>Understanding of Common Information Model (CIM) data models</li>
+<li>Familiarity with MITRE ATT&amp;CK framework techniques</li>
+<li>Knowledge of the organization&#39;s log sources and data flows</li>
+</ul>
+<h2 id="s-core-spl-detection-rule-patterns">Core SPL Detection Rule Patterns</h2>
+<h3 id="s-1-threshold-based-detection">1. Threshold-Based Detection</h3>
+<p>Detects events exceeding a defined count within a time window.</p>
+<pre tabindex="0"><code>index=wineventlog sourcetype=WinEventLog:Security EventCode=4625
+| stats count as failed_logins dc(TargetUserName) as unique_users by src_ip
+| where failed_logins &gt; 10 AND unique_users &gt; 3
+| eval severity=&quot;high&quot;
+| eval description=&quot;Brute force attack detected from &quot;.src_ip.&quot; with &quot;.failed_logins.&quot; failed logins across &quot;.unique_users.&quot; accounts&quot;</code></pre>
+<h3 id="s-2-sequence-based-detection-failed-login-followed-by-success">2. Sequence-Based Detection (Failed Login Followed by Success)</h3>
+<p>Correlates a sequence of events indicating a successful brute force attack.</p>
+<pre tabindex="0"><code>index=wineventlog sourcetype=WinEventLog:Security (EventCode=4625 OR EventCode=4624)
+| eval login_status=case(EventCode=4625, &quot;failure&quot;, EventCode=4624, &quot;success&quot;)
+| stats count(eval(login_status=&quot;failure&quot;)) as failures count(eval(login_status=&quot;success&quot;)) as successes latest(_time) as last_event by src_ip, TargetUserName
+| where failures &gt; 5 AND successes &gt; 0
+| eval description=&quot;Account &quot;.TargetUserName.&quot; compromised via brute force from &quot;.src_ip
+| eval urgency=&quot;critical&quot;</code></pre>
+<h3 id="s-3-anomaly-detection-with-baseline-comparison">3. Anomaly Detection with Baseline Comparison</h3>
+<p>Compares current activity against a baseline period to detect spikes.</p>
+<pre tabindex="0"><code>index=proxy sourcetype=squid
+| bin _time span=1h
+| stats count as current_count by src_ip, _time
+| join src_ip type=left [
+    search index=proxy sourcetype=squid earliest=-7d@d latest=-1d@d
+    | stats avg(count) as avg_count stdev(count) as stdev_count by src_ip
+]
+| eval threshold=avg_count + (3 * stdev_count)
+| where current_count &gt; threshold
+| eval deviation=round((current_count - avg_count) / stdev_count, 2)
+| eval description=&quot;Anomalous web traffic from &quot;.src_ip.&quot; - &quot;.deviation.&quot; standard deviations above baseline&quot;</code></pre>
+<h3 id="s-4-lateral-movement-detection">4. Lateral Movement Detection</h3>
+<p>Identifies potential lateral movement using Windows logon events.</p>
+<pre tabindex="0"><code>index=wineventlog sourcetype=WinEventLog:Security EventCode=4624 Logon_Type=3
+| where NOT match(TargetUserName, &quot;.*\$$&quot;)
+| stats dc(dest) as unique_hosts values(dest) as hosts by src_ip, TargetUserName
+| where unique_hosts &gt; 5
+| eval severity=case(unique_hosts &gt; 20, &quot;critical&quot;, unique_hosts &gt; 10, &quot;high&quot;, true(), &quot;medium&quot;)
+| eval description=TargetUserName.&quot; accessed &quot;.unique_hosts.&quot; unique hosts from &quot;.src_ip.&quot; via network logon&quot;</code></pre>
+<h3 id="s-5-data-exfiltration-detection">5. Data Exfiltration Detection</h3>
+<p>Monitors for large outbound data transfers.</p>
+<pre tabindex="0"><code>index=firewall sourcetype=pan:traffic action=allowed direction=outbound
+| stats sum(bytes_out) as total_bytes_out dc(dest_ip) as unique_destinations by src_ip, user
+| eval total_mb=round(total_bytes_out/1048576, 2)
+| where total_mb &gt; 500 OR unique_destinations &gt; 50
+| lookup asset_lookup ip as src_ip OUTPUT asset_category, asset_owner
+| eval severity=case(total_mb &gt; 2000, &quot;critical&quot;, total_mb &gt; 1000, &quot;high&quot;, true(), &quot;medium&quot;)
+| eval description=user.&quot; transferred &quot;.total_mb.&quot;MB to &quot;.unique_destinations.&quot; unique destinations&quot;</code></pre>
+<h3 id="s-6-powershell-suspicious-execution-detection">6. PowerShell Suspicious Execution Detection</h3>
+<p>Detects encoded or obfuscated PowerShell commands.</p>
+<pre tabindex="0"><code>index=wineventlog sourcetype=WinEventLog:Security EventCode=4104
+| where match(ScriptBlockText, &quot;(?i)(encodedcommand|invoke-expression|iex|downloadstring|frombase64string|net\.webclient|invoke-webrequest|bitstransfer|invoke-mimikatz|invoke-shellcode)&quot;)
+| eval decoded_length=len(ScriptBlockText)
+| stats count values(ScriptBlockText) as commands by Computer, UserName
+| where count &gt; 0
+| eval severity=&quot;high&quot;
+| eval mitre_technique=&quot;T1059.001&quot;
+| eval description=&quot;Suspicious PowerShell execution on &quot;.Computer.&quot; by &quot;.UserName</code></pre>
+<h2 id="s-building-correlation-searches-in-splunk-es">Building Correlation Searches in Splunk ES</h2>
+<h3 id="s-step-by-step-process">Step-by-Step Process</h3>
+<ol>
+<li><strong>Define the Use Case</strong>: Map to MITRE ATT&amp;CK technique and define what behavior to detect</li>
+<li><strong>Identify Data Sources</strong>: Determine which indexes and sourcetypes contain relevant events</li>
+<li><strong>Write the Base Search</strong>: Build SPL that extracts relevant events</li>
+<li><strong>Add Aggregation</strong>: Use <code>stats</code>, <code>eventstats</code>, or <code>streamstats</code> to summarize</li>
+<li><strong>Apply Thresholds</strong>: Set conditions with <code>where</code> clause that distinguish normal from anomalous</li>
+<li><strong>Enrich Context</strong>: Add lookups for asset information, identity data, and threat intelligence</li>
+<li><strong>Configure Notable Event</strong>: Set severity, urgency, and description fields</li>
+<li><strong>Schedule and Test</strong>: Run against historical data and validate detection accuracy</li>
+</ol>
+<h3 id="s-correlation-search-configuration-template">Correlation Search Configuration Template</h3>
+<pre tabindex="0"><code>| tstats summariesonly=true count from datamodel=Authentication
+    where Authentication.action=failure
+    by Authentication.src, Authentication.user, _time span=5m
+| rename &quot;Authentication.*&quot; as *
+| stats count as total_failures dc(user) as unique_users values(user) as targeted_users by src
+| where total_failures &gt; 20 AND unique_users &gt; 5
+| lookup dnslookup clientip as src OUTPUT clienthost as src_dns
+| lookup asset_lookup ip as src OUTPUT priority as asset_priority, category as asset_category
+| eval urgency=case(asset_priority==&quot;critical&quot;, &quot;critical&quot;, asset_priority==&quot;high&quot;, &quot;high&quot;, true(), &quot;medium&quot;)
+| eval rule_name=&quot;Brute Force Against Multiple Accounts&quot;
+| eval rule_description=&quot;Multiple authentication failures from &quot;.src.&quot; targeting &quot;.unique_users.&quot; unique accounts&quot;
+| eval mitre_attack=&quot;T1110.001 - Password Guessing&quot;</code></pre>
+<h3 id="s-enrichment-best-practices">Enrichment Best Practices</h3>
+<pre tabindex="0"><code>| lookup identity_lookup identity as user OUTPUT department, manager, risk_score as user_risk
+| lookup asset_lookup ip as src_ip OUTPUT asset_name, asset_category, asset_priority, asset_owner
+| lookup threatintel_lookup ip as src_ip OUTPUT threat_type, threat_confidence, threat_source
+| eval context=case(
+    isnotnull(threat_type), &quot;Known threat: &quot;.threat_type,
+    user_risk &gt; 80, &quot;High-risk user: risk score &quot;.user_risk,
+    asset_priority==&quot;critical&quot;, &quot;Critical asset: &quot;.asset_name,
+    true(), &quot;Standard context&quot;
+)</code></pre>
+<h2 id="s-performance-optimization">Performance Optimization</h2>
+<h3 id="s-use-data-models-with-tstats">Use Data Models with tstats</h3>
+<pre tabindex="0"><code>| tstats summariesonly=true count from datamodel=Network_Traffic
+    where All_Traffic.action=allowed
+    by All_Traffic.src_ip, All_Traffic.dest_ip, All_Traffic.dest_port, _time span=1h
+| rename &quot;All_Traffic.*&quot; as *</code></pre>
+<h3 id="s-limit-time-ranges-and-use-indexed-fields">Limit Time Ranges and Use Indexed Fields</h3>
+<pre tabindex="0"><code>index=wineventlog source=&quot;WinEventLog:Security&quot; EventCode=4688
+    earliest=-15m latest=now()
+| where NOT match(New_Process_Name, &quot;(?i)(svchost|csrss|lsass|services)&quot;)</code></pre>
+<h3 id="s-use-summary-indexing-for-historical-baselines">Use Summary Indexing for Historical Baselines</h3>
+<pre tabindex="0"><code>| tstats count from datamodel=Authentication where Authentication.action=failure by Authentication.src, _time span=1h
+| collect index=summary source=&quot;auth_failure_baseline&quot; marker=&quot;report_name=auth_failure_hourly&quot;</code></pre>
+<h2 id="s-testing-and-validation">Testing and Validation</h2>
+<h3 id="s-test-against-known-attack-patterns">Test Against Known Attack Patterns</h3>
+<pre tabindex="0"><code>| makeresults count=1
+| eval src_ip=&quot;10.0.0.50&quot;, failed_logins=25, unique_users=8, severity=&quot;high&quot;
+| eval description=&quot;Test brute force detection&quot;
+| append [
+    search index=wineventlog sourcetype=WinEventLog:Security EventCode=4625
+    earliest=-24h latest=now()
+    | stats count as failed_logins dc(TargetUserName) as unique_users by src_ip
+    | where failed_logins &gt; 10 AND unique_users &gt; 3
+    | eval severity=&quot;high&quot;
+]</code></pre>
+<h3 id="s-calculate-detection-metrics">Calculate Detection Metrics</h3>
+<pre tabindex="0"><code>index=notable
+| search rule_name=&quot;Brute Force*&quot;
+| stats count as total_alerts count(eval(status_label=&quot;Closed - True Positive&quot;)) as true_positives count(eval(status_label=&quot;Closed - False Positive&quot;)) as false_positives by rule_name
+| eval precision=round(true_positives / (true_positives + false_positives) * 100, 2)
+| eval fpr=round(false_positives / total_alerts * 100, 2)</code></pre>
+<h2 id="s-mitre-att-ck-mapping">MITRE ATT&amp;CK Mapping</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Technique ID</th>
+<th>Technique Name</th>
+<th>SPL Detection Approach</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>T1110.001</td>
+<td>Password Guessing</td>
+<td>Threshold on EventCode 4625 by src_ip</td>
+</tr>
+<tr>
+<td>T1059.001</td>
+<td>PowerShell</td>
+<td>Pattern match on EventCode 4104 ScriptBlockText</td>
+</tr>
+<tr>
+<td>T1021.002</td>
+<td>SMB/Windows Admin Shares</td>
+<td>Logon Type 3 with dc(dest) threshold</td>
+</tr>
+<tr>
+<td>T1048</td>
+<td>Exfiltration Over C2</td>
+<td>bytes_out aggregation over time window</td>
+</tr>
+<tr>
+<td>T1053.005</td>
+<td>Scheduled Task</td>
+<td>EventCode 4698 with suspicious command patterns</td>
+</tr>
+<tr>
+<td>T1003.001</td>
+<td>LSASS Memory</td>
+<td>Process access to lsass.exe via Sysmon EventCode 10</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-references">References</h2>
+<ul>
+<li><a href="https://detect.fyi/splunk-es-correlation-searches-rules-best-cool-practices-06ef94884170" rel="nofollow noopener">Splunk ES Correlation Searches Best Practices</a></li>
+<li><a href="https://medium.com/@vitbukac/practical-splunk-detection-rules-how-to-part-1-crawl-a24bc39a4b9d" rel="nofollow noopener">Writing Practical Splunk Detection Rules</a></li>
+<li><a href="https://help.splunk.com/en/splunk-enterprise-security-8/splunk-app-for-pci-compliance/installation-and-configuration-manual/6.1/configure-correlation-searches/configure-correlation-searches" rel="nofollow noopener">Configure Correlation Searches - Splunk Documentation</a></li>
+<li><a href="https://socprime.com/blog/creating-correlation-events-in-splunk-using-alerts/" rel="nofollow noopener">SOC Prime - Correlation Events in Splunk</a></li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/soc-operations">SOC operations</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>building-detection-rule-with-splunk-spl</code></li>
+<li>MITRE ATT&amp;CK: T1059.001, T1003.001, T1021.002, T1110.003, T1053.005, T1048</li>
+<li>NIST CSF: DE.CM-01, DE.AE-02, RS.MA-01, DE.AE-06</li>
+<li><a href="/skills/building-detection-rule-with-splunk-spl/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/triaging-security-alerts-in-splunk">Triaging Security Alerts in Splunk</a></li><li><a href="/wiki/guides/analyzing-security-logs-with-splunk">Analyzing Security Logs with Splunk</a></li><li><a href="/wiki/guides/building-threat-intelligence-enrichment-in-splunk">Building Threat Intelligence Enrichment in Splunk</a></li><li><a href="/wiki/guides/implementing-mobile-application-management">Implementing Mobile Application Management</a></li><li><a href="/wiki/guides/implementing-siem-use-cases-for-detection">Implementing SIEM Use Cases for Detection</a> <span class="badge">Authorized testing</span></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

@@ -1,0 +1,314 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Building Incident Timeline with Timesketch | risks.dev</title>
+<meta name="description" content="Build collaborative forensic incident timelines using Timesketch to ingest, normalize, and analyze multi-source event data (including Plaso output) for...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/building-incident-timeline-with-timesketch">
+<meta property="og:title" content="Building Incident Timeline with Timesketch | risks.dev">
+<meta property="og:description" content="Build collaborative forensic incident timelines using Timesketch to ingest, normalize, and analyze multi-source event data (including Plaso output) for...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/building-incident-timeline-with-timesketch">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/incident-response">Incident response</a></nav>
+<h1>Building Incident Timeline with Timesketch</h1>
+<p class="lead">Build collaborative forensic incident timelines using Timesketch to ingest, normalize, and analyze multi-source event data (including Plaso output) for attack chain reconstruction and investigation documentation. Use when reconstructing the sequence of events during an incident investigation or when multiple analysts need to jointly tag, annotate, and search a shared DFIR timeline.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-architecture-and-components">Architecture and Components</a></li><li><a href="#s-deployment">Deployment</a></li><li><a href="#s-data-ingestion-methods">Data Ingestion Methods</a></li><li><a href="#s-analysis-workflow">Analysis Workflow</a></li><li><a href="#s-advanced-features">Advanced Features</a></li><li><a href="#s-key-data-sources-for-timeline-building">Key Data Sources for Timeline Building</a></li><li><a href="#s-mitre-att-ck-mapping">MITRE ATT&amp;CK Mapping</a></li><li><a href="#s-references">References</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 19, 2026: corrected tool options that don&#39;t exist in current versions.</p>
+</blockquote>
+<h2 id="s-overview">Overview</h2>
+<p>Timesketch is an open-source collaborative forensic timeline analysis tool developed by Google that enables security teams to visualize and analyze chronological data from multiple sources during incident investigations. It ingests logs and artifacts from endpoints, servers, and cloud services, normalizes them into a unified searchable timeline, and provides powerful analysis capabilities including built-in analyzers, tagging, sketch annotations, and story building. Timesketch integrates with Plaso (log2timeline) for artifact parsing and supports direct CSV/JSONL ingestion for rapid timeline construction during active incidents.</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When deploying or configuring building incident timeline with timesketch capabilities in your environment</li>
+<li>When establishing security controls aligned to compliance requirements</li>
+<li>When building or improving security architecture for this domain</li>
+<li>When conducting security assessments that require this implementation</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Familiarity with incident response concepts and tools</li>
+<li>Access to a test or lab environment for safe execution</li>
+<li>Python 3.8+ with required dependencies installed</li>
+<li>Appropriate authorization for any testing activities</li>
+</ul>
+<h2 id="s-architecture-and-components">Architecture and Components</h2>
+<h3 id="s-core-components">Core Components</h3>
+<ul>
+<li><strong>Timesketch Server</strong>: Web application with REST API for timeline management</li>
+<li><strong>OpenSearch/Elasticsearch</strong>: Backend storage and search engine for timeline events</li>
+<li><strong>PostgreSQL</strong>: Metadata storage for sketches, stories, and user data</li>
+<li><strong>Redis</strong>: Task queue management for background processing</li>
+<li><strong>Celery Workers</strong>: Asynchronous processing of timeline uploads and analyzers</li>
+</ul>
+<h3 id="s-data-flow">Data Flow</h3>
+<pre tabindex="0"><code>Evidence Sources --&gt; Plaso/log2timeline --&gt; Plaso storage file (.plaso)
+     |                                           |
+     v                                           v
+  CSV/JSONL --&gt; Timesketch Importer --&gt; OpenSearch Index
+                                           |
+                                           v
+                                    Timesketch Web UI
+                                    (Search, Analyze, Story)</code></pre>
+<h2 id="s-deployment">Deployment</h2>
+<h3 id="s-docker-deployment-recommended">Docker Deployment (Recommended)</h3>
+<pre tabindex="0"><code># Clone Timesketch repository
+git clone https://github.com/google/timesketch.git
+cd timesketch
+
+# Run deployment helper script
+cd docker
+sudo docker compose up -d
+
+# Default access: https://localhost:443
+# Admin credentials generated during first run</code></pre>
+<h3 id="s-system-requirements">System Requirements</h3>
+<ul>
+<li>Minimum 8 GB RAM (16+ GB recommended for large investigations)</li>
+<li>4 CPU cores minimum</li>
+<li>SSD storage for OpenSearch indices</li>
+<li>Docker and Docker Compose installed</li>
+</ul>
+<h2 id="s-data-ingestion-methods">Data Ingestion Methods</h2>
+<h3 id="s-method-1-plaso-integration-comprehensive">Method 1: Plaso Integration (Comprehensive)</h3>
+<pre tabindex="0"><code># Process disk image with log2timeline
+log2timeline.py --storage-file evidence.plaso /path/to/disk/image
+
+# Process Windows event logs
+log2timeline.py --parsers winevtx --storage-file windows_events.plaso /path/to/evtx/
+
+# Process multiple evidence sources
+log2timeline.py --parsers &quot;winevtx,prefetch,amcache,shimcache,userassist&quot; \
+  --storage-file full_analysis.plaso /path/to/mounted/image/
+
+# Import Plaso file into Timesketch
+timesketch_importer -s &quot;Case-2025-001&quot; -t &quot;Endpoint-WKS01&quot; evidence.plaso</code></pre>
+<h3 id="s-method-2-csv-import-quick-ingestion">Method 2: CSV Import (Quick Ingestion)</h3>
+<pre tabindex="0"><code>message,datetime,timestamp_desc,source,hostname
+&quot;User login detected&quot;,&quot;2025-01-15T08:30:00Z&quot;,&quot;Event Recorded&quot;,&quot;Security Log&quot;,&quot;DC01&quot;
+&quot;PowerShell execution&quot;,&quot;2025-01-15T08:31:15Z&quot;,&quot;Event Recorded&quot;,&quot;PowerShell&quot;,&quot;WKS042&quot;</code></pre>
+<pre tabindex="0"><code># Import CSV directly
+timesketch_importer -s &quot;Case-2025-001&quot; -t &quot;Quick-Triage&quot; events.csv</code></pre>
+<h3 id="s-method-3-jsonl-import-structured-data">Method 3: JSONL Import (Structured Data)</h3>
+<pre tabindex="0"><code>{&quot;message&quot;: &quot;Suspicious logon from 10.1.2.3&quot;, &quot;datetime&quot;: &quot;2025-01-15T08:30:00Z&quot;, &quot;timestamp_desc&quot;: &quot;Event Recorded&quot;, &quot;source_short&quot;: &quot;Security&quot;, &quot;hostname&quot;: &quot;DC01&quot;}</code></pre>
+<h3 id="s-method-4-sigma-rule-integration">Method 4: Sigma Rule Integration</h3>
+<pre tabindex="0"><code># Upload Sigma rules for automated detection
+# (run on the Timesketch server itself, for example inside its container)
+tsctl import-sigma-rules /path/to/sigma/rules/</code></pre>
+<h2 id="s-analysis-workflow">Analysis Workflow</h2>
+<h3 id="s-step-1-create-investigation-sketch">Step 1: Create Investigation Sketch</h3>
+<pre tabindex="0"><code>1. Log into Timesketch web interface
+2. Create new sketch (investigation case)
+3. Add relevant timelines to the sketch
+4. Set sketch description and tags</code></pre>
+<h3 id="s-step-2-run-built-in-analyzers">Step 2: Run Built-in Analyzers</h3>
+<p>Timesketch includes analyzers that automatically identify:</p>
+<ul>
+<li><strong>Browser Search Analyzer</strong>: Extracts search queries from browser history</li>
+<li><strong>Chain of Events Analyzer</strong>: Links related events (download -&gt; execute)</li>
+<li><strong>Domain Analyzer</strong>: Extracts and categorizes domain names</li>
+<li><strong>Feature Extraction Analyzer</strong>: Identifies IPs, URLs, hashes</li>
+<li><strong>Geo Location Analyzer</strong>: Maps events to geographic locations</li>
+<li><strong>Similarity Scorer</strong>: Finds similar events across timelines</li>
+<li><strong>Sigma Analyzer</strong>: Matches events against Sigma detection rules</li>
+<li><strong>Account Finder</strong>: Identifies user account activity patterns</li>
+<li><strong>Tagger</strong>: Applies labels based on predefined rules</li>
+</ul>
+<h3 id="s-step-3-search-and-filter">Step 3: Search and Filter</h3>
+<pre tabindex="0"><code># Search examples in Timesketch query language
+
+# Find all events related to specific user
+source_short:Security AND message:&quot;john.admin&quot;
+
+# Find PowerShell execution events
+data_type:&quot;windows:evtx:record&quot; AND event_identifier:4104
+
+# Find lateral movement indicators
+source_short:Security AND event_identifier:4624 AND xml_string:&quot;LogonType\&quot;&gt;3&quot;
+
+# Find events within specific time range
+datetime:[2025-01-15T00:00:00 TO 2025-01-15T23:59:59]
+
+# Find file creation events
+data_type:&quot;fs:stat&quot; AND timestamp_desc:&quot;Creation Time&quot;
+
+# Search with tags
+tag:&quot;suspicious&quot; OR tag:&quot;lateral_movement&quot;</code></pre>
+<h3 id="s-step-4-build-investigation-story">Step 4: Build Investigation Story</h3>
+<pre tabindex="0"><code>1. Create new story within the sketch
+2. Add search views that support each finding
+3. Annotate key events with investigator notes
+4. Link events to MITRE ATT&amp;CK techniques
+5. Document the attack narrative chronologically
+6. Export story for inclusion in incident report</code></pre>
+<h2 id="s-advanced-features">Advanced Features</h2>
+<h3 id="s-collaborative-investigation">Collaborative Investigation</h3>
+<ul>
+<li>Multiple analysts work on the same sketch simultaneously</li>
+<li>Comments and annotations persist on events</li>
+<li>Saved searches shared across the team</li>
+<li>Investigation stories document findings in context</li>
+</ul>
+<h3 id="s-api-automation">API Automation</h3>
+<pre tabindex="0"><code>from timesketch_api_client import config
+from timesketch_api_client import client as ts_client
+
+# Connect to Timesketch
+ts = ts_client.TimesketchApi(
+    host_uri=&quot;https://timesketch.local&quot;,
+    username=&quot;analyst&quot;,
+    password=&quot;password&quot;
+)
+
+# Get sketch
+sketch = ts.get_sketch(1)
+
+# Search events
+search = sketch.explore(
+    query_string='event_identifier:4624 AND LogonType:3',
+    return_fields='datetime,message,hostname,source_short'
+)
+
+# Add tags to events
+for event in search.get('objects', []):
+    sketch.tag_event(event['_id'], ['lateral_movement'])</code></pre>
+<h3 id="s-integration-with-dissect">Integration with Dissect</h3>
+<pre tabindex="0"><code># Use Dissect for faster artifact parsing (alternative to Plaso)
+target-query -f timesketch://timesketch.local/case-001 \
+  targets/hostname/ -q &quot;windows.evtx&quot; --limit 0</code></pre>
+<h2 id="s-key-data-sources-for-timeline-building">Key Data Sources for Timeline Building</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Source</th>
+<th>Parser</th>
+<th>Evidence Value</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Windows Event Logs (.evtx)</td>
+<td>winevtx</td>
+<td>Authentication, process execution, services</td>
+</tr>
+<tr>
+<td>Prefetch Files</td>
+<td>prefetch</td>
+<td>Program execution history</td>
+</tr>
+<tr>
+<td>MFT ($MFT)</td>
+<td>mft</td>
+<td>File system activity</td>
+</tr>
+<tr>
+<td>Registry Hives</td>
+<td>winreg</td>
+<td>System configuration, persistence</td>
+</tr>
+<tr>
+<td>Browser History</td>
+<td>chrome/firefox</td>
+<td>Web activity, downloads</td>
+</tr>
+<tr>
+<td>Syslog</td>
+<td>syslog</td>
+<td>Linux/network device events</td>
+</tr>
+<tr>
+<td>CloudTrail Logs</td>
+<td>jsonl</td>
+<td>AWS API activity</td>
+</tr>
+<tr>
+<td>Azure Activity Logs</td>
+<td>jsonl</td>
+<td>Azure resource operations</td>
+</tr>
+<tr>
+<td>Firewall Logs</td>
+<td>csv/jsonl</td>
+<td>Network connections</td>
+</tr>
+<tr>
+<td>Proxy Logs</td>
+<td>csv/jsonl</td>
+<td>HTTP/HTTPS traffic</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-mitre-att-ck-mapping">MITRE ATT&amp;CK Mapping</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Technique</th>
+<th>Timeline Indicators</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Initial Access (TA0001)</td>
+<td>First malicious event, phishing email receipt</td>
+</tr>
+<tr>
+<td>Execution (T1059)</td>
+<td>PowerShell/CMD events, process creation</td>
+</tr>
+<tr>
+<td>Persistence (TA0003)</td>
+<td>Registry modifications, scheduled tasks, services</td>
+</tr>
+<tr>
+<td>Lateral Movement (TA0008)</td>
+<td>Remote logons, SMB connections, RDP sessions</td>
+</tr>
+<tr>
+<td>Exfiltration (TA0010)</td>
+<td>Large data transfers, cloud storage uploads</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-references">References</h2>
+<ul>
+<li><a href="https://timesketch.org/" rel="nofollow noopener">Timesketch Official Documentation</a></li>
+<li><a href="https://github.com/google/timesketch" rel="nofollow noopener">Timesketch GitHub Repository</a></li>
+<li><a href="https://www.cisa.gov/resources-tools/services/timesketch" rel="nofollow noopener">CISA Timesketch Resource</a></li>
+<li><a href="https://www.huntandhackett.com/blog/scalable-forensics-timeline-analysis-using-dissect-and-timesketch" rel="nofollow noopener">Hunt and Hackett: Scalable Forensics with Dissect and Timesketch</a></li>
+<li><a href="https://plaso.readthedocs.io/" rel="nofollow noopener">Plaso (log2timeline) Documentation</a></li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/incident-response">Incident response</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>building-incident-timeline-with-timesketch</code></li>
+<li>MITRE ATT&amp;CK: T1059.001, T1021.002, T1547.001, T1053.005, T1070.006</li>
+<li>NIST CSF: RS.MA-01, RS.MA-02, RS.AN-03, RC.RP-01</li>
+<li><a href="/skills/building-incident-timeline-with-timesketch/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/building-super-timelines-with-plaso">Building Super Timelines with Plaso</a></li><li><a href="/wiki/guides/performing-timeline-reconstruction-with-plaso">Performing Timeline Reconstruction with Plaso</a></li><li><a href="/wiki/guides/analyzing-linux-system-artifacts">Analyzing Linux System Artifacts</a></li><li><a href="/wiki/guides/performing-cloud-native-threat-hunting-with-aws-detective">Performing Cloud-Native Threat Hunting with AWS Detective</a></li><li><a href="/wiki/guides/performing-endpoint-forensics-investigation">Performing Endpoint Forensics Investigation</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

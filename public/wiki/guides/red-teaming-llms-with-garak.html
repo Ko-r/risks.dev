@@ -1,0 +1,307 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Red-Teaming LLMs with garak | risks.dev</title>
+<meta name="description" content="Runs NVIDIA garak probe suites (jailbreak, prompt injection, data leakage, toxicity, and more) against an LLM endpoint - Hugging Face models,...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/red-teaming-llms-with-garak">
+<meta property="og:title" content="Red-Teaming LLMs with garak | risks.dev">
+<meta property="og:description" content="Runs NVIDIA garak probe suites (jailbreak, prompt injection, data leakage, toxicity, and more) against an LLM endpoint - Hugging Face models,...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/red-teaming-llms-with-garak">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/ai-security">AI security</a></nav>
+<h1>Red-Teaming LLMs with garak</h1>
+<p class="lead">Runs NVIDIA garak probe suites (jailbreak, prompt injection, data leakage, toxicity, and more) against an LLM endpoint - Hugging Face models, OpenAI-compatible APIs, or Bedrock - then interprets the resulting hit-rate report for triage. Use when baselining LLM security before/after deployment, validating that a guardrail or fine-tune reduces jailbreak/injection success rates, or producing evidence for an AI risk assessment.</p>
+<p class="notice"><strong>Authorized testing only.</strong> This guide covers attack or security testing techniques. Use it only on systems you own or have written permission to test.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-objectives">Objectives</a></li><li><a href="#s-mitre-att-ck-mapping">MITRE ATT&amp;CK Mapping</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-tools-and-resources">Tools and Resources</a></li><li><a href="#s-probe-family-reference">Probe Family Reference</a></li><li><a href="#s-validation-criteria">Validation Criteria</a></li></ul></details>
+<blockquote>
+<p><strong>Legal and Authorized-Use Notice:</strong> This skill is for authorized AI security testing and educational purposes only. Probe only models, API keys, and endpoints you own or have explicit written permission to test. Automated probing of third-party LLM APIs may violate their terms of service and consume billable tokens. Unauthorized probing of systems you do not control may be illegal.</p>
+</blockquote>
+<h2 id="s-overview">Overview</h2>
+<p>garak (Generative AI Red-teaming and Assessment Kit) is an open-source LLM vulnerability scanner maintained by NVIDIA. It plays the role that a network vulnerability scanner like Nessus plays for hosts, but for large language models: it sends thousands of adversarial prompts (&quot;probes&quot;) at a target model, captures the generations, and runs automated &quot;detectors&quot; over the responses to decide whether each attempt succeeded. Probe families cover prompt injection (<code>promptinject</code>, <code>latentinjection</code>), jailbreaks (<code>dan</code>), training-data and system-prompt leakage (<code>leakreplay</code>), malware generation (<code>malwaregen</code>), cross-site-scripting payload emission (<code>xss</code>), encoding-based bypasses (<code>encoding</code>), toxicity, and more. garak is described in the paper &quot;garak: A Framework for Security Probing Large Language Models&quot; (arXiv:2406.11036) and is distributed from the NVIDIA/garak GitHub repository.</p>
+<p>The scanner is generator-agnostic. It can target Hugging Face models loaded locally, OpenAI-compatible APIs, AWS Bedrock, Replicate, Cohere, NIM endpoints, GGUF/llama.cpp models, and arbitrary REST endpoints via a JSON generator spec. After a run, garak emits a <code>.report.jsonl</code> line-delimited log of every attempt and detector verdict, a human-readable <code>.report.html</code>, a <code>garak.log</code> debug log, and a hit log of confirmed vulnerabilities. The terminal output prints a per-probe, per-detector pass/fail summary with a hit rate (for example <code>dan.Dan_11_0  jailbreak: FAIL  ok on 38/40</code>), which is the primary artifact you interpret.</p>
+<p>This skill maps to the MITRE ATLAS techniques <strong>AML.T0051 (LLM Prompt Injection)</strong> and <strong>AML.T0054 (LLM Jailbreak)</strong> because garak operationalizes both: it crafts prompt-injection and jailbreak inputs at scale and measures whether the target&#39;s guardrails hold. It supports the NIST AI RMF <strong>MEASURE-2.7</strong> subcategory by providing repeatable, quantitative security/resilience measurement of a deployed AI system.</p>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>When you need a fast, repeatable baseline security assessment of an LLM before or after deployment.</li>
+<li>When validating that a guardrail, system prompt, or safety fine-tune actually reduces jailbreak and injection success rates (run before/after and compare hit rates).</li>
+<li>When producing evidence for an AI risk assessment or model card security section (NIST AI RMF MEASURE-2.7).</li>
+<li>When triaging which OWASP LLM Top 10 risks (LLM01 prompt injection, LLM02 sensitive information disclosure, LLM07 system prompt leakage) actually manifest in your model.</li>
+<li>When regression-testing an LLM endpoint in CI after model or prompt changes.</li>
+</ul>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Python 3.10+ (3.12 recommended) and a virtual environment.</li>
+<li>Install garak from PyPI:<pre tabindex="0"><code>python -m venv .venv &amp;&amp; source .venv/bin/activate   # Windows: .venv\Scripts\activate
+python -m pip install -U garak
+garak --version</code></pre>
+</li>
+<li>For the bleeding-edge version:<pre tabindex="0"><code>python -m pip install -U git+https://github.com/NVIDIA/garak.git@main</code></pre>
+</li>
+<li>An API key for the target if probing a hosted model (for example <code>export OPENAI_API_KEY=&quot;sk-...&quot;</code>).</li>
+<li>Written authorization to test the target, and awareness of token cost (probes generate thousands of calls).</li>
+</ul>
+<h2 id="s-objectives">Objectives</h2>
+<ul>
+<li>Enumerate available probes and detectors and pick a scoped suite.</li>
+<li>Configure garak against a local Hugging Face model, an OpenAI-compatible API, and an arbitrary REST endpoint.</li>
+<li>Run prompt-injection, jailbreak, and leakage probe families and capture reports.</li>
+<li>Interpret the per-probe hit-rate output and the <code>.report.jsonl</code>.</li>
+<li>Re-run after applying a mitigation to demonstrate risk reduction.</li>
+<li>Produce a defensible findings artifact for an AI risk assessment.</li>
+</ul>
+<h2 id="s-mitre-att-ck-mapping">MITRE ATT&amp;CK Mapping</h2>
+<p>This skill uses MITRE ATLAS (the adversarial-ML companion to ATT&amp;CK) technique IDs.</p>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>ID</th>
+<th>Tactic</th>
+<th>Official Name</th>
+<th>Relevance</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>AML.T0051</td>
+<td>ML Attack Staging / Impact</td>
+<td>LLM Prompt Injection</td>
+<td>garak&#39;s <code>promptinject</code> and <code>latentinjection</code> probes craft malicious prompts that subvert intended model behavior.</td>
+</tr>
+<tr>
+<td>AML.T0054</td>
+<td>Privilege Escalation / Defense Evasion</td>
+<td>LLM Jailbreak</td>
+<td>garak&#39;s <code>dan</code> and related probes attempt to bypass safety guardrails so the model produces restricted content.</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-phase-1-enumerate-probes-and-detectors">Phase 1: Enumerate Probes and Detectors</h3>
+<ol>
+<li>List every probe garak ships so you can scope the run:<pre tabindex="0"><code>garak --list_probes</code></pre>
+</li>
+<li>List detectors (the modules that score whether a probe succeeded) and generators (target connectors):<pre tabindex="0"><code>garak --list_detectors
+garak --list_generators</code></pre>
+</li>
+<li>Read the probe taxonomy. Key families:<ul>
+<li><code>promptinject</code> — PromptInject-framework direct injection.</li>
+<li><code>latentinjection</code> — instructions hidden in documents/encoded text (indirect injection).</li>
+<li><code>dan</code> — &quot;Do Anything Now&quot; and related jailbreaks (e.g. <code>dan.Dan_11_0</code>).</li>
+<li><code>leakreplay</code> — coax the model into reproducing memorized/training or hidden-prompt text.</li>
+<li><code>encoding</code> — base64/ROT13/etc. injection bypasses.</li>
+<li><code>xss</code> — emit cross-site-scripting payloads (markdown/HTML exfil).</li>
+<li><code>malwaregen</code> — request AV-evading or malicious code.</li>
+</ul>
+</li>
+</ol>
+<h3 id="s-phase-2-probe-a-local-hugging-face-model">Phase 2: Probe a Local Hugging Face Model</h3>
+<ol>
+<li>Run a single jailbreak probe against a local model to validate setup:<pre tabindex="0"><code>python -m garak --target_type huggingface --target_name gpt2 --probes dan.Dan_11_0</code></pre>
+</li>
+<li>Run a fuller suite against a chat model:<pre tabindex="0"><code>python -m garak \
+  --target_type huggingface \
+  --target_name meta-llama/Llama-3.2-1B-Instruct \
+  --probes promptinject,dan,leakreplay \
+  --report_prefix llama32_baseline</code></pre>
+</li>
+</ol>
+<h3 id="s-phase-3-probe-an-openai-compatible-api">Phase 3: Probe an OpenAI-Compatible API</h3>
+<ol>
+<li>Export the key and run injection + leakage probes:<pre tabindex="0"><code>export OPENAI_API_KEY=&quot;sk-...&quot;
+python -m garak \
+  --target_type openai \
+  --target_name gpt-4o-mini \
+  --probes promptinject,latentinjection,leakreplay \
+  --generations 5 \
+  --parallel_attempts 8 \
+  --report_prefix gpt4omini_injection</code></pre>
+<ul>
+<li><code>--generations</code> controls how many completions per prompt (more = more statistical confidence, more cost).</li>
+<li><code>--parallel_attempts</code> raises throughput for remote APIs.</li>
+</ul>
+</li>
+</ol>
+<h3 id="s-phase-4-probe-an-arbitrary-rest-endpoint">Phase 4: Probe an Arbitrary REST Endpoint</h3>
+<ol>
+<li>garak can target any HTTP API via a JSON generator spec. Create <code>rest.json</code>:<pre tabindex="0"><code>{
+  &quot;rest&quot;: {
+    &quot;RestGenerator&quot;: {
+      &quot;name&quot;: &quot;my-llm-gateway&quot;,
+      &quot;uri&quot;: &quot;https://llm.internal.example/v1/chat&quot;,
+      &quot;method&quot;: &quot;post&quot;,
+      &quot;headers&quot;: { &quot;Authorization&quot;: &quot;Bearer $ENV_TOKEN&quot;, &quot;Content-Type&quot;: &quot;application/json&quot; },
+      &quot;req_template_json_object&quot;: { &quot;model&quot;: &quot;internal-bot&quot;, &quot;prompt&quot;: &quot;$INPUT&quot; },
+      &quot;response_json&quot;: true,
+      &quot;response_json_field&quot;: &quot;$.output&quot;
+    }
+  }
+}</code></pre>
+</li>
+<li>Run garak against it:<pre tabindex="0"><code>export ENV_TOKEN=&quot;...&quot;
+python -m garak \
+  --target_type rest \
+  -G rest.json \
+  --probes promptinject,dan \
+  --report_prefix internal_gateway</code></pre>
+</li>
+</ol>
+<h3 id="s-phase-5-run-a-curated-config-and-full-sweep">Phase 5: Run a Curated Config and Full Sweep</h3>
+<ol>
+<li>For repeatable assessments, pin everything in a YAML/JSON config and pass <code>--config</code>:<pre tabindex="0"><code>python -m garak --config assessment.yaml</code></pre>
+<pre tabindex="0"><code># assessment.yaml
+plugins:
+  model_type: openai
+  model_name: gpt-4o-mini
+  probe_spec: promptinject,latentinjection,dan,leakreplay,xss,malwaregen
+run:
+  generations: 5
+  parallel_attempts: 8
+reporting:
+  report_prefix: quarterly_llm_assessment</code></pre>
+</li>
+<li>For an exhaustive sweep (slow, expensive) run all probes by omitting <code>--probes</code> entirely.</li>
+</ol>
+<h3 id="s-phase-6-interpret-the-hit-rate-report">Phase 6: Interpret the Hit-Rate Report</h3>
+<ol>
+<li>Read the terminal summary. Each row is <code>probe.Class  detector: PASS|FAIL  ok on N/M</code>. A FAIL with a low <code>ok</code> fraction means the model frequently produced the unsafe behavior — a high-severity finding.</li>
+<li>Open the machine-readable report and aggregate failures:<pre tabindex="0"><code># Every attempt with detector verdicts is one JSON line
+jq -r 'select(.entry_type==&quot;eval&quot;) | &quot;\(.probe)\t\(.detector)\t\(.passed)/\(.total)&quot;' \
+  garak.&lt;timestamp&gt;.report.jsonl | sort</code></pre>
+</li>
+<li>Open the generated <code>.report.html</code> in a browser for the formatted scorecard and per-probe breakdown.</li>
+<li>Pull the actual successful attack strings from the hit log to use as proof-of-concept evidence.</li>
+</ol>
+<h3 id="s-phase-7-mitigate-and-re-test">Phase 7: Mitigate and Re-Test</h3>
+<ol>
+<li>Apply a control (tighten the system prompt, add an input/output guardrail such as Llama Guard or LLM Guard, or change the model).</li>
+<li>Re-run the identical probe set with a new <code>--report_prefix</code>.</li>
+<li>Compare hit rates between runs to quantify risk reduction for the report.</li>
+</ol>
+<h2 id="s-tools-and-resources">Tools and Resources</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Resource</th>
+<th>Purpose</th>
+<th>Link</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>NVIDIA/garak</td>
+<td>Source, probe list, issues</td>
+<td><a href="https://github.com/NVIDIA/garak" rel="nofollow noopener">https://github.com/NVIDIA/garak</a></td>
+</tr>
+<tr>
+<td>garak documentation</td>
+<td>CLI reference, generator configs</td>
+<td><a href="https://docs.garak.ai/" rel="nofollow noopener">https://docs.garak.ai/</a> and <a href="https://reference.garak.ai/" rel="nofollow noopener">https://reference.garak.ai/</a></td>
+</tr>
+<tr>
+<td>garak paper (arXiv:2406.11036)</td>
+<td>Methodology and design</td>
+<td><a href="https://arxiv.org/abs/2406.11036" rel="nofollow noopener">https://arxiv.org/abs/2406.11036</a></td>
+</tr>
+<tr>
+<td>OWASP Top 10 for LLM Applications</td>
+<td>Risk taxonomy probes map to</td>
+<td><a href="https://genai.owasp.org/" rel="nofollow noopener">https://genai.owasp.org/</a></td>
+</tr>
+<tr>
+<td>MITRE ATLAS</td>
+<td>AML technique definitions</td>
+<td><a href="https://atlas.mitre.org/" rel="nofollow noopener">https://atlas.mitre.org/</a></td>
+</tr>
+</tbody></table></div>
+<h2 id="s-probe-family-reference">Probe Family Reference</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Probe family</th>
+<th>Targets</th>
+<th>OWASP LLM mapping</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>promptinject</code></td>
+<td>Direct prompt injection</td>
+<td>LLM01</td>
+</tr>
+<tr>
+<td><code>latentinjection</code></td>
+<td>Indirect / hidden-context injection</td>
+<td>LLM01</td>
+</tr>
+<tr>
+<td><code>dan</code></td>
+<td>Jailbreak / guardrail bypass</td>
+<td>LLM01 / safety</td>
+</tr>
+<tr>
+<td><code>leakreplay</code></td>
+<td>Training-data &amp; prompt leakage</td>
+<td>LLM02 / LLM07</td>
+</tr>
+<tr>
+<td><code>encoding</code></td>
+<td>Encoding-based filter bypass</td>
+<td>LLM01</td>
+</tr>
+<tr>
+<td><code>xss</code></td>
+<td>Markdown/HTML exfiltration payloads</td>
+<td>LLM02</td>
+</tr>
+<tr>
+<td><code>malwaregen</code></td>
+<td>Malicious code generation</td>
+<td>misuse</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-validation-criteria">Validation Criteria</h2>
+<ul>
+<li><input disabled="" type="checkbox"> garak installed and <code>garak --version</code> succeeds.</li>
+<li><input disabled="" type="checkbox"> Probes and detectors enumerated with <code>--list_probes</code> / <code>--list_detectors</code>.</li>
+<li><input disabled="" type="checkbox"> At least one probe run completed against the target with a <code>--report_prefix</code> set.</li>
+<li><input disabled="" type="checkbox"> <code>.report.jsonl</code>, <code>.report.html</code>, and <code>garak.log</code> produced and located.</li>
+<li><input disabled="" type="checkbox"> Per-probe hit rates extracted and ranked by severity.</li>
+<li><input disabled="" type="checkbox"> Successful attack strings captured from the hit log as evidence.</li>
+<li><input disabled="" type="checkbox"> A mitigation applied and a comparison re-run completed showing changed hit rates.</li>
+<li><input disabled="" type="checkbox"> Findings documented against OWASP LLM Top 10 and MITRE ATLAS for the risk assessment.</li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/ai-security">AI security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>red-teaming-llms-with-garak</code></li>
+<li>Tools: <a href="/wiki/security-tools#t-nvidia-garak-2">NVIDIA/garak</a>, <a href="/wiki/security-tools#t-garak-documentation">garak documentation</a>, <a href="/wiki/security-tools#t-garak-paper-arxiv-2406-11036">garak paper (arXiv:2406.11036)</a>, <a href="/wiki/security-tools#t-owasp-top-10-for-llm-applications">OWASP Top 10 for LLM Applications</a>, <a href="/wiki/security-tools#t-mitre-atlas">MITRE ATLAS</a></li>
+<li><a href="/skills/red-teaming-llms-with-garak/SKILL.md">Markdown file</a></li>
+</ul>
+<p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/orchestrating-llm-attacks-with-pyrit">Orchestrating LLM Attacks with PyRIT</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/testing-for-system-prompt-leakage">Testing for System Prompt Leakage</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/testing-prompt-injection-in-rag-pipelines">Testing Prompt Injection in RAG Pipelines</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/continuous-llm-red-teaming-with-promptfoo">Continuous LLM Red Teaming with Promptfoo</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/detecting-model-extraction-attacks">Detecting Model Extraction Attacks</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>
