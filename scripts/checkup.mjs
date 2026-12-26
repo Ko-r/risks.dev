@@ -188,7 +188,7 @@ const CHECKS = {
       }),
   "Code downloads in guides still exist": () => {
     const found = {};
-    for (const g of guides) for (const [, repo] of g.text.matchAll(/git clone[^\n]*?https:\/\/github\.com\/([\w.-]+\/[\w.-]+?)(?:\.git)?(?=[\s`"')]|$)/g)) if (repo !== "org/app") (found[repo] ??= new Set()).add(g.name); // org/app is an example name
+    for (const g of guides) for (const [, repo] of g.text.matchAll(/git clone[^\n]*?https:\/\/github\.com\/([\w.-]+\/[\w.-]+?)(?:\.git)?(?=[\s`"')]|$)/g)) if (!["org/app", "OWNER/REPOSITORY"].includes(repo)) (found[repo] ??= new Set()).add(g.name); // these two are examples to fill in, not projects
     return listBad(found, async (repo) => {
       const res = await get(`https://github.com/${repo}`, { method: "HEAD" });
       if (res.status === 404) return "is gone from GitHub";
