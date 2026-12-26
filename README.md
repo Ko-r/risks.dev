@@ -19,10 +19,10 @@ Connect it to Claude, Cursor, VS Code or any other app that supports MCP. Your a
 
 ### One MCP server, two libraries
 
-| Library | What it has | Address |
-| --- | --- | --- |
-| **Defensive** | More than 650 guides for protecting systems and responding to attacks | `https://risks.dev/defense/mcp` |
-| **Full** | Those guides, and others on attack techniques and penetration testing. Use the attack guides only on systems you own or have written permission to test | `https://risks.dev/mcp` |
+| Library | Address |
+| --- | --- |
+| **Defensive:** more than 650 guides for protecting systems and responding to attacks | `https://risks.dev/defense/mcp` |
+| **Full:** those guides, and others on attack techniques and penetration testing. Use the attack guides only on systems you own or have written permission to test | `https://risks.dev/mcp` |
 
 ### Where the guides come from
 
