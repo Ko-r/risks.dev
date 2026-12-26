@@ -1,0 +1,489 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Investigating Compromised Devices with Defender XDR | risks.dev</title>
+<meta name="description" content="Investigate a compromised Windows computer with KQL queries for Microsoft Defender XDR advanced hunting. Covers the device's alerts, what antivirus and...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/investigating-compromised-devices-with-defender-xdr">
+<meta property="og:title" content="Investigating Compromised Devices with Defender XDR | risks.dev">
+<meta property="og:description" content="Investigate a compromised Windows computer with KQL queries for Microsoft Defender XDR advanced hunting. Covers the device's alerts, what antivirus and...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/investigating-compromised-devices-with-defender-xdr">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/incident-response">Incident response</a></nav>
+<h1>Investigating Compromised Devices with Defender XDR</h1>
+<p class="lead">Investigate a compromised Windows computer with KQL queries for Microsoft Defender XDR advanced hunting. Covers the device's alerts, what antivirus and attack surface reduction caught, how the attack started (links opened, ClickFix, Office connections), what a malicious file ran, PowerShell and net.exe use, Run key persistence, and connections to other machines. Use when Defender for Endpoint raises an alert on a device, when triaging a ClickFix or fake CAPTCHA infection, or when checking whether an attacker moved to other computers.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-verification">Verification</a></li><li><a href="#s-references">References</a></li><li><a href="#s-license">License</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> Unless a line is marked as ours, the queries are unchanged copies from <a href="https://github.com/Bert-JanP/Hunting-Queries-Detection-Rules" rel="nofollow noopener">Hunting Queries &amp; Detection Rules</a> by Bert-Jan (<a href="https://github.com/Bert-JanP" rel="nofollow noopener">@Bert-JanP</a>), used under the BSD 3-Clause license at the end of this guide. We picked them, put them in order and wrote the text around them. Microsoft&#39;s KQL parser accepts them with the columns in Microsoft&#39;s table reference, except <code>FileProfile()</code>, which it doesn&#39;t know and we checked against Microsoft&#39;s page. We haven&#39;t run them on live data.</p>
+</blockquote>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>Defender for Endpoint raised an alert on a computer and you need to know what happened</li>
+<li>Someone pasted a command from a web page (ClickFix or a fake CAPTCHA)</li>
+<li>You need to know whether an attacker went from one computer to others</li>
+</ul>
+<p>For the person&#39;s account, use <a href="/wiki/guides/detecting-entra-id-account-takeover-with-kql">detecting-entra-id-account-takeover-with-kql</a>. For their mailbox, use <a href="/wiki/guides/investigating-compromised-microsoft-365-mailboxes-with-kql">investigating-compromised-microsoft-365-mailboxes-with-kql</a>.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Microsoft Defender for Endpoint on the device, and access to advanced hunting in the Defender portal</li>
+<li>The device&#39;s full name, such as <code>laptop1.contoso.com</code>. The <code>DeviceName</code> column holds the full name, so a short name finds nothing where a query uses <code>==</code>.</li>
+<li>For the ClickFix query, the device ID from the device&#39;s page in the portal</li>
+</ul>
+<p><strong>In Microsoft Sentinel:</strong> if your Defender tables are sent to Sentinel, change <code>Timestamp</code> to <code>TimeGenerated</code>. Microsoft&#39;s parser accepts every query here that way, except the file lookup in step 4, because <code>FileProfile()</code> only exists in Defender.</p>
+<p>Set <code>SearchWindow</code> to start before the first sign of trouble. Attackers are often inside for days before an alert.</p>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-see-what-is-already-known">Step 1: See what is already known</h3>
+<p>All alerts for the device, with a link to each:</p>
+<pre tabindex="0"><code>let Device = 'host.domain.tld';
+let TimeFrame = 7d;
+AlertEvidence
+| where DeviceName =~ Device
+| where Timestamp &gt; ago(TimeFrame)
+| where EntityType == 'Machine'
+| summarize arg_max(Timestamp, *) by AlertId
+| project AlertId
+| join kind=inner AlertInfo on AlertId
+| extend AlertLink = strcat('https://security.microsoft.com/alerts/', AlertId)
+| project-reorder Timestamp, Title, Category, Severity, DetectionSource, AlertLink
+| sort by Timestamp desc  </code></pre>
+<h3 id="s-step-2-see-what-the-security-tools-caught">Step 2: See what the security tools caught</h3>
+<p>Many of these events don&#39;t raise an alert of their own. The query collects attack surface reduction (ASR) rules, SmartScreen warnings, antivirus finds, tampering attempts, exploit protection and script scanning (AMSI) in one list:</p>
+<pre tabindex="0"><code>let CompromisedDevice = &quot;laptop1&quot;;
+let SearchWindow = 48h; //Customizable h = hours, d = days
+// Collect all ASR triggers from the compromised device
+let ASREvents = DeviceEvents
+     | where Timestamp &gt; ago(SearchWindow)
+     | where DeviceName == CompromisedDevice
+     | where ActionType startswith &quot;ASR&quot;
+     | project Timestamp,ActionType, FileName, FolderPath, ProcessCommandLine, InitiatingProcessCommandLine, AccountDomain, AccountName;
+// Collect all SmartScreen events from the compromised device
+let SmartScreenEvents = DeviceEvents
+     | where Timestamp &gt; ago(SearchWindow)
+     | where DeviceName == CompromisedDevice
+     | where ActionType in ('SmartScreenAppWarning', 'SmartScreenUrlWarning')
+     | extend SmartScreenTrigger = iff(ActionType == &quot;SmartScreenUrlWarning&quot;, RemoteUrl, FileName), ReasonForTrigger = parse_json(AdditionalFields).Experience
+     | project Timestamp, DeviceName, ActionType, SmartScreenTrigger, ReasonForTrigger, InitiatingProcessCommandLine;
+// List all AV detections from the compromised device
+let AntivirusDetections = DeviceEvents
+     | where Timestamp &gt; ago(SearchWindow)
+     | where DeviceName == CompromisedDevice
+     | where ActionType == &quot;AntivirusDetection&quot;
+     | extend ThreatName = tostring(parse_json(AdditionalFields).ThreatName)
+     | project Timestamp, DeviceName, ActionType, ThreatName, FileName, FolderPath, SHA1, InitiatingProcessAccountSid;
+// List all tampering actions from a compromised device
+let TamperingAttempts = DeviceEvents
+     | where Timestamp &gt; ago(SearchWindow)
+     | where DeviceName == CompromisedDevice
+     | where ActionType == &quot;TamperingAttempt&quot;
+     | extend TamperingAction = tostring(parse_json(AdditionalFields).TamperingAction), Status = tostring(parse_json(AdditionalFields).Status), Target = tostring(parse_json(AdditionalFields).Target)
+     | project Timestamp, DeviceName, ActionType, TamperingAction, Status, Target, InitiatingProcessCommandLine;
+// List all exploit guard events
+let ExploitGuardEvents = DeviceEvents
+     | where Timestamp &gt; ago(SearchWindow)
+     | where DeviceName == CompromisedDevice
+     | where ActionType startswith &quot;ExploitGuard&quot;
+     | project Timestamp, DeviceName, ActionType, FileName, FolderPath, RemoteUrl;
+// List all amsi events
+let AMSIEvents = DeviceEvents
+     | where Timestamp &gt; ago(SearchWindow)
+     | where DeviceName == CompromisedDevice
+     | where ActionType contains &quot;Amsi&quot;
+     | extend Description = tostring(parse_json(AdditionalFields).Description)
+     | project Timestamp, DeviceName, ActionType, Description, FolderPath;
+// Combine all results into one output
+(union isfuzzy=true
+     (ASREvents),
+     (SmartScreenEvents),
+     (AntivirusDetections),
+     (TamperingAttempts),
+     (ExploitGuardEvents),
+     (AMSIEvents)
+     | sort by Timestamp
+)</code></pre>
+<ul>
+<li><strong>Look for first:</strong> <code>TamperingAttempt</code>, where something tried to turn protection off.</li>
+<li><strong>Read it as a timeline:</strong> the first event often points to the file or web page that started it. An event also records attempts that were blocked, so check whether each one worked.</li>
+</ul>
+<h3 id="s-step-3-find-out-how-it-started">Step 3: Find out how it started</h3>
+<h4 id="s-links-opened-from-other-programs">Links opened from other programs</h4>
+<pre tabindex="0"><code>let CompromisedDevice = &quot;laptop.contoso.com&quot;;
+let SearchWindow = 48h; //Customizable h = hours, d = days
+DeviceEvents
+| where Timestamp &gt; ago(SearchWindow)
+| where DeviceName == CompromisedDevice
+| where ActionType == &quot;BrowserLaunchedToOpenUrl&quot;
+| where RemoteUrl startswith &quot;http&quot;
+| project
+     Timestamp,
+     DeviceName,
+     RemoteUrl,
+     InitiatingProcessFileName,
+     InitiatingProcessCommandLine,
+     InitiatingProcessFolderPath</code></pre>
+<ul>
+<li><strong>Look for:</strong> links opened from an email program, a chat app or a document shortly before the first bad event.</li>
+</ul>
+<h4 id="s-clickfix-and-fake-captcha-pages">ClickFix and fake CAPTCHA pages</h4>
+<p>These pages tell people to press Windows+R and paste a command. The query finds suspicious commands in the Run dialog&#39;s history (<code>RunMRU</code>), then shows the web traffic just before the newest one, and the traffic, programs and files just after it:</p>
+<pre tabindex="0"><code>// Input variables
+let VictimDeviceId = &quot;ad99bd95733f62294b5b76bb63b113bff44d06ef&quot;;
+let TopXEvents = 15;
+let TimeFrame = 5m;
+// Input parameters for the forensic hunting query
+let Parameters = dynamic(['http', 'https', 'Encoded', 'EncodedCommand', '-e', '-eC', '-enc', &quot;-w&quot;, '-i', '/i','/e', '/eC', '/enc', &quot;/w&quot;, 'wind', 'nop', 'DownloadString', 'FromBase64String', 'iwr', '$env']);
+let Executables = dynamic([&quot;cmd&quot;, &quot;powershell&quot;, &quot;curl&quot;, &quot;mshta&quot;, &quot;msiexec&quot;, 'SyncAppvPublishingServer']);
+let FilteredSIDs = dynamic([&quot;S-1-5-18&quot;]);
+let RegKeyEvents =
+ DeviceRegistryEvents
+ | where DeviceId =~ VictimDeviceId
+ | where ActionType == &quot;RegistryValueSet&quot;
+ | where RegistryKey has &quot;RunMRU&quot;
+ | where RegistryValueData has_any (Parameters) and RegistryValueData has_any (Executables)
+ | extend LogType = &quot;☢️ RunMRU Event&quot;
+ | project Timestamp, DeviceId, DeviceName, RegistryValueData, RegistryKey, LogType;
+let RegKeyEventTimestamp = toscalar (RegKeyEvents | summarize Timestamp = max(Timestamp));
+let NetworkEventsParser = materialize (DeviceNetworkEvents
+ | where DeviceId =~ VictimDeviceId
+ | where not(InitiatingProcessAccountSid in~ (FilteredSIDs))
+ | where isnotempty(RemoteUrl)
+ | extend MatchTimeStamp = RegKeyEventTimestamp
+ | project Timestamp, RemoteIP, RemoteUrl, ReportId, DeviceId, DeviceName, MatchTimeStamp, InitiatingProcessCommandLine);
+let PreInfectionNetworkEvents =
+ NetworkEventsParser
+ | where Timestamp between ((MatchTimeStamp - TimeFrame) .. MatchTimeStamp)
+ | top TopXEvents by Timestamp desc
+ | extend LogType = &quot;🛜 Pre Infection Network Event&quot;;
+let PostInfectionNetworkEvents =
+ NetworkEventsParser
+ | where Timestamp between (MatchTimeStamp .. (MatchTimeStamp + TimeFrame))
+ | top TopXEvents by Timestamp asc
+ | extend LogType = &quot;🛜 Post Infection Network Event&quot;;
+let PostInfectionProcessEvents = DeviceProcessEvents
+ | where DeviceId =~ VictimDeviceId
+ | where Timestamp between (RegKeyEventTimestamp .. (RegKeyEventTimestamp + TimeFrame))
+ | top TopXEvents by Timestamp asc
+ | where not(InitiatingProcessAccountSid in~ (FilteredSIDs))
+ | extend LogType = &quot;♻️ Post Infection Process Event&quot;
+ | project Timestamp, ReportId, LogType, DeviceId, DeviceName, ProcessCommandLine, InitiatingProcessCommandLine;
+let PostInfectionFileEvents = DeviceFileEvents
+ | where DeviceId =~ VictimDeviceId
+ | where Timestamp between (RegKeyEventTimestamp .. (RegKeyEventTimestamp + TimeFrame))
+ | top TopXEvents by Timestamp asc
+ | where not(InitiatingProcessAccountSid in~ (FilteredSIDs))
+ | extend LogType = &quot;📁 Post Infection File Event&quot;
+ | project Timestamp, ReportId, LogType, DeviceId, DeviceName, ActionType, InitiatingProcessCommandLine, FolderPath;
+union isfuzzy=false PreInfectionNetworkEvents,RegKeyEvents, PostInfectionNetworkEvents, PostInfectionProcessEvents, PostInfectionFileEvents
+| sort by Timestamp asc
+| project-reorder Timestamp, DeviceId, DeviceName, LogType, RemoteUrl, RegistryValueData, ProcessCommandLine, FolderPath, InitiatingProcessCommandLine</code></pre>
+<ul>
+<li><strong>Look for:</strong> the website listed just before the <code>RunMRU</code> event. It&#39;s often a hacked site showing the fake CAPTCHA. Block it and check who else visited it.</li>
+<li><strong>If it finds nothing:</strong> the command may have been pasted into a terminal or File Explorer instead, which leaves no <code>RunMRU</code> entry. Look at step 4.</li>
+</ul>
+<h4 id="s-sites-that-office-connected-to">Sites that Office connected to</h4>
+<p>Office keeps a list of servers it contacted in the registry. This can show where a document loaded a template or picture from:</p>
+<pre tabindex="0"><code>let ConnectionsMadeByOfficeRegKey = @'\SOFTWARE\Microsoft\Office\16.0\Common\Internet\Server Cache';
+let CompromisedDevice = &quot;laptop1&quot;;
+let SearchWindow = 7d; //Customizable h = hours, d = days
+DeviceRegistryEvents
+| where Timestamp &gt; ago(SearchWindow)
+| where DeviceName == CompromisedDevice
+| where ActionType == &quot;RegistryValueSet&quot;
+| where RegistryKey contains ConnectionsMadeByOfficeRegKey
+| extend Connection = split(RegistryKey, @&quot;SOFTWARE\Microsoft\Office\16.0\Common\Internet\Server Cache&quot;, 1)
+| extend Domain = extract(@&quot;([a-z0-9|-]+\.)*[a-z0-9|-]+\.[a-z]+&quot;, 0, RegistryKey)
+| project-reorder Domain, Connection</code></pre>
+<h3 id="s-step-4-see-what-ran">Step 4: See what ran</h3>
+<h4 id="s-what-a-malicious-file-started">What a malicious file started</h4>
+<p>Use the file&#39;s SHA-1 if you have it. The query then finds the file under any name. If you only have a name, set <code>MaliciousFileSHA1</code> to <code>&quot;&quot;</code>.</p>
+<pre tabindex="0"><code>// For the best results use SHA1
+let MaliciousFileSHA1 = &quot;e14f7ed43ab3ae9d31680eb74b043339eb6f87e7&quot;; // Random generated SHA1 hash 9d833c959de5dd22d778c697cd0de8189c238b2e
+let MaliciousFileName = &quot;maliciousfilename.exe&quot;;
+let SearchWindow = 48h; //Customizable h = hours, d = days
+let FileInfoLocation = materialize (
+     DeviceFileEvents
+     | where Timestamp &gt; ago(SearchWindow)
+     | where ((not(isempty(MaliciousFileSHA1)) and SHA1 == MaliciousFileSHA1) or (isempty(MaliciousFileSHA1) and tolower(FileName) == tolower(MaliciousFileName)))
+     | summarize FileLocations = make_set(tolower(FolderPath)));
+let FileInfoFileName = materialize (
+     DeviceFileEvents
+     | where Timestamp &gt; ago(SearchWindow)
+     | where ((not(isempty(MaliciousFileSHA1)) and SHA1 == MaliciousFileSHA1) or (isempty(MaliciousFileSHA1) and tolower(FileName) == tolower(MaliciousFileName)))
+     | summarize Filenames = make_set(tolower(FileName)));
+let FileInfoFileSHA1 = materialize (
+     DeviceFileEvents
+     | where Timestamp &gt; ago(SearchWindow)
+     | where ((not(isempty(MaliciousFileSHA1)) and SHA1 == MaliciousFileSHA1) or (isempty(MaliciousFileSHA1) and tolower(FileName) == tolower(MaliciousFileName)))
+     | summarize FileInfoFileSHA1 = make_set(SHA1));
+(union isfuzzy=true
+     (FileInfoFileName), // Forensic information in set format available after last raw event
+     (FileInfoLocation), // Forensic information in set format available after last raw event
+     (FileInfoFileSHA1), // Forensic information in set format available after last raw event
+     (DeviceProcessEvents
+     | where tolower(InitiatingProcessCommandLine) has_any (FileInfoLocation) or InitiatingProcessSHA1 == MaliciousFileSHA1)
+| sort by Timestamp
+| project-reorder
+     Filenames,
+     FileLocations,
+     FileInfoFileSHA1,
+     Timestamp,
+     DeviceName,
+     ActionType,
+     FileName,
+     ProcessCommandLine,
+     InitiatingProcessCommandLine
+)</code></pre>
+<ul>
+<li><strong>Time range:</strong> the part that lists processes has no time limit of its own. It uses the range chosen in the portal.</li>
+</ul>
+<h4 id="s-how-common-a-file-is">How common a file is</h4>
+<p><code>FileProfile()</code> adds what Microsoft knows about a file worldwide. A file that few computers have, with no known signer, deserves a closer look:</p>
+<pre tabindex="0"><code>let SuspiciousDownloadName = 'GoogleUpdateSetup.exe';
+DeviceFileEvents
+| where FileName == SuspiciousDownloadName
+| summarize
+     arg_max(Timestamp, *),
+     DeviceList = make_set(DeviceName),
+     FileLocations = make_set(FolderPath)
+     by SHA1
+// Add file details, for more details see: https://docs.microsoft.com/en-us/microsoft-365/security/defender/advanced-hunting-fileprofile-function?view=o365-worldwide
+| invoke FileProfile(SHA1, 1000)
+| project-reorder
+     Timestamp,
+     SHA1,
+     // GlobalPrevalence = Number of instances of the entity observed by Microsoft globally. The more instances, the more likely it is benign.
+     GlobalPrevalence,
+     GlobalFirstSeen,
+     Signer,
+     ThreatName,
+     DeviceList,
+     FileLocations</code></pre>
+<ul>
+<li><strong>Empty columns:</strong> Microsoft doesn&#39;t have details on every file. An empty <code>ThreatName</code> doesn&#39;t mean the file is safe.</li>
+</ul>
+<h4 id="s-what-powershell-started">What PowerShell started</h4>
+<pre tabindex="0"><code>let CompromisedDevice = &quot;laptop.contoso.com&quot;;
+let SearchWindow = 48h; //Customizable h = hours, d = days
+DeviceProcessEvents
+| where Timestamp &gt; ago(SearchWindow)
+| where DeviceName == CompromisedDevice
+| where not(AccountSid == &quot;S-1-5-18&quot;) // If you suspect that the system user is compromised, remove this filter.
+| where InitiatingProcessFileName == &quot;powershell.exe&quot;
+| sort by Timestamp
+| top 100 by Timestamp
+| project
+     Timestamp,
+     DeviceName,
+     ActionType,
+     FileName,
+     ProcessCommandLine,
+     AccountDomain,
+     AccountName,
+     InitiatingProcessCommandLine</code></pre>
+<ul>
+<li><strong>What it shows:</strong> the programs that PowerShell started, not PowerShell itself starting. To see that, change <code>InitiatingProcessFileName</code> in the filter to <code>FileName</code>. PowerShell 7 is called <code>pwsh.exe</code>, so check that name as well.</li>
+</ul>
+<h4 id="s-use-of-net-exe">Use of net.exe</h4>
+<p>Attackers use <code>net</code> to list accounts, groups and password rules, and sometimes to add an account:</p>
+<pre tabindex="0"><code>let CompromisedDevice = &quot;azurewin2022&quot;;
+let SearchWindow = 48h; //Customizable h = hours, d = days
+DeviceProcessEvents
+//| where DeviceName == CompromisedDevice
+| where Timestamp &gt; ago(SearchWindow)
+| where FileName in (&quot;net.exe&quot;, &quot;net1.exe&quot;)
+| extend NetActionType = case(ProcessCommandLine has &quot;accounts&quot;, &quot;ACCOUNTS&quot;,
+    ProcessCommandLine has &quot;group&quot;, &quot;GROUP&quot;,
+    ProcessCommandLine has &quot;user&quot;, &quot;USER&quot;,
+    ProcessCommandLine has &quot;localgroup&quot;, &quot;LOCALGROUP&quot;,
+    &quot;Other&quot;)
+| where NetActionType != &quot;Other&quot;
+| project-reorder Timestamp, ProcessCommandLine
+| sort by Timestamp</code></pre>
+<ul>
+<li><strong>Which devices:</strong> as published, this searches every device. To look at one, remove the <code>//</code> in front of the <code>DeviceName</code> line.</li>
+<li><strong>Look for:</strong> <code>/add</code>, and <code>net group &quot;Domain Admins&quot;</code>.</li>
+<li><strong>Normal causes:</strong> logon scripts and management tools.</li>
+</ul>
+<h3 id="s-step-5-look-for-ways-back-in">Step 5: Look for ways back in</h3>
+<p>Programs in a Run key start again at each sign-in:</p>
+<pre tabindex="0"><code>let RegistryRunKeys = dynamic 
+([@&quot;HKEY_LOCAL_MACHINE\Software\Microsoft\Windows\CurrentVersion\Run&quot;,
+@&quot;HKEY_LOCAL_MACHINE\Software\Microsoft\Windows\CurrentVersion\RunOnce&quot;,
+@&quot;HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run&quot;,  
+@&quot;HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\RunOnce&quot;]);
+let CompromisedDevices = dynamic ([&quot;laptop1&quot;, &quot;server1&quot;]);
+let SearchWindow = 7d; //Customizable h = hours, d = days
+DeviceRegistryEvents
+| where Timestamp &gt; ago(SearchWindow)
+| where DeviceName has_any (CompromisedDevices)
+| where RegistryKey has_any (RegistryRunKeys)
+| extend RegistryChangeInfo = bag_pack(&quot;RegistryKey&quot;, RegistryKey, &quot;Action Performed&quot;, ActionType, &quot;Old Value&quot;, PreviousRegistryKey, &quot;New Value&quot;, RegistryValueData)
+| summarize TotalRunKeysChanged = count(), RegistryInfo = make_set(RegistryChangeInfo) by DeviceName</code></pre>
+<ul>
+<li><strong>&quot;Old Value&quot; isn&#39;t the old value:</strong> the query fills it with the key&#39;s earlier name. Use the <code>PreviousRegistryValueData</code> column to see what the value was before.</li>
+<li><strong>Check that it finds per-user keys:</strong> their path can have the user&#39;s ID (SID) in the middle, which this list doesn&#39;t match. If you never see any, replace the line that starts with <code>| where RegistryKey</code> with this one of ours, which looks at the end of the path:</li>
+</ul>
+<pre tabindex="0"><code>| where RegistryKey matches regex @&quot;(?i)\\CurrentVersion\\Run(Once)?$&quot;</code></pre>
+<ul>
+<li><strong>Also check</strong> scheduled tasks, services and new local accounts. Run keys are only one of many places.</li>
+</ul>
+<h3 id="s-step-6-check-whether-it-spread">Step 6: Check whether it spread</h3>
+<h4 id="s-who-connected-to-this-device">Who connected to this device</h4>
+<pre tabindex="0"><code>// Add the device you are investigating in the CompromisedDevice variable
+let CompromisedDevice = &quot;test.domain.tld&quot;;
+let SearchWindow = 10d; //Customizable h = hours, d = days
+DeviceNetworkEvents
+| where Timestamp &gt; ago(SearchWindow)
+| where DeviceName == CompromisedDevice
+// Only list accepted inbound connections
+| where ActionType == &quot;InboundConnectionAccepted&quot;
+// Remove comment below if you only want to see inbound connections from public IP addresses.
+//| where RemoteIPType == &quot;Public&quot;
+// Enrich IP information
+| extend GeoIPInfo = geo_info_from_ip_address(RemoteIP)
+| extend country = tostring(parse_json(GeoIPInfo).country), state = tostring(parse_json(GeoIPInfo).state), city = tostring(parse_json(GeoIPInfo).city), latitude = tostring(parse_json(GeoIPInfo).latitude), longitude = tostring(parse_json(GeoIPInfo).longitude)
+| project Timestamp, DeviceName, RemoteIP, RemotePort, LocalIP, LocalPort, country, state</code></pre>
+<ul>
+<li><strong>Look for:</strong> remote access ports, such as 3389 (Remote Desktop), 445 (file sharing) and 5985 (remote PowerShell), and any address outside your network.</li>
+</ul>
+<h4 id="s-which-devices-it-connected-to">Which devices it connected to</h4>
+<pre tabindex="0"><code>// Add the device you are investigating in the CompromisedDevice variable
+let CompromisedDevice = &quot;compromiseddevice&quot;;
+let SearchWindow = 48h; //Customizable h = hours, d = days
+let IPRegex = '[0-9]{1,3}\\.[0-9]{1,3}\\.[0-9]{1,3}\\.[0-9]{1,3}';
+DeviceNetworkEvents
+| where Timestamp &gt; ago(SearchWindow)
+| where DeviceName == CompromisedDevice
+// Only list the succesfull connections
+| where ActionType == &quot;ConnectionSuccess&quot;
+// MDE Device Discovery filter
+| where InitiatingProcessFileName &lt;&gt; &quot;sensendr.exe&quot;
+// Add column that identifies RFC 1918 addresses
+| extend IsPrivateAddress = ipv4_is_private(RemoteIP)
+// Lateral movement is mostly identified by filtering on the private ip addresses and its connections.
+// This query is build to detect private IP connections and not public ip connections.
+| where IsPrivateAddress == 1
+// Filter System related activities performed by local service
+| where InitiatingProcessAccountSid != &quot;S-1-5-19&quot;
+// Only list the last connection to each IP address.
+| summarize arg_max(Timestamp, *), ConnectedPorts = make_set(RemotePort) by RemoteIP
+| project
+     RemoteIP,
+     ConnectedPorts,
+     RemoteUrl,
+     InitiatingProcessAccountSid,
+     InitiatingProcessAccountUpn,
+     CompromisedDevice = DeviceName
+// Join the network info of the remote IP address, to find the devicename that belongs to that IP
+| join kind=inner (DeviceNetworkInfo
+     | where Timestamp &gt; ago(SearchWindow)
+     | extend IPAddres = extract(IPRegex, 0, tostring(IPAddresses))
+     // See RFC 1918, these are not DHCP or Static addresses. Do leave them if you do NOT have DHCP running.
+     | where not(ipv4_is_in_range(IPAddres, &quot;169.254.0.0/16&quot;))
+     | distinct IPAddres, DeviceName)
+     on $left.RemoteIP == $right.IPAddres
+// Only list rows where the compromised device does not equal the RemoteDevice
+| where not(CompromisedDevice  == DeviceName)
+| project RemoteIP, RemoteDeviceName = DeviceName, ConnectedPorts, RemoteUrl, InitiatingProcessAccountSid, InitiatingProcessAccountUpn, CompromisedDevice
+// Known false positives:
+// Benign Edge Traffic, which did not initate a connection to an actual remote device.
+//| where not(tostring(ConnectedPorts) == &quot;[8009,8008]&quot; or tostring(ConnectedPorts) == &quot;[8008,8009]&quot; or tostring(ConnectedPorts) == &quot;[8009]&quot; or tostring(ConnectedPorts) == &quot;[8009]&quot;)</code></pre>
+<ul>
+<li><strong>Normal causes:</strong> domain controllers, file servers, printers and management servers. It will nearly always list some.</li>
+<li><strong>Look for:</strong> connections to other people&#39;s computers. Run steps 1 and 2 on each one.</li>
+<li><strong>What it leaves out:</strong> failed connections, so it won&#39;t show a network scan. Change the <code>ConnectionSuccess</code> filter to see those.</li>
+</ul>
+<h3 id="s-step-7-contain-it">Step 7: Contain it</h3>
+<p>Agree on these with whoever leads the incident. They interrupt someone&#39;s work, and they show an attacker that they&#39;ve been seen.</p>
+<ol>
+<li><strong>Isolate the device</strong> in the Defender portal. It stays connected to Defender, so you can keep investigating. The exception is a computer behind a full VPN tunnel, which can lose that connection too. Microsoft lifts the isolation by itself after seven days.</li>
+<li><strong>Collect the investigation package</strong> and save the results of your queries before anything is cleaned up.</li>
+<li><strong>Block the file and websites</strong> you found, for every device.</li>
+<li><strong>Reset the passwords</strong> of everyone who signed in to the device, and end their sessions.</li>
+<li><strong>Reinstall the device</strong> if malware ran on it as an administrator, instead of only deleting files.</li>
+</ol>
+<h2 id="s-verification">Verification</h2>
+<ul>
+<li>Step 1 lists the alert that made you look</li>
+<li>You can say how it started, what ran, what it changed and where it connected to, with a time for each</li>
+<li>Every device found in step 6 has been checked too</li>
+<li>After cleaning up, the queries in steps 2 and 5 show nothing new</li>
+</ul>
+<h2 id="s-references">References</h2>
+<ul>
+<li><a href="https://github.com/Bert-JanP/Hunting-Queries-Detection-Rules" rel="nofollow noopener">Hunting Queries &amp; Detection Rules</a>, the source of the queries</li>
+<li><a href="https://kqlquery.com/posts/kql-incident-response/" rel="nofollow noopener">Incident response on Microsoft security incidents, by Bert-Jan</a></li>
+<li><a href="https://learn.microsoft.com/en-us/defender-endpoint/respond-machine-alerts" rel="nofollow noopener">Take response actions on a device</a></li>
+<li><a href="https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-fileprofile-function" rel="nofollow noopener">FileProfile() function</a></li>
+<li><a href="https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-deviceevents-table" rel="nofollow noopener">DeviceEvents table</a></li>
+<li><a href="https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-deviceregistryevents-table" rel="nofollow noopener">DeviceRegistryEvents table</a></li>
+<li><a href="https://learn.microsoft.com/en-us/azure/sentinel/connect-microsoft-365-defender" rel="nofollow noopener">Connect Microsoft Defender XDR data to Microsoft Sentinel</a></li>
+</ul>
+<h2 id="s-license">License</h2>
+<p>The parts of this guide that come from Hunting Queries &amp; Detection Rules are used under this license:</p>
+<pre tabindex="0"><code>BSD 3-Clause License
+
+Copyright (c) 2026, Bert-Jan
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+3. Neither the name of the copyright holder nor the names of its
+   contributors may be used to endorse or promote products derived from
+   this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS &quot;AS IS&quot;
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/incident-response">Incident response</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>investigating-compromised-devices-with-defender-xdr</code></li>
+<li>MITRE ATT&amp;CK: T1021, T1059.001, T1069, T1087, T1204.004, T1547.001, T1566</li>
+<li>NIST CSF: DE.CM-09, DE.AE-02, RS.AN-03, RS.AN-08</li>
+<li><a href="/skills/investigating-compromised-devices-with-defender-xdr/SKILL.md">Markdown file</a></li>
+</ul>
+<p>Made from <a href="https://github.com/Bert-JanP/Hunting-Queries-Detection-Rules">Hunting Queries &amp; Detection Rules</a> by Bert-Jan (Bert-JanP), <a href="#s-license">BSD 3-Clause</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/investigating-compromised-microsoft-365-mailboxes-with-kql">Investigating Compromised Microsoft 365 Mailboxes with KQL</a></li><li><a href="/wiki/guides/detecting-entra-id-account-takeover-with-kql">Detecting Entra ID Account Takeover with KQL</a></li><li><a href="/wiki/guides/detecting-clickfix-and-fake-captcha-attacks-with-splunk">Detecting ClickFix and Fake CAPTCHA Attacks with Splunk</a></li><li><a href="/wiki/guides/collecting-volatile-evidence-from-compromised-host">Collecting Volatile Evidence from Compromised Hosts</a></li><li><a href="/wiki/guides/building-cloud-siem-with-sentinel">Building Cloud SIEM with Sentinel</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Most skill guides are from <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. The rest are made from <a href="/support#sources">other open projects</a>. risks.dev is an independent project and isn't affiliated with Anthropic or any of them.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

@@ -1,0 +1,408 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Detecting Entra ID Account Takeover with KQL | risks.dev</title>
+<meta name="description" content="Detect stolen Microsoft Entra ID (Azure AD) accounts with KQL queries for Microsoft Sentinel and Defender XDR. Covers adversary-in-the-middle phishing,...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/detecting-entra-id-account-takeover-with-kql">
+<meta property="og:title" content="Detecting Entra ID Account Takeover with KQL | risks.dev">
+<meta property="og:description" content="Detect stolen Microsoft Entra ID (Azure AD) accounts with KQL queries for Microsoft Sentinel and Defender XDR. Covers adversary-in-the-middle phishing,...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/detecting-entra-id-account-takeover-with-kql">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/identity-access-management">Identity access management</a></nav>
+<h1>Detecting Entra ID Account Takeover with KQL</h1>
+<p class="lead">Detect stolen Microsoft Entra ID (Azure AD) accounts with KQL queries for Microsoft Sentinel and Defender XDR. Covers adversary-in-the-middle phishing, device code phishing, sign-ins from new countries, password spraying, risky users who add accounts or apps, changed Conditional Access policies, new admin roles, Microsoft Graph permissions and break-glass accounts, and then lists what a stolen account did. Use when hunting for Entra ID account takeover, writing Sentinel or Defender detection rules for it, or looking into a suspicious cloud account.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-verification">Verification</a></li><li><a href="#s-references">References</a></li><li><a href="#s-license">License</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> Unless a query is marked as ours, it&#39;s an unchanged copy from <a href="https://github.com/Bert-JanP/Hunting-Queries-Detection-Rules" rel="nofollow noopener">Hunting Queries &amp; Detection Rules</a> by Bert-Jan (<a href="https://github.com/Bert-JanP" rel="nofollow noopener">@Bert-JanP</a>), used under the BSD 3-Clause license at the end of this guide. We picked them, put them in order and wrote the text around them. Microsoft&#39;s KQL parser accepts every query with the columns in Microsoft&#39;s table reference. We haven&#39;t run them on live data, so try each one before you rely on it.</p>
+</blockquote>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>You want to find Entra ID accounts that someone else is using, through a stolen password, session or token</li>
+<li>You&#39;re writing Microsoft Sentinel or Defender XDR detection rules for account takeover</li>
+<li>You have a suspicious account and need a list of what it did</li>
+</ul>
+<p>For the person&#39;s mailbox, continue with <a href="/wiki/guides/investigating-compromised-microsoft-365-mailboxes-with-kql">investigating-compromised-microsoft-365-mailboxes-with-kql</a>. For their computer, use <a href="/wiki/guides/investigating-compromised-devices-with-defender-xdr">investigating-compromised-devices-with-defender-xdr</a>.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li><strong>Microsoft Sentinel:</strong> the Microsoft Entra ID connector sending sign-in logs, non-interactive sign-in logs, audit logs, risky users and Microsoft Graph activity logs. The Azure Activity connector is needed for the last query in step 4.</li>
+<li><strong>Defender XDR:</strong> advanced hunting. The <code>EntraIdSignInEvents</code> table needs Microsoft Entra ID P2. It took the place of <code>AADSignInEventsBeta</code> on October 19, 2026.</li>
+<li>Permission to read these logs</li>
+</ul>
+<p>If a query has no <code>ago()</code> in it, it uses the time range chosen above the query editor. Set that first.</p>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-check-that-the-logs-are-there">Step 1: Check that the logs are there</h3>
+<p>A query that finds nothing only means something if its table has data. In Sentinel, this query of ours lists how many records each table received in the last seven days, and when the newest one arrived:</p>
+<pre tabindex="0"><code>union isfuzzy=true withsource=TableName SigninLogs, AADNonInteractiveUserSignInLogs, AuditLogs, AADRiskyUsers, MicrosoftGraphActivityLogs, AzureActivity
+| where TimeGenerated &gt; ago(7d)
+| summarize Records = count(), Newest = max(TimeGenerated) by TableName</code></pre>
+<p>A table that isn&#39;t in the result received nothing, or isn&#39;t connected.</p>
+<h3 id="s-step-2-find-sign-ins-that-look-stolen">Step 2: Find sign-ins that look stolen</h3>
+<h4 id="s-phishing-pages-that-steal-the-session">Phishing pages that steal the session</h4>
+<p>In adversary-in-the-middle phishing, a fake sign-in page passes everything on to the real one and keeps the session cookie, so MFA doesn&#39;t stop it. Several phishing kits then sign in to the app called <code>OfficeHome</code>. These queries list <code>OfficeHome</code> sign-ins from devices your organization doesn&#39;t know.</p>
+<p>Defender XDR:</p>
+<pre tabindex="0"><code>EntraIdSignInEvents
+| where Application == &quot;OfficeHome&quot;
+| where AccountUpn has &quot;@&quot;
+| where isempty(EntraIdDeviceId)
+| summarize RiskLevels = make_set(RiskLevelDuringSignIn), ResultTypes = make_set(ErrorCode), IPs = make_set(IPAddress), Useragents = make_set(UserAgent) by CorrelationId, AccountUpn, IPAddress
+// Optional to only filter on events with a RiskLevel during the sign-in
+//| where RiskLevels has_any (10, 50, 100)</code></pre>
+<p>Sentinel:</p>
+<pre tabindex="0"><code>SigninLogs
+| where AppDisplayName == &quot;OfficeHome&quot;
+| where UserPrincipalName has &quot;@&quot;
+| extend deviceId = tostring(DeviceDetail.deviceId), displayName = tostring(DeviceDetail.displayName)
+| where isempty(deviceId)
+| summarize RiskLevels = make_set(RiskLevelDuringSignIn), ResultTypes = make_set(ResultType), IPs = make_set(IPAddress), Useragents = make_set(UserAgent) by CorrelationId, UserPrincipalName, IPAddress
+// Optional to only filter on events with a RiskLevel during the sign-in
+//| where RiskLevels has_any (&quot;low&quot;, &quot;medium&quot;, &quot;high&quot;)</code></pre>
+<ul>
+<li><strong>Look for:</strong> <code>ResultTypes</code> containing 0, which means a sign-in worked, together with an IP address or browser the person doesn&#39;t normally use.</li>
+<li><strong>Normal causes:</strong> personal devices and private browser windows, which don&#39;t send a device ID. This is most useful where only managed devices should sign in.</li>
+</ul>
+<h4 id="s-device-code-phishing">Device code phishing</h4>
+<p>The attacker starts a sign-in on their own device and gets the person to type the code into Microsoft&#39;s real page. The attacker&#39;s device is then signed in.</p>
+<p>Defender XDR:</p>
+<pre tabindex="0"><code>EntraIdSignInEvents
+// Filter only successful sign-ins
+| where ErrorCode == 0
+| where EndpointCall == &quot;Cmsi:Cmsi&quot;
+// Filter on unmanaged devices
+| where isempty(EntraIdDeviceId)
+// Optionally filter only on sign-ins with a risklevel associated with the sign-in
+//| where RiskLevelDuringSignIn in(10, 50, 100)
+| project-reorder TimeGenerated, AccountUpn, EndpointCall, ErrorCode, RiskLevelDuringSignIn, Application, ApplicationId, Country, IPAddress</code></pre>
+<p>Sentinel:</p>
+<pre tabindex="0"><code>SigninLogs
+// Filter only successful sign-ins
+| where ResultType == 0
+| where AuthenticationProtocol == &quot;deviceCode&quot;
+// Filter on unmanaged devices
+| where isempty(DeviceDetail.deviceId)
+| extend operatingSystem = tostring(DeviceDetail.operatingSystem)
+// Optionally filter only on sign-ins with a risklevel associated with the sign-in
+//| where RiskLevelDuringSignIn != &quot;none&quot;
+| project-reorder TimeGenerated, UserPrincipalName, AuthenticationProtocol, ResultType, RiskLevelDuringSignIn, AppDisplayName, AppId, Location, IPAddress</code></pre>
+<ul>
+<li><strong>Look for:</strong> people who have no reason to use device codes, and an <code>IPAddress</code> that isn&#39;t theirs.</li>
+<li><strong>Normal causes:</strong> meeting-room screens, command-line tools, and device setup through Microsoft Authentication Broker (app ID <code>29d9ed98-a469-4536-ade2-f981bc1d605e</code>), which you can filter out.</li>
+<li><strong>Defender version:</strong> <code>Cmsi</code> is the page that asks someone to confirm a sign-in. Other kinds of sign-in can show it too, so expect a few that aren&#39;t device codes.</li>
+</ul>
+<h4 id="s-sign-ins-from-a-new-country">Sign-ins from a new country</h4>
+<p>These compare the last 3 days with the 30 days before (Defender) or the 90 days before (Sentinel).</p>
+<p>Defender XDR:</p>
+<pre tabindex="0"><code>let KnownCountries = EntraIdSignInEvents
+    | where Timestamp &gt; ago(30d) and Timestamp &lt; ago(3d)
+    // Only filter on successful logins
+    | where ErrorCode == 0
+    | where isnotempty(Country)
+    | distinct Country;
+EntraIdSignInEvents
+| where Timestamp &gt; ago(3d)
+| where ErrorCode == 0
+| where isnotempty(Country)
+| where Country !in (KnownCountries)
+| project Timestamp, Country, UserAgent, ErrorCode, AccountObjectId,AccountDisplayName, IPAddress</code></pre>
+<p>Sentinel:</p>
+<pre tabindex="0"><code>let KnownCountries = SigninLogs
+  | where TimeGenerated &gt; ago(90d) and TimeGenerated &lt; ago(3d)
+    //Only filter on successful logins
+    | where ResultType == 0
+    | where isnotempty(Location)
+    | distinct Location;
+SigninLogs
+| where TimeGenerated &gt; ago(3d)
+| where ResultType == 0
+| where isnotempty(Location)
+| where Location !in (KnownCountries)
+| project TimeGenerated, Location, UserAgent, ResultType, Identity, UserPrincipalName, IPAddress</code></pre>
+<ul>
+<li><strong>Normal causes:</strong> travel, a new office, or a VPN or mobile network that exits in another country.</li>
+<li><strong>What it misses:</strong> it looks at the whole organization, not each person. If one colleague already signs in from a country, nobody else&#39;s sign-ins from there are listed.</li>
+</ul>
+<h4 id="s-password-spraying">Password spraying</h4>
+<p>This lists each IP address that ran into three or more locked accounts within 15 minutes. Error 50053 means the account was locked after too many wrong passwords, or that Microsoft blocked an IP address with malicious activity.</p>
+<pre tabindex="0"><code>let Threshold = 3;
+let TimeFrame = 15m;
+SigninLogs
+| where ResultType == 50053
+| summarize TotalAccounts = dcount(UserPrincipalName), Accounts = make_set(UserPrincipalName), UserAgentDetails = make_set(UserAgent) by bin(TimeGenerated, TimeFrame), IPAddress
+| where TotalAccounts &gt;= Threshold
+| extend GeoIPInfo = geo_info_from_ip_address(IPAddress)
+| extend country = tostring(parse_json(GeoIPInfo).country), state = tostring(parse_json(GeoIPInfo).state), city = tostring(parse_json(GeoIPInfo).city)</code></pre>
+<ul>
+<li><strong>Normal causes:</strong> an office or VPN address shared by many people, or an old password saved in an app.</li>
+<li><strong>Next:</strong> check whether the same IP address also signed in successfully.</li>
+</ul>
+<h3 id="s-step-3-look-for-changes-that-keep-an-attacker-in">Step 3: Look for changes that keep an attacker in</h3>
+<h4 id="s-risky-users-who-add-accounts-devices-or-apps">Risky users who add accounts, devices or apps</h4>
+<pre tabindex="0"><code>// Define PersistenceEvents, list can be appended with other events or your choosing
+let PersistenceEvents = dynamic([&quot;add member&quot;, &quot;add device&quot;, &quot;register device&quot;, &quot;add service principal&quot;, &quot;update service principal&quot;, &quot;add user&quot;, &quot;enable account&quot;, &quot;add group&quot;, &quot;Invite external user&quot;, &quot;Add application&quot;, &quot;add app&quot;, &quot;User registered security info&quot;]);
+let RiskyUsers = AADRiskyUsers
+     | where TimeGenerated &gt; ago(90d)
+     | summarize arg_max(TimeGenerated, *) by Id
+     // Only user active risky users. If you want to look for all users that have been risky, remove the line below.
+     | where RiskState in~ ('atRisk', 'confirmedCompromised')
+     | distinct UserDisplayName;
+AuditLogs
+// Filter only on the RiskyUsers defined
+| where Identity in~ (RiskyUsers)
+// Filter on DiscoveryEvents
+| where OperationName has_any (PersistenceEvents)
+| project TimeGenerated, Identity, OperationName, Category, ResultDescription, Result</code></pre>
+<ul>
+<li><strong>Normal causes:</strong> an administrator who was marked as risky and then did ordinary work.</li>
+<li><strong>Check the person:</strong> the query matches people by display name, so two people with the same name are mixed up.</li>
+</ul>
+<h4 id="s-security-alerts-about-risky-users">Security alerts about risky users</h4>
+<pre tabindex="0"><code>let RiskyUsers = AADRiskyUsers
+     | where TimeGenerated &gt; ago(90d)
+     // Only user active risky users. If you want to look for all users that have been risky, remove the line below.
+     | where RiskState in~ ('atRisk', 'confirmedCompromised')
+     | distinct UserPrincipalName;
+SecurityAlert
+// Only get the latest status of each alert
+| summarize arg_max(TimeGenerated, *) by SystemAlertId
+// Filter only on RiskyUsers
+| where Entities has_any (RiskyUsers)
+// Collect the user from the entities
+| extend
+     DisplayName = extract(@',&quot;DisplayName&quot;:&quot;(.*?)&quot;', 1, Entities),
+     Upn = extract(@'&quot;Upn&quot;:&quot;(.*?)&quot;', 1, Entities),
+     UserPrincipalName = extract(@'&quot;UserPrincipalName&quot;:&quot;(.*?)&quot;', 1, Entities)
+// Combine the entity fields into one field
+| extend User = iff(isnotempty(DisplayName), DisplayName, iff(isnotempty(Upn), Upn, iff(isnotempty(UserPrincipalName), UserPrincipalName, 'See Entities')))
+| project AlertName, AlertSeverity, User, Entities</code></pre>
+<ul>
+<li><strong>Who it includes:</strong> everyone who was at risk at some point in the last 90 days, even if that has been cleared since. To keep only people who are at risk now, add <code>| summarize arg_max(TimeGenerated, *) by Id</code> above the line with <code>RiskState</code>, as in the query before this one.</li>
+</ul>
+<h4 id="s-changed-conditional-access-policies">Changed Conditional Access policies</h4>
+<p>An attacker with an admin account can weaken a policy so that MFA is no longer asked for.</p>
+<pre tabindex="0"><code>AuditLogs
+| where OperationName == &quot;Update conditional access policy&quot;
+| extend DeletedPolicy = TargetResources.[0].displayName, Actor = InitiatedBy.user.userPrincipalName
+| project TimeGenerated, Actor, DeletedPolicy, TargetResources</code></pre>
+<ul>
+<li><strong>Name of the column:</strong> <code>DeletedPolicy</code> is the policy that was changed. For deleted or new policies, use the same query with <code>&quot;Delete conditional access policy&quot;</code> or <code>&quot;Add conditional access policy&quot;</code>.</li>
+<li><strong>Next:</strong> ask the person in <code>Actor</code> whether they made the change, and open <code>TargetResources</code> to see the old and new settings.</li>
+</ul>
+<h4 id="s-new-admin-roles">New admin roles</h4>
+<pre tabindex="0"><code>AuditLogs
+| where OperationName == 'Add member to role'
+// If you do want to show PIM activations remove this filter
+| where Identity != 'MS-PIM'
+| extend RoleLine = tostring(extract(@'Role.DisplayName(.*?)&quot;}', 1, tostring(TargetResources)))
+| extend Role = tostring(extract(@'newValue&quot;:&quot;\\&quot;(.*?)\\', 1, RoleLine)), userPrincipalName = parse_json(TargetResources).[0].userPrincipalName
+| project TimeGenerated, Role, OperationName, userPrincipalName, Identity</code></pre>
+<ul>
+<li><strong>Look for first:</strong> Global Administrator, Privileged Role Administrator, Security Administrator and Exchange Administrator.</li>
+<li><strong>What it leaves out:</strong> roles turned on through Privileged Identity Management (PIM). Remove the line with <code>MS-PIM</code> to see those.</li>
+</ul>
+<h4 id="s-warnings-from-privileged-identity-management">Warnings from Privileged Identity Management</h4>
+<pre tabindex="0"><code>AuditLogs
+| where OperationName =~ &quot;Triggered PIM alert&quot;
+| where Category =~ &quot;RoleManagement&quot;
+| extend AlertDescription = TargetResources[0].displayName
+| extend Severity = case(
+	AlertDescription =~ &quot;Roles are being assigned outside of Privileged Identity Management&quot; or AlertDescription =~ &quot;Role assigned outside of PIM&quot;, &quot;High&quot;,
+	AlertDescription =~ &quot;Potential stale accounts in a privileged role&quot;, &quot;Medium&quot;,
+	AlertDescription =~ &quot;Administrators aren't using their privileged roles&quot;, &quot;Low&quot;,
+	AlertDescription =~ &quot;Roles don't require multifactor authentication for activation&quot;, &quot;Low&quot;,
+	AlertDescription =~ &quot;The organization doesn't have Microsoft Entra ID P2 or Microsoft Entra ID Governance&quot;, &quot;Low&quot;,
+	AlertDescription =~ &quot;There are too many Global Administrators&quot;, &quot;Low&quot;,
+	AlertDescription =~ &quot;Roles are being activated too frequently&quot;, &quot;Low&quot;,
+	&quot;Unknown&quot;
+)
+| project-reorder TimeGenerated, OperationName, Category, AlertDescription, Severity</code></pre>
+<ul>
+<li><strong>Look for first:</strong> roles assigned outside PIM, which skip approval and time limits.</li>
+</ul>
+<h4 id="s-apps-with-wide-microsoft-graph-permissions">Apps with wide Microsoft Graph permissions</h4>
+<p>An app that holds a permission ending in <code>.All</code> can reach everyone&#39;s data, and keeps that access after a password reset.</p>
+<pre tabindex="0"><code>AuditLogs
+| where Category == &quot;ApplicationManagement&quot;
+| where ActivityDisplayName in (&quot;Add delegated permission grant&quot;, &quot;Add app role assignment to service principal&quot;)
+| mv-expand TargetResources
+| where TargetResources.displayName == &quot;Microsoft Graph&quot;
+| mv-expand TargetResources.modifiedProperties
+| extend InitiatedByUserPrincipalName = InitiatedBy.user.userPrincipalName
+| extend AddedPermission = replace_string(tostring(TargetResources_modifiedProperties.newValue),'&quot;','')
+| extend IP = todynamic(InitiatedBy).user.ipAddress
+| extend ServicePrincipalAppId = replace_string(tostring(todynamic(TargetResources).modifiedProperties[5].newValue),'&quot;','')
+| where AddedPermission has &quot;.All&quot;
+| project-reorder TimeGenerated, InitiatedByUserPrincipalName, ActivityDisplayName, AddedPermission, IP, ServicePrincipalAppId</code></pre>
+<ul>
+<li><strong>Known gap:</strong> for delegated permissions, <code>ServicePrincipalAppId</code> can show the wrong value, because Microsoft stores the app&#39;s ID in another place in those records. Open the record to see which app it was.</li>
+<li><strong>Next:</strong> find out who approved the app and what it&#39;s for. Remove the permission if nobody can say.</li>
+</ul>
+<h4 id="s-break-glass-accounts">Break-glass accounts</h4>
+<p>Emergency accounts are left out of most policies, so every sign-in with one needs an explanation. Put the account&#39;s display name in the second line. These two are by Erik Gruetter.</p>
+<p>Defender XDR:</p>
+<pre tabindex="0"><code>EntraIdSignInEvents
+| where AccountDisplayName  == &quot;Input display name of account here&quot;
+| project AccountDisplayName,
+     Country,
+     IPAddress,
+     Timestamp,
+     Application,
+     DeviceName,
+     ReportId,
+     LogonType,
+     SessionId,
+     OSPlatform,
+     AccountObjectId,
+     AccountUpn</code></pre>
+<p>Sentinel:</p>
+<pre tabindex="0"><code>SigninLogs
+| where UserDisplayName  == &quot;Input display name of account here&quot;
+| project UserDisplayName,
+     Location,
+     IPAddress,
+     TimeGenerated,
+     AppDisplayName,
+     DeviceDetail,
+     UserPrincipalName</code></pre>
+<h3 id="s-step-4-list-what-a-suspicious-account-did">Step 4: List what a suspicious account did</h3>
+<p>Replace the sample account with the real one, and set <code>SearchWindow</code> to cover the whole time someone may have had access. Where a query uses <code>==</code> for the account, upper and lower case have to match. Change it to <code>=~</code> if you find nothing.</p>
+<p><strong>Its sign-ins</strong>, including the ones apps make in the background:</p>
+<pre tabindex="0"><code>let CompromisedAccountUPN = &quot;test@test.com&quot;;
+let SearchWindow = 48h; //Customizable h = hours, d = days
+let aadFunc = (tableName: string, email: string) {
+    table(tableName)
+    | where TimeGenerated &gt; ago(SearchWindow)
+    | where ResultType == 0
+    | where UserPrincipalName == email
+};
+let aadSignin = aadFunc(&quot;SigninLogs&quot;, CompromisedAccountUPN);
+let aadNonInt = aadFunc(&quot;AADNonInteractiveUserSignInLogs&quot;, CompromisedAccountUPN);
+union isfuzzy=true aadSignin, aadNonInt
+// In case of all details remove line below
+| project TimeGenerated, Category, Location, AppDisplayName, ClientAppUsed, RiskState</code></pre>
+<p><strong>Changes it made in Entra ID:</strong></p>
+<pre tabindex="0"><code>let AccountUPN = &quot;test@kqlquery.com&quot;;
+let SearchWindow = 48h; //Customizable h = hours, d = days
+AuditLogs
+| where TimeGenerated &gt; ago(SearchWindow)
+| extend InitiatingUser = parse_json(InitiatedBy.user)
+| extend InitatingUPN = parse_json(InitiatingUser).userPrincipalName
+| where InitatingUPN == AccountUPN
+| project-reorder TimeGenerated, InitatingUPN, OperationName, ResultDescription, ActivityDisplayName, Resource, Result</code></pre>
+<p><strong>Its Microsoft Graph requests.</strong> Use the account&#39;s object ID here. The names come from the <code>IdentityInfo</code> table, which needs user and entity behavior analytics (UEBA) turned on in Sentinel:</p>
+<pre tabindex="0"><code>let SuspiciousUserId = &quot;xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxx&quot;;
+let SearchWindow = 48h; //Customizable h = hours, d = days
+MicrosoftGraphActivityLogs
+| where TimeGenerated &gt; ago(SearchWindow)
+| where UserId  == SuspiciousUserId
+| lookup kind=leftouter (IdentityInfo
+    | where TimeGenerated &gt; ago(30d)
+    | summarize arg_max(TimeGenerated, *) by AccountObjectId
+    | project AccountObjectId, AccountDisplayName, AccountUPN)
+    on $left.UserId == $right.AccountObjectId
+| project-reorder AccountDisplayName, AccountUPN, RequestMethod, RequestUri</code></pre>
+<p><strong>What it did in Azure:</strong></p>
+<pre tabindex="0"><code>let CompromisedAccountUPN = &quot;test@test.com&quot;;
+let SearchWindow = 48h; //Customizable h = hours, d = days
+AzureActivity
+| where Caller =~ CompromisedAccountUPN
+| where TimeGenerated &gt; ago(SearchWindow)
+| summarize TotalEvents = count() by OperationNameValue
+| sort by TotalEvents desc </code></pre>
+<p>Write down the first and last suspicious sign-in, the IP addresses and the session. You need them to check other accounts for the same attacker.</p>
+<h3 id="s-step-5-shut-the-attacker-out">Step 5: Shut the attacker out</h3>
+<p>Agree on these with whoever leads the incident, because they lock a real person out.</p>
+<ol>
+<li>Block sign-in for the account and select <strong>Revoke sessions</strong> in the Microsoft Entra admin center. Access tokens that were already issued last for one hour by default, and an app that uses its own session may stay open longer.</li>
+<li>Reset the password.</li>
+<li>Remove MFA methods, registered devices, app permissions and admin roles that the person doesn&#39;t recognize. A password reset doesn&#39;t undo any of these.</li>
+<li>Check the mailbox for forwarding and rules.</li>
+<li>Search for the attacker&#39;s IP addresses in everyone&#39;s sign-ins.</li>
+<li>If nobody needs device codes, block them with a Conditional Access policy. Start in report-only mode.</li>
+</ol>
+<h2 id="s-verification">Verification</h2>
+<ul>
+<li>Step 1 shows recent records for every table you use</li>
+<li>A test account signing in to <code>office.com</code> from a private browser window shows up in the first query</li>
+<li>The next planned test of a break-glass account shows up in its query</li>
+<li>Each query has been tried over a period with known activity, and the normal causes in your organization are written down</li>
+</ul>
+<h2 id="s-references">References</h2>
+<ul>
+<li><a href="https://github.com/Bert-JanP/Hunting-Queries-Detection-Rules" rel="nofollow noopener">Hunting Queries &amp; Detection Rules</a>, the source of the queries</li>
+<li><a href="https://kqlquery.com/" rel="nofollow noopener">Bert-Jan&#39;s KQL blog</a></li>
+<li><a href="https://learn.microsoft.com/en-us/entra/identity/users/users-revoke-access" rel="nofollow noopener">Revoke user access in an emergency in Microsoft Entra ID</a></li>
+<li><a href="https://learn.microsoft.com/en-us/entra/identity/conditional-access/policy-block-authentication-flows" rel="nofollow noopener">Block authentication flows with Conditional Access</a></li>
+<li><a href="https://learn.microsoft.com/en-us/entra/identity/role-based-access-control/security-emergency-access" rel="nofollow noopener">Manage emergency access accounts</a></li>
+<li><a href="https://learn.microsoft.com/en-us/entra/identity-platform/reference-error-codes" rel="nofollow noopener">Microsoft Entra error codes</a></li>
+<li><a href="https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-entraidsigninevents-table" rel="nofollow noopener">EntraIdSignInEvents table</a></li>
+<li><a href="https://www.microsoft.com/en-us/security/blog/2025/02/13/storm-2372-conducts-device-code-phishing-campaign/" rel="nofollow noopener">Device code phishing by Storm-2372</a></li>
+</ul>
+<h2 id="s-license">License</h2>
+<p>The parts of this guide that come from Hunting Queries &amp; Detection Rules are used under this license:</p>
+<pre tabindex="0"><code>BSD 3-Clause License
+
+Copyright (c) 2026, Bert-Jan
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+3. Neither the name of the copyright holder nor the names of its
+   contributors may be used to endorse or promote products derived from
+   this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS &quot;AS IS&quot;
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/identity-access-management">Identity access management</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>detecting-entra-id-account-takeover-with-kql</code></li>
+<li>MITRE ATT&amp;CK: T1078.004, T1098.003, T1110.003, T1136.003, T1556.009, T1557, T1566.002</li>
+<li>NIST CSF: DE.CM-03, DE.AE-02, RS.AN-03</li>
+<li><a href="/skills/detecting-entra-id-account-takeover-with-kql/SKILL.md">Markdown file</a></li>
+</ul>
+<p>Made from <a href="https://github.com/Bert-JanP/Hunting-Queries-Detection-Rules">Hunting Queries &amp; Detection Rules</a> by Bert-Jan (Bert-JanP), <a href="#s-license">BSD 3-Clause</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/investigating-compromised-microsoft-365-mailboxes-with-kql">Investigating Compromised Microsoft 365 Mailboxes with KQL</a></li><li><a href="/wiki/guides/detecting-okta-account-takeover-with-splunk">Detecting Okta Account Takeover with Splunk</a></li><li><a href="/wiki/guides/attacking-entra-id-with-roadtools">Attacking Entra ID with ROADtools</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/auditing-entra-id-with-aadinternals">Auditing Entra ID with AADInternals</a> <span class="badge">Authorized testing</span></li><li><a href="/wiki/guides/investigating-compromised-devices-with-defender-xdr">Investigating Compromised Devices with Defender XDR</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Most skill guides are from <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. The rest are made from <a href="/support#sources">other open projects</a>. risks.dev is an independent project and isn't affiliated with Anthropic or any of them.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

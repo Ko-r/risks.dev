@@ -29,6 +29,8 @@ const entries = await buildEntries(root, index.skills.map((s) => s.name));
 const growth = Object.values(JSON.parse(await readFile(new URL("growth/sources.json", root), "utf8")));
 const others = growth.map(({ name, author, url, license, imported }) => ({ name, author, url, license, guides: Object.values(imported).map((g) => g.name) }));
 const sourceOf = (guide) => others.find((o) => o.guides.includes(guide)) ?? SOURCE;
+const LICENSE_NAMES = { "Apache-2.0": "Apache 2.0", "BSD-3-Clause": "BSD 3-Clause" };
+const licenseName = (id) => LICENSE_NAMES[id] ?? id;
 
 // Taken from the server, so a new tool or prompt can't be left out of the pages.
 const ask = async (method) => (await handleMessage({ jsonrpc: "2.0", id: 1, method }, { index })).result;
@@ -74,7 +76,7 @@ ${main}
 </main>
 <footer>
   <div class="wrap">
-    <p>Skill guides: ${[SOURCE, ...others].map((s) => `<a href="${s.url}">${s.name}</a> by ${s.author}`).join(" and ")}, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic or Splunk.</p>
+    <p>Most skill guides are from <a href="${SOURCE.url}">${SOURCE.name}</a> by ${SOURCE.author}, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. The rest are made from <a href="/support#sources">other open projects</a>. risks.dev is an independent project and isn't affiliated with Anthropic or any of them.</p>
     <nav aria-label="Footer">${link("/support", "Support")}${link("/privacy", "Privacy")}${link("/llms.txt", "llms.txt")}</nav>
   </div>
 </footer>
@@ -246,6 +248,12 @@ const support = page({
 <p>Email <a href="mailto:${EMAIL}">${EMAIL}</a> with "Security" in the subject. Please give us a chance to fix it before sharing it publicly.</p>
 <h2>Report a mistake in a guide</h2>
 <p>Email <a href="mailto:${EMAIL}">${EMAIL}</a> with the guide's name and what's wrong. We correct our copy and say so at the top of the guide. If the mistake is also in the <a href="${SOURCE.url}">original library</a>, you can report it there too.</p>
+<h2 id="sources">Where the guides come from</h2>
+<p>Most are from <a href="${SOURCE.url}">${SOURCE.name}</a> by ${SOURCE.author}, ${licenseName(SOURCE.license)}, and we've corrected some of them. We made ${others.flatMap((o) => o.guides).length} more from these projects:</p>
+<ul>
+${others.map((o) => `<li><a href="${o.url}">${esc(o.name)}</a> by ${esc(o.author)}, ${licenseName(o.license)}: ${o.guides.length} ${o.guides.length === 1 ? "guide" : "guides"}</li>`).join("\n")}
+</ul>
+<p>Each guide names its author and license, and links to what it was made from. None of these projects or companies checked or approved our guides.</p>
 </article>`,
 });
 
@@ -302,7 +310,7 @@ Guides: [${SOURCE.name}](${SOURCE.url}) by ${SOURCE.author}, ${SOURCE.license}.
 ${others.map((o) => `\nMade from [${o.name}](${o.url}) by ${o.author}, ${o.license}: ${o.guides.join(", ")}.\n`).join("")}`;
 
 const wiki = await buildWiki({
-  root, index, subjects, page, label, esc, source: SOURCE, sourceOf,
+  root, index, subjects, page, label, esc, source: SOURCE, sourceOf, licenseName,
   // Our own imports are about finding attacks, so they never get the "authorized testing" label.
   defensive: new Set([...defenseIndex.skills.map((s) => s.name), ...others.flatMap((o) => o.guides)]),
 });

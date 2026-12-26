@@ -14,7 +14,7 @@ const HEADER_CELLS = new Set(["tool", "tools", "tool / resource", "tool/resource
 // plain list of links), so its links open the filtered guide list instead.
 const NO_PAGE = new Set(["ransomware-defense"]);
 
-export async function buildWiki({ root, index, subjects, defensive, page, label, esc, source, sourceOf }) {
+export async function buildWiki({ root, index, subjects, defensive, page, label, esc, source, sourceOf, licenseName }) {
   const files = {};
   const guideUrl = (name) => `/wiki/guides/${name}`;
   const subjectUrl = (slug) => (NO_PAGE.has(slug) ? `/wiki/guides?filter=${slug}` : `/wiki/subjects/${slug}`);
@@ -123,7 +123,7 @@ ${g.testing ? '<p class="notice"><strong>Authorized testing only.</strong> This 
 <li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>${g.name}</code></li>
 ${g.mitre_attack?.length ? `<li>MITRE ATT&amp;CK: ${g.mitre_attack.map(esc).join(", ")}</li>\n` : ""}${g.nist_csf?.length ? `<li>NIST CSF: ${g.nist_csf.map(esc).join(", ")}</li>\n` : ""}${used.length ? `<li>Tools: ${used.map((t) => `<a href="/wiki/security-tools#${t.id}">${esc(t.title)}</a>`).join(", ")}</li>\n` : ""}${HELPERS.includes(g.name) ? `<li>Helper files this guide mentions: <a href="${source.url}/tree/${COMMIT}/skills/${g.name}" rel="nofollow noopener">in the original library</a>. Read a script before you run it.</li>\n` : ""}<li><a href="/skills/${g.name}/SKILL.md">Markdown file</a></li>
 </ul>
-<p>${g.from === source ? "From" : "Made from"} <a href="${g.from.url}">${esc(g.from.name)}</a> by ${esc(g.from.author)}, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<p>${g.from === source ? "From" : "Made from"} <a href="${g.from.url}">${esc(g.from.name)}</a> by ${esc(g.from.author)}, <a href="${g.from.license === "Apache-2.0" ? "/LICENSE.txt" : "#s-license"}">${licenseName(g.from.license)}</a>. It can be wrong or out of date, so review commands before running them.</p>
 ${near.length ? `<h2 id="related-guides">Related guides</h2>\n<ul>${near.map((o) => `<li><a href="${guideUrl(o.name)}">${esc(o.title)}</a>${badge(o)}</li>`).join("")}</ul>` : ""}
 </article>`,
     });

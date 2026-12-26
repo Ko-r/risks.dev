@@ -7,8 +7,8 @@ machine.
 
 Most guides come from the Apache-2.0 library
 `github.com/mukul975/Anthropic-Cybersecurity-Skills`. A few are made from other
-Apache-2.0 projects, listed in `growth/sources.json`. Keep every source
-credited; the licenses require it.
+projects with open licenses, listed in `growth/sources.json`. Keep every source
+credited in `NOTICE` and in the guide itself; the licenses require it.
 
 ## What it exposes
 

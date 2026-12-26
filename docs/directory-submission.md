@@ -4,7 +4,7 @@ Drafted December 18, 2026 from Anthropic's current docs, and updated December 25
 2026. Not submitted. The portal has to load the tools again once version 0.3.0 is live.
 Submit at https://claude.ai/directory/manage: choose **Submit new**, then **MCP connector**.
 
-This submits the defensive library (640 guides), not the full one (821).
+This submits the defensive library (648 guides), not the full one (828).
 
 Items marked **YOU** need your answer.
 
@@ -65,9 +65,9 @@ What to know before you connect
 - It's read-only. It returns text, and never scans, connects to or changes your systems.
 - It's free and needs no account.
 - Guides mainly about attacking or penetration testing are left out. The rest may describe how an attack works so you can recognize and stop it, and some include a test to run on your own systems.
-- The guides come from an open-source library and can be wrong or out of date. Review commands before running them.
+- The guides come from open-source projects and can be wrong or out of date. Review commands before running them.
 
-The guides are by mukul975, from an open-source library used under the Apache 2.0 license. risks.dev is an independent project and isn't affiliated with or endorsed by Anthropic.
+Most guides are by mukul975, from an open-source library used under the Apache 2.0 license. The rest are made from open-source work by Splunk, Bert-Jan, Vigil and Liran Tal. Each guide names its author and license. risks.dev is an independent project and isn't affiliated with or endorsed by Anthropic or any of them.
 <!-- /description -->
 
 - Categories (one to five): **YOU** pick from the portal's list. Closest fits are likely security and developer tools.
@@ -111,13 +111,13 @@ No sign-in. The server provides only public content.
 ## 7. Data handling
 
 - Underlying API: your own. The server runs on risks.dev and calls no outside API.
-- The guide text is third-party content, hosted on risks.dev under its Apache 2.0 license.
+- The guide text is third-party content, hosted on risks.dev under open licenses: Apache 2.0, and BSD 3-Clause for three guides.
 - Personal health data: No
 - Sponsored content: No
 
 ## 8. Test and launch
 
-The first version was checked live on December 18, 2026 with MCP Inspector, the test tool Anthropic suggests. After version 0.3.0 is live, run `npm run test:live`: it tries every tool, prompt and guide, and checks that none of the 178 left-out guides can be opened.
+The first version was checked live on December 18, 2026 with MCP Inspector, the test tool Anthropic suggests. After version 0.3.0 is live, run `npm run test:live`: it tries every tool, prompt and guide, and checks that none of the 180 left-out guides can be opened.
 
 **YOU** still need to try it in Claude before confirming this step:
 
@@ -144,7 +144,7 @@ https://support.claude.com/en/articles/13145338-anthropic-software-directory-ter
 
 ## Remaining risk
 
-- 178 guides that are mainly about attacking, or testing systems for weaknesses, are left out. They're listed in `docs/defense-left-out.md`.
+- 178 guides that are mainly about attacking, or testing systems for weaknesses, are left out, and so are two about other companies' MCP servers. They're listed in `docs/defense-left-out.md`.
 - They were chosen from names, descriptions, subjects and a search for attack commands. Not every kept guide was read in full, so a reviewer could still object to one.
 - The full library stays public at `https://risks.dev/mcp`, and the website links to it. The documentation page says so openly. If a reviewer asks, say the same.
 - Anthropic can refuse or remove a listing for any reason.

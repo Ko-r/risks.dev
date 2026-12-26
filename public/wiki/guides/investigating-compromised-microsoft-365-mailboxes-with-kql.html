@@ -1,0 +1,408 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Investigating Compromised Microsoft 365 Mailboxes with KQL | risks.dev</title>
+<meta name="description" content="Investigate a compromised Microsoft 365 mailbox with KQL queries for Microsoft Sentinel and Defender XDR. Shows what the account did in Exchange,...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/investigating-compromised-microsoft-365-mailboxes-with-kql">
+<meta property="og:title" content="Investigating Compromised Microsoft 365 Mailboxes with KQL | risks.dev">
+<meta property="og:description" content="Investigate a compromised Microsoft 365 mailbox with KQL queries for Microsoft Sentinel and Defender XDR. Shows what the account did in Exchange,...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/investigating-compromised-microsoft-365-mailboxes-with-kql">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/incident-response">Incident response</a></nav>
+<h1>Investigating Compromised Microsoft 365 Mailboxes with KQL</h1>
+<p class="lead">Investigate a compromised Microsoft 365 mailbox with KQL queries for Microsoft Sentinel and Defender XDR. Shows what the account did in Exchange, SharePoint and Teams, new inbox and forwarding rules, which messages were read (MailItemsAccessed), whole mailboxes synced from a new address, attachments and phishing sent to others, files copied through OneDrive, and apps that can read mail. Use when working out what a business email compromise attacker saw, sent or left behind.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-verification">Verification</a></li><li><a href="#s-references">References</a></li><li><a href="#s-license">License</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> Unless a query is marked as ours, it&#39;s an unchanged copy from <a href="https://github.com/Bert-JanP/Hunting-Queries-Detection-Rules" rel="nofollow noopener">Hunting Queries &amp; Detection Rules</a> by Bert-Jan (<a href="https://github.com/Bert-JanP" rel="nofollow noopener">@Bert-JanP</a>), used under the BSD 3-Clause license at the end of this guide. We picked them, put them in order and wrote the text around them. Microsoft&#39;s KQL parser accepts every query with the columns in Microsoft&#39;s table reference. We haven&#39;t run them on live data, so try each one before you rely on it.</p>
+</blockquote>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>Someone&#39;s mailbox was taken over, or sent mail they didn&#39;t write</li>
+<li>You need to know which messages an attacker read, for example to decide who has to be told</li>
+<li>You want to find apps that can read mail in your organization</li>
+</ul>
+<p>Start with <a href="/wiki/guides/detecting-entra-id-account-takeover-with-kql">detecting-entra-id-account-takeover-with-kql</a> to find the attacker&#39;s sign-ins, IP addresses and dates. <a href="/wiki/guides/detecting-email-account-compromise">detecting-email-account-compromise</a> explains the usual signs.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Data</th>
+<th>Table</th>
+<th>Needed for</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Microsoft 365 connector in Sentinel</td>
+<td><code>OfficeActivity</code></td>
+<td>Steps 1, 2 and 3</td>
+</tr>
+<tr>
+<td>Microsoft Entra ID connector in Sentinel</td>
+<td><code>SigninLogs</code>, <code>AuditLogs</code></td>
+<td>Steps 3, 5 and 6</td>
+</tr>
+<tr>
+<td>Defender for Cloud Apps</td>
+<td><code>CloudAppEvents</code></td>
+<td>Steps 3 and 5</td>
+</tr>
+<tr>
+<td>App governance turned on in Defender for Cloud Apps</td>
+<td><code>OAuthAppInfo</code></td>
+<td>Step 6</td>
+</tr>
+<tr>
+<td>Defender for Office 365</td>
+<td><code>EmailEvents</code>, <code>EmailAttachmentInfo</code>, <code>EmailUrlInfo</code>, <code>UrlClickEvents</code></td>
+<td>Steps 3 and 4</td>
+</tr>
+<tr>
+<td>Defender for Endpoint</td>
+<td><code>DeviceFileEvents</code></td>
+<td>Step 4, to see which devices have an attachment</td>
+</tr>
+</tbody></table></div>
+<p><code>MailItemsAccessed</code> is recorded by default for people with an Office 365 or Microsoft 365 E3 or E5 license. If the mailbox had no such license, you may not be able to tell which messages were read.</p>
+<p>Queries marked Defender XDR use <code>Timestamp</code>. If those tables are sent to Sentinel, change it to <code>TimeGenerated</code> there. If a query has no <code>ago()</code> in it, it uses the time range chosen above the query editor.</p>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-see-everything-the-account-did">Step 1: See everything the account did</h3>
+<p>This first counts each kind of action in Exchange, SharePoint, OneDrive and Teams, then lists them all (Sentinel):</p>
+<pre tabindex="0"><code>// Preferably use ObjectID
+let AccountObjectID = &quot;00000000000&quot;;
+let AccountUPN = &quot;test@test.com&quot;;
+let SearchWindow = 48h; //Customizable h = hours, d = days
+// Collect the statistics for the office activities by the user
+let OfficeStats = OfficeActivity
+    | where TimeGenerated &gt; ago(SearchWindow)
+    | where ((not(isempty(AccountObjectID)) and UserKey == AccountObjectID) or (isempty(AccountObjectID) and tolower(UserId) == tolower(AccountUPN)))
+    | summarize TotalActivities = count() by Operation, RecordType;
+// Collect the details for the office activities by the user. If this is to much do not show all results.
+let Details = OfficeActivity
+    | where TimeGenerated &gt; ago(SearchWindow)
+    | where ((not(isempty(AccountObjectID)) and UserKey == AccountObjectID) or (isempty(AccountObjectID) and tolower(UserId) == tolower(AccountUPN)));
+// Join results of previous queries together into one and first show the statistics, followed by the details.
+union isfuzzy=true
+ (OfficeStats),
+ (Details)
+| sort  by TotalActivities</code></pre>
+<ul>
+<li><strong>Search by email address:</strong> set <code>AccountObjectID</code> to <code>&quot;&quot;</code> and fill in <code>AccountUPN</code>. The original prefers the object ID, but Microsoft says <code>UserKey</code> holds a different ID (the PUID) for Exchange, SharePoint and OneDrive. Searching by object ID can miss those.</li>
+<li><strong>Look for:</strong> actions the person can&#39;t explain, and IP addresses that match the attacker&#39;s sign-ins.</li>
+</ul>
+<h3 id="s-step-2-look-for-rules-that-hide-or-forward-mail">Step 2: Look for rules that hide or forward mail</h3>
+<p>Attackers often add a rule that forwards mail, or moves replies to a folder nobody opens, so that the owner doesn&#39;t notice. The source has no query for this, so this one is <strong>ours</strong> (Sentinel):</p>
+<pre tabindex="0"><code>let AccountUPN = &quot;test@test.com&quot;;
+let SearchWindow = 30d; //Customizable h = hours, d = days
+OfficeActivity
+| where TimeGenerated &gt; ago(SearchWindow)
+| where UserId =~ AccountUPN
+| where Operation in~ (&quot;New-InboxRule&quot;, &quot;Set-InboxRule&quot;, &quot;UpdateInboxRules&quot;, &quot;Set-Mailbox&quot;)
+| project TimeGenerated, Operation, UserId, ClientIP, Client_IPAddress, Parameters, OperationProperties
+| sort by TimeGenerated desc</code></pre>
+<ul>
+<li><strong>Which action is which:</strong> <code>New-InboxRule</code> and <code>Set-InboxRule</code> come from Outlook on the web. <code>UpdateInboxRules</code> comes from the Outlook program. <code>Set-Mailbox</code> can turn on forwarding for the whole mailbox.</li>
+<li><strong>Look for:</strong> <code>ForwardTo</code>, <code>RedirectTo</code>, <code>ForwardingSmtpAddress</code>, <code>DeleteMessage</code> and <code>MarkAsRead</code>, and rules with very short names.</li>
+<li><strong>What it misses:</strong> rules made before the logs start, and changes made by another account. To see the rules that exist now, including hidden ones, use Exchange Online PowerShell:</li>
+</ul>
+<pre tabindex="0"><code>Get-InboxRule -Mailbox jason@contoso.com -IncludeHidden | Format-List Name,Enabled,RedirectTo,Forward*,Identity
+Get-Mailbox -Identity jason@contoso.com | Format-List Forwarding*Address,DeliverTo*</code></pre>
+<h3 id="s-step-3-find-out-which-mail-was-read">Step 3: Find out which mail was read</h3>
+<p><code>MailItemsAccessed</code> records two kinds of access:</p>
+<ul>
+<li><strong>Bind:</strong> someone opened single messages. The record lists them.</li>
+<li><strong>Sync:</strong> a mail program, usually Outlook on a computer, downloaded a folder. The record only names the folder, so treat every message in it as read.</li>
+</ul>
+<h4 id="s-single-messages-that-were-opened">Single messages that were opened</h4>
+<p>Defender XDR. Use the account&#39;s object ID:</p>
+<pre tabindex="0"><code>let InputEmailDirection = pack_array(&quot;Inbound&quot;,&quot;Outbound&quot;,&quot;Intra-org&quot;,&quot;Unknown&quot;);
+let SearchWindow = 48h; //Customizable h = hours, d = days;
+let AccountObjectIdInput = &quot;c0a9a020-xxxx-xxxx-xxxx-2b5f0f5aa860&quot;;
+CloudAppEvents
+| where Timestamp &gt; ago(SearchWindow)
+| where ActionType == &quot;MailItemsAccessed&quot;
+| where AccountObjectId =~ AccountObjectIdInput
+| extend Folders = parse_json(RawEventData).Folders
+| extend FolderItems = Folders[0].FolderItems, OperationCount = tostring(RawEventData.OperationCount)
+| mv-expand FolderItems
+| extend InternetMessageId = tostring(FolderItems.InternetMessageId)
+| project InternetMessageId, AccountObjectId, AccountDisplayName, DeviceType, MailAccessedTime = Timestamp, OperationCount
+// Include MailItemsAccessed accessed mails that can and cannot be enriched with EmailEvents info
+| join kind=leftouter (EmailEvents 
+    | where EmailDirection in (InputEmailDirection) 
+    | project EmailRecieveTime = Timestamp, SenderFromAddress, RecipientEmailAddress, Subject, InternetMessageId, NetworkMessageId) on InternetMessageId
+| project-reorder MailAccessedTime, EmailRecieveTime, SenderFromAddress, RecipientEmailAddress, Subject, OperationCount</code></pre>
+<ul>
+<li><strong>Treat the list as a minimum:</strong> the query only reads the first folder in each record. It also shows the owner&#39;s own reading, so compare the times and addresses with the attacker&#39;s sign-ins.</li>
+<li><strong>Empty subjects:</strong> the message was read, but Defender has no email record for it. Most likely it&#39;s older than the email data Defender keeps.</li>
+</ul>
+<h4 id="s-whole-mailboxes-that-were-synced">Whole mailboxes that were synced</h4>
+<p>This finds an address that synced eight or more folders within 30 minutes and has few successful sign-ins for that account (Sentinel). It&#39;s named after the rule that first showed the 2023 break-in at the US State Department:</p>
+<pre tabindex="0"><code>let DefaultInboxFolders = pack_array(&quot;Inbox&quot;, &quot;Drafts&quot;, &quot;Sent Items&quot;, &quot;Archive&quot;, &quot;rss&quot;, &quot;Inbox&quot;, &quot;Deleted Items&quot;, &quot;Junk Email&quot;);
+let BinSize = 30m;
+let TimeFrame = 14d;
+let MaxSuccess = 10;
+let MailBoxSyncOperations =  OfficeActivity
+// List all MailItemsAccessed that are created because of a sync audit activity.
+// The audit volume for sync operations is huge. So, instead of generating an audit record for each mail item that's synched, we generate an audit event for the mail folder containing items that were synched and assume that all mail items in the synched folder have been compromised.
+// Info: https://learn.microsoft.com/en-us/purview/audit-log-investigate-accounts?view=o365-worldwide#auditing-sync-access
+| where Operation == &quot;MailItemsAccessed&quot;
+| extend MailAccessType = tostring(parse_json(OperationProperties[0]).Value), IsThrottled = tostring(parse_json(OperationProperties[1]).Value)
+| where MailAccessType == &quot;Sync&quot;
+// Parse synchronised folders. All FolderNames should be considered compromised.
+| extend ParentFolder = parse_json(Item).ParentFolder
+| extend SyncedFolder = tostring(ParentFolder.Name), Path = tostring(ParentFolder.Path)
+| summarize TotalFolers = dcount(SyncedFolder), Folders = make_set(SyncedFolder) by bin(TimeGenerated, BinSize), UserId, Client_IPAddress, MailboxGuid;
+let LargeSyncOperations = MailBoxSyncOperations
+// Filter &amp; enrich results
+| where TotalFolers &gt;= array_length(DefaultInboxFolders)
+| extend GeoIPInfo = geo_info_from_ip_address(Client_IPAddress)
+| extend country = tostring(parse_json(GeoIPInfo).country);
+LargeSyncOperations
+| join kind=inner (SigninLogs | where TimeGenerated &gt; startofday(ago(TimeFrame)) | project ResultType, UserPrincipalName, IPAddress | summarize TotalSuccess = countif(ResultType == 0), TotalFailed = countif(ResultType != 0) by UserPrincipalName, IPAddress) on $left.Client_IPAddress == $right.IPAddress, $left.UserId == $right.UserPrincipalName
+// Filter only on IPs with low successrate 
+| where TotalSuccess &lt;= MaxSuccess</code></pre>
+<ul>
+<li><strong>Normal causes:</strong> a new computer, or Outlook being set up again. A new phone may show up too. One Microsoft page says that only the Outlook desktop program&#39;s syncs are recorded, and another also names the protocols phones use.</li>
+<li><strong>If it matches the attacker:</strong> assume they have a copy of the whole mailbox.</li>
+</ul>
+<h3 id="s-step-4-find-mail-that-was-sent-to-others">Step 4: Find mail that was sent to others</h3>
+<p>The four queries in this step are for Defender XDR.</p>
+<h4 id="s-attachments-the-account-sent-and-which-devices-have-them">Attachments the account sent, and which devices have them</h4>
+<pre tabindex="0"><code>let CompromisedMailbox = &quot;test@test.com&quot;;
+let SearchWindow = 48h; //Customizable h = hours, d = days
+EmailEvents
+| where Timestamp &gt; ago(SearchWindow)
+| where SenderFromAddress == CompromisedMailbox
+| where AttachmentCount &gt; 0
+| join kind=leftouter EmailAttachmentInfo on NetworkMessageId
+| project
+     Timestamp,
+     NetworkMessageId,
+     SenderFromAddress,
+     RecipientEmailAddress,
+     Subject,
+     ThreatTypes,
+     SHA256
+| join kind=leftouter DeviceFileEvents on SHA256
+| summarize
+     EmailReciepients = make_set(RecipientEmailAddress),
+     Subject= make_set(Subject),
+     FileOnDevices = make_set(DeviceName)
+     by SHA256, NetworkMessageId
+| extend
+     TotalReciepients = array_length(EmailReciepients),
+     DeviceWithFileInteraction = array_length(FileOnDevices)</code></pre>
+<ul>
+<li><strong>Ignore rows with an empty <code>SHA256</code>:</strong> Microsoft doesn&#39;t fill in this value for every attachment. An empty one matches every other file with an empty one, so the devices listed in that row have nothing to do with the message.</li>
+</ul>
+<h4 id="s-similar-messages">Similar messages</h4>
+<p>Defender gives messages with similar content the same <code>EmailClusterId</code>, even if the sender or a few words differ. Copy it from one bad message to find the rest:</p>
+<pre tabindex="0"><code>let MaliciousEmailCluseriId = &quot;3163234347533&quot;; // Input the EmailClusterId here
+EmailEvents
+| where EmailClusterId == MaliciousEmailCluseriId</code></pre>
+<h4 id="s-clicks-that-safe-links-blocked">Clicks that Safe Links blocked</h4>
+<pre tabindex="0"><code>UrlClickEvents
+| where ActionType == 'ClickBlocked'
+// Only filter on Safe Links actions from mail
+| where Workload == 'Email'
+// join the email events
+| join kind=leftouter (EmailEvents | project NetworkMessageId, Subject, SenderFromAddress) on NetworkMessageId
+| project Timestamp, AccountUpn, Product = Workload, Url, ThreatTypes, Subject, SenderFromAddress, UrlChain</code></pre>
+<ul>
+<li><strong>Next:</strong> look for the same address with other values of <code>ActionType</code>, because some people may have clicked before it was blocked.</li>
+</ul>
+<h4 id="s-campaigns-from-rarely-seen-domains">Campaigns from rarely seen domains</h4>
+<p>This groups messages with links from domains that sent you 20 messages or fewer:</p>
+<pre tabindex="0"><code>let RareDomainThreshold = 20;
+let TotalSenderThreshold = 1;
+let RareDomains = EmailEvents
+| summarize TotalDomainMails = count() by SenderFromDomain
+| where TotalDomainMails &lt;= RareDomainThreshold
+| project SenderFromDomain;
+EmailEvents
+| where EmailDirection == &quot;Inbound&quot;
+| where SenderFromDomain in (RareDomains)
+| where isnotempty(EmailClusterId)
+| join kind=inner EmailUrlInfo on NetworkMessageId
+| summarize Subjects = make_set(Subject), Senders = make_set(SenderFromAddress) by EmailClusterId
+| extend TotalSenders = array_length(Senders)
+| where TotalSenders &gt;= TotalSenderThreshold</code></pre>
+<ul>
+<li><strong>Adjust it:</strong> the two numbers at the top depend on how much mail you get. Raise <code>TotalSenderThreshold</code> to see only campaigns that use several senders.</li>
+</ul>
+<h3 id="s-step-5-check-files-and-hidden-connections">Step 5: Check files and hidden connections</h3>
+<h4 id="s-many-files-uploaded-through-onedrive-from-a-rare-address">Many files uploaded through OneDrive from a rare address</h4>
+<p>Sentinel. It needs both the sign-in logs and the Defender for Cloud Apps data:</p>
+<pre tabindex="0"><code>let Threshold = 1500; // Change depeding on org needs.
+let TimeFrame = 10m;
+let EntraUserIPInfo = SigninLogs
+    // Filter only successful logins
+    | where ResultType == 0
+    | summarize IPEventCount = count() by IPAddress, UserId
+    | where IPEventCount &lt; 500;
+CloudAppEvents
+| where ActionType == &quot;FileSyncUploadedFull&quot;
+| extend BaseFolder = split(parse_url(ObjectName).Path, &quot;/&quot;)[3]
+| summarize TotalEvents = count(), BaseFolders = make_set(BaseFolder, 25) by bin(TimeGenerated, TimeFrame), AccountId, AccountDisplayName, DeviceType, OSPlatform, IPAddress
+| where TotalEvents &gt;= Threshold
+// Filter if the activity happens in combination with a rare IP
+| join kind=inner EntraUserIPInfo on $left.AccountId == $right.UserId
+| project TimeGenerated, TotalEvents, BaseFolders,  AccountId, AccountDisplayName, DeviceType, OSPlatform, IPAddress, IPEventCount</code></pre>
+<ul>
+<li><strong>Normal causes:</strong> a new computer or a home connection the person has just started using.</li>
+<li><strong>Adjust it:</strong> 1,500 files in 10 minutes is only a starting point.</li>
+</ul>
+<h4 id="s-actions-through-an-anonymous-proxy">Actions through an anonymous proxy</h4>
+<p>Defender XDR:</p>
+<pre tabindex="0"><code>CloudAppEvents
+| where IsAnonymousProxy == 1
+| extend UserId = tostring(parse_json(RawEventData).UserId)
+| summarize
+     TotalActivities = count(),
+     ActionsPerformed = make_set(ActionType),
+     OSUsed = make_set(OSPlatform),
+     IPsUsed = make_set(IPAddress)
+     by AccountId, UserId
+| project AccountId, UserId, TotalActivities, ActionsPerformed, OSUsed, IPsUsed
+| sort by TotalActivities</code></pre>
+<ul>
+<li><strong>Normal causes:</strong> iCloud Private Relay on Apple devices, and privacy VPNs.</li>
+</ul>
+<h3 id="s-step-6-check-apps-that-can-read-mail">Step 6: Check apps that can read mail</h3>
+<p>An app keeps its access after a password reset, so attackers like to add one.</p>
+<p><strong>Apps with a mail permission</strong> (Defender XDR):</p>
+<pre tabindex="0"><code>OAuthAppInfo
+| where Permissions has &quot;Mail.&quot;
+| summarize arg_max(Timestamp, *) by OAuthAppId
+| mv-expand Permissions
+| extend PermissionValue = tostring(Permissions.PermissionValue), InUse = tobool(Permissions.InUse), PrivilegeLevel = tostring(Permissions.PrivilegeLevel)
+| where PermissionValue startswith &quot;Mail.&quot;
+| summarize TotalMailPermissions = dcount(PermissionValue), Permissions = make_set(PermissionValue) by OAuthAppId, AppName, AppOrigin</code></pre>
+<p><strong>Outside apps that most people agreed to</strong> (Defender XDR):</p>
+<pre tabindex="0"><code>let PrivilegeLevelInput = pack_array('Medium', 'High');
+OAuthAppInfo
+| where AppOrigin == &quot;External&quot;
+| where ConsentedUsersCount &gt; 0
+| summarize arg_max(Timestamp, *) by OAuthAppId
+| where PrivilegeLevel in (PrivilegeLevelInput)
+| extend PublisherName = tostring(VerifiedPublisher.displayName), DateAdded = todatetime(VerifiedPublisher.addedDateTime)
+| project AppName, OAuthAppId, ServicePrincipalId, AddedOnTime, PublisherName, AppOwnerTenantId, ConsentedUsersCount
+| top 10 by ConsentedUsersCount</code></pre>
+<p><strong>Mail permissions given recently, and by whom</strong> (Sentinel):</p>
+<pre tabindex="0"><code>AuditLogs
+| where Category == &quot;ApplicationManagement&quot;
+| where ActivityDisplayName in (&quot;Add delegated permission grant&quot;, &quot;Add app role assignment to service principal&quot;)
+| mv-expand TargetResources
+| where TargetResources.displayName == &quot;Microsoft Graph&quot;
+| mv-expand TargetResources.modifiedProperties
+| extend InitiatedByUserPrincipalName = tostring(InitiatedBy.user.userPrincipalName)
+| extend AddedPermission = replace_string(tostring(TargetResources_modifiedProperties.newValue),'&quot;','')
+| extend IP = tostring(todynamic(InitiatedBy).user.ipAddress)
+| extend ServicePrincipalAppId = iff(OperationName == &quot;Add delegated permission grant&quot;, replace_string(tostring(todynamic(TargetResources).modifiedProperties[2].newValue),'&quot;','') , replace_string(tostring(todynamic(TargetResources).modifiedProperties[5].newValue),'&quot;',''))
+| where AddedPermission has_all (&quot;Mail&quot;, &quot;.&quot;)
+| summarize Permissions = make_set(AddedPermission) by ServicePrincipalAppId, IP, InitiatedByUserPrincipalName
+| extend TotalPermissions = array_length(Permissions)
+| project TotalPermissions, ServicePrincipalAppId, InitiatedByUserPrincipalName, IP, Permissions
+| sort by TotalPermissions</code></pre>
+<ul>
+<li><strong>Look for:</strong> apps added on or after the first bad sign-in, apps with no verified publisher, and <code>Mail.ReadWrite</code> or <code>Mail.Send</code> on an app that has no reason to use mail.</li>
+</ul>
+<h3 id="s-step-7-shut-the-attacker-out">Step 7: Shut the attacker out</h3>
+<p>Agree on these with whoever leads the incident. Microsoft recommends this order:</p>
+<ol>
+<li>Disable the account until you&#39;ve finished looking into it.</li>
+<li>Revoke its sessions.</li>
+<li>Remove MFA methods and devices that the person doesn&#39;t recognize.</li>
+<li>Remove apps that shouldn&#39;t have access.</li>
+<li>Remove admin roles that the person shouldn&#39;t have.</li>
+<li>Remove forwarding and inbox rules that the person didn&#39;t make.</li>
+</ol>
+<p>Then reset the password and turn the account back on. Warn the people who got mail from it. If the attacker could read personal data, ask your privacy or legal team whether you have to report it.</p>
+<h2 id="s-verification">Verification</h2>
+<ul>
+<li>You know when the attacker first and last got in, and from which addresses</li>
+<li>You can list the messages and folders they could have read, with &quot;all of the folder&quot; for every sync</li>
+<li><code>Get-InboxRule</code> and <code>Get-Mailbox</code> show no rule or forwarding the person doesn&#39;t recognize</li>
+<li>No new sign-ins or actions come from the attacker&#39;s addresses after step 7</li>
+</ul>
+<h2 id="s-references">References</h2>
+<ul>
+<li><a href="https://github.com/Bert-JanP/Hunting-Queries-Detection-Rules" rel="nofollow noopener">Hunting Queries &amp; Detection Rules</a>, the source of the queries</li>
+<li><a href="https://kqlquery.com/posts/ual/" rel="nofollow noopener">Bert-Jan&#39;s article on the unified audit log</a></li>
+<li><a href="https://learn.microsoft.com/en-us/purview/audit-log-investigate-accounts" rel="nofollow noopener">Use MailItemsAccessed to investigate compromised accounts</a></li>
+<li><a href="https://learn.microsoft.com/en-us/defender-office-365/responding-to-a-compromised-email-account" rel="nofollow noopener">Respond to a compromised email account</a></li>
+<li><a href="https://learn.microsoft.com/en-us/purview/audit-log-activities" rel="nofollow noopener">Audit log activities</a></li>
+<li><a href="https://learn.microsoft.com/en-us/office/office-365-management-api/office-365-management-activity-api-schema" rel="nofollow noopener">What UserKey means in the audit log</a></li>
+<li><a href="https://learn.microsoft.com/en-us/defender-office-365/detect-and-remediate-illicit-consent-grants" rel="nofollow noopener">Detect and remediate illicit consent grants</a></li>
+<li><a href="https://www.cisa.gov/resources-tools/resources/CSRB-Review-Summer-2023-MEO-Intrusion" rel="nofollow noopener">Review of the Summer 2023 Exchange Online intrusion (CISA)</a></li>
+</ul>
+<h2 id="s-license">License</h2>
+<p>The parts of this guide that come from Hunting Queries &amp; Detection Rules are used under this license:</p>
+<pre tabindex="0"><code>BSD 3-Clause License
+
+Copyright (c) 2026, Bert-Jan
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+3. Neither the name of the copyright holder nor the names of its
+   contributors may be used to endorse or promote products derived from
+   this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS &quot;AS IS&quot;
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.</code></pre>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/incident-response">Incident response</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>investigating-compromised-microsoft-365-mailboxes-with-kql</code></li>
+<li>MITRE ATT&amp;CK: T1090, T1098.002, T1114.002, T1114.003, T1530, T1534, T1564.008, T1566.002</li>
+<li>NIST CSF: DE.CM-03, DE.AE-02, RS.AN-03, RS.AN-08</li>
+<li><a href="/skills/investigating-compromised-microsoft-365-mailboxes-with-kql/SKILL.md">Markdown file</a></li>
+</ul>
+<p>Made from <a href="https://github.com/Bert-JanP/Hunting-Queries-Detection-Rules">Hunting Queries &amp; Detection Rules</a> by Bert-Jan (Bert-JanP), <a href="#s-license">BSD 3-Clause</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/detecting-entra-id-account-takeover-with-kql">Detecting Entra ID Account Takeover with KQL</a></li><li><a href="/wiki/guides/investigating-compromised-devices-with-defender-xdr">Investigating Compromised Devices with Defender XDR</a></li><li><a href="/wiki/guides/building-phishing-reporting-button-workflow">Building Phishing Reporting Button Workflow</a></li><li><a href="/wiki/guides/performing-cloud-storage-forensic-acquisition">Performing Cloud Storage Forensic Acquisition</a></li><li><a href="/wiki/guides/collecting-volatile-evidence-from-compromised-host">Collecting Volatile Evidence from Compromised Hosts</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Most skill guides are from <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. The rest are made from <a href="/support#sources">other open projects</a>. risks.dev is an independent project and isn't affiliated with Anthropic or any of them.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

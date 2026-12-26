@@ -1,14 +1,15 @@
 # Growing the library
 
-`npm run grow` looks for new guides, tests each one and writes `dashboard/output/growth.md`. It takes about half a minute. It never adds a guide, commits or deploys. You decide what goes in.
+`npm run grow` looks for new guides, tests each one and writes `dashboard/output/growth.md`. It takes about a minute. It never adds a guide, commits or deploys. You decide what goes in.
 
 ## Where it looks
 
 - **[Splunk Security Content](https://github.com/splunk/security_content)** (Apache-2.0): thousands of tested searches for finding attacks, grouped into stories. Each story can become one guide. The report shows the five newest that no guide of ours covers yet.
 - **The original library**: any guide added since our copy.
+- **Projects whose guides we wrote by hand**: it says which of our guides were made from something that has changed there.
 - **GitHub and the MCP Registry**: new security projects, by name only. Nothing is downloaded from them.
 
-If a project's license file changes, the job takes nothing from it until someone reads the new one.
+If a project's license file changes, the job says so and takes nothing from it until someone reads the new one.
 
 ## How each guide is tested
 
@@ -34,9 +35,23 @@ To stop a story from being suggested, add its name to a `declined` list next to 
 
 Splunk guides are always made from the version in `growth/sources.json`, so don't edit them by hand. When the report says one is different in a new release, change `version` and `commit` there, run steps 3 and 4 above, and read what changed with `git diff`.
 
+The other projects' guides are written by hand. When the report names one:
+
+1. Compare the file it names with the version in the guide's `source` link.
+2. If the change matters, edit the guide. A query that's marked as unchanged must be copied exactly.
+3. Put the new `commit` in `growth/sources.json` and in the `source` line of every guide from that project, and the new SHA-256 next to each file or query. `npm test` names every query that doesn't match.
+
 ## Other projects
 
-Only use a project whose license lets us share its work with credit, such as Apache-2.0, MIT, BSD, CC0 or CC BY 4.0. Add the credit to `growth/sources.json` and `NOTICE`.
+Only use a project whose license lets us share its work with credit, such as Apache-2.0, MIT, BSD, CC0 or CC BY 4.0. Then:
+
+1. Choose what our library doesn't have yet, and write one guide in your own words around it.
+2. Read all of what you use. Check every command, field and tool name against the maker's current documentation, because other projects have mistakes too.
+3. Put a note at the top that says where it's from, what you changed and what you couldn't test.
+4. Add the project to `growth/sources.json` and `NOTICE`. For MIT and BSD, the whole license also goes at the end of the guide.
+5. Follow steps 4 and 5 of "Add a guide".
+
+A guide about another company's MCP server is for people who already use it. It says which tools change things and that a person has to approve those. It never tells an AI to connect to anything.
 
 Leave out:
 

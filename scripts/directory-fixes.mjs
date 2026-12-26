@@ -18,6 +18,7 @@ export const AI_GUIDES = [
   "detecting-indirect-prompt-injection",
   "detecting-model-extraction-attacks",
   "implementing-llm-guardrails-for-security",
+  "monitoring-ai-agent-activity-with-opentelemetry",
   "orchestrating-llm-attacks-with-pyrit",
   "performing-ai-driven-osint-correlation",
   "red-teaming-llms-with-garak",

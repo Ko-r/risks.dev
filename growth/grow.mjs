@@ -41,6 +41,7 @@ async function text(url) {
   return res.text();
 }
 const sha256 = (data) => createHash("sha256").update(data).digest("hex");
+const repoOf = (source) => source.url.replace("https://github.com/", "");
 const sameLicense = (source, license) => {
   if (sha256(license) !== source.licenseSha256) throw new Error("its license file changed. Read it before using anything new from there");
 };
@@ -144,6 +145,37 @@ async function fromLibrary(index) {
   return { guides, notes: [`Original library (${sha.slice(0, 7)}): ${names.length || "no"} new guides.`] };
 }
 
+// ---------- Projects whose guides we wrote by hand ----------
+
+const codeBlocks = (markdown) => [...markdown.matchAll(/^```[ \t]*\w*[ \t]*\n([^]*?)\n?```/gm)].map((m) => m[1]);
+
+// The guides made from something that's different now, and what that is. sources.json
+// has the SHA-256 of each file we used, or of one code block in it ("file.md#2").
+// read: async (path) => the file's text now, or null if it's gone.
+export async function changedGuides({ imported }, read) {
+  const files = new Map();
+  const fileNow = (path) => { if (!files.has(path)) files.set(path, read(path)); return files.get(path); };
+  const isSame = async ([part, hash]) => {
+    const [path, block] = part.split("#");
+    const now = (await fileNow(path))?.replace(/\r\n/g, "\n");
+    return sha256((block ? codeBlocks(now ?? "")[block - 1] : now) ?? "") === hash;
+  };
+  const guides = await Promise.all(imported.map(async ({ name, from }) => {
+    const parts = Object.entries(from), same = await Promise.all(parts.map(isSame));
+    return { name, changed: parts.filter((_, i) => !same[i]).map(([part]) => part) };
+  }));
+  return guides.filter((g) => g.changed.length);
+}
+
+async function fromProject(source) {
+  const raw = (path) => text(`https://raw.githubusercontent.com/${repoOf(source)}/HEAD/${path.split("/").map(encodeURIComponent).join("/")}`);
+  sameLicense(source, await raw("LICENSE"));
+  const changed = await changedGuides(source, (path) => raw(path).catch((e) => { if (e.message.endsWith(" 404")) return null; throw e; }));
+  return changed.length
+    ? changed.map((g) => `${source.name}: ${g.name} was made from something that changed (${g.changed.join(", ")}). See "Update a guide" in docs/growing.md.`)
+    : [`${source.name}: nothing we used has changed.`];
+}
+
 // ---------- New projects, by name only ----------
 
 const safeName = (s) => String(s).replace(/[^\w./@-]/g, "").slice(0, 80);
@@ -202,7 +234,8 @@ export async function examine({ name, text: guide }, index, today, gone = isGone
 // ---------- The report ----------
 
 async function main() {
-  const { splunk } = JSON.parse(await readFile(new URL("growth/sources.json", ROOT), "utf8"));
+  const { splunk, ...projectsByHand } = JSON.parse(await readFile(new URL("growth/sources.json", ROOT), "utf8"));
+  const byHand = Object.values(projectsByHand);
   const index = JSON.parse(await readFile(new URL("src/skills-index.json", ROOT), "utf8"));
   const stateFile = new URL("growth-state.json", OUT);
   const state = existsSync(stateFile) ? JSON.parse(await readFile(stateFile, "utf8")) : { shown: [], projects: [] };
@@ -212,7 +245,8 @@ async function main() {
   await Promise.all([
     fromSplunk(splunk, index).then((r) => { candidates.push(...r.guides); notes.push(...r.notes); failed.push(...r.odd); }).catch((e) => failed.push(`Splunk: ${e.message}`)),
     fromLibrary(index).then((r) => { candidates.push(...r.guides); notes.push(...r.notes); }).catch((e) => failed.push(`Original library: ${e.message}`)),
-    newProjects(new Set(state.projects), new Set([LIBRARY.repo, splunk.url.replace("https://github.com/", "")])).then((r) => { projects = r; }).catch((e) => failed.push(`Search for new projects: ${e.message}`)),
+    ...byHand.map((source) => fromProject(source).then((lines) => notes.push(...lines)).catch((e) => failed.push(`${source.name}: ${e.message}`))),
+    newProjects(new Set(state.projects), new Set([LIBRARY.repo, ...[splunk, ...byHand].map(repoOf)])).then((r) => { projects = r; }).catch((e) => failed.push(`Search for new projects: ${e.message}`)),
   ]);
 
   const today = firstPlaces(index);

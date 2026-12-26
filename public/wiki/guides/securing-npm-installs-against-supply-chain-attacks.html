@@ -1,0 +1,298 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Securing npm Installs Against Supply Chain Attacks | risks.dev</title>
+<meta name="description" content="Set up npm, pnpm, Yarn and Bun so that a hijacked package can't run code or get in unnoticed. Covers install scripts, waiting a few days before using...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/securing-npm-installs-against-supply-chain-attacks">
+<meta property="og:title" content="Securing npm Installs Against Supply Chain Attacks | risks.dev">
+<meta property="og:description" content="Set up npm, pnpm, Yarn and Bun so that a hijacked package can't run code or get in unnoticed. Covers install scripts, waiting a few days before using...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/securing-npm-installs-against-supply-chain-attacks">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/supply-chain-security">Supply chain security</a></nav>
+<h1>Securing npm Installs Against Supply Chain Attacks</h1>
+<p class="lead">Set up npm, pnpm, Yarn and Bun so that a hijacked package can't run code or get in unnoticed. Covers install scripts, waiting a few days before using new versions, packages from git or other addresses, protecting lockfiles such as package-lock.json, checking a package before adding it, npx and MCP servers, keeping secrets away from packages, and publishing your own packages safely. Use when setting up or reviewing a JavaScript or TypeScript project, its CI, or MCP servers that start with npx.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-what-this-doesn-t-stop">What This Doesn&#39;t Stop</a></li><li><a href="#s-verification">Verification</a></li><li><a href="#s-references">References</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> This guide was made from Liran Tal&#39;s <a href="https://github.com/lirantal/npm-security-best-practices" rel="nofollow noopener">npm security best practices</a> (Apache License 2.0). We shortened it, and checked every setting against the current documentation of npm 12, pnpm 12, Yarn 4 and Bun 1.5 in December 2026, because many defaults have changed. We also corrected two of its steps: a lockfile check that never ran when scripts were turned off, and an <code>npx</code> command that, in our test, only worked when it was started in the right folder.</p>
+</blockquote>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>You&#39;re setting up or reviewing a project that installs packages from npm</li>
+<li>You want to know what an install can do on your computers or in your CI</li>
+<li>You run MCP servers or other tools with <code>npx</code></li>
+</ul>
+<p>If you think a bad package is already installed, start with <a href="/wiki/guides/detecting-malicious-npm-packages">detecting-malicious-npm-packages</a> and <a href="/wiki/guides/hunting-for-supply-chain-compromise">hunting-for-supply-chain-compromise</a> instead.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>The version of the package manager on each computer and in CI, for example from <code>npm --version</code>. What an install does depends on it.</li>
+<li>Permission to change the project&#39;s settings and its CI</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-put-the-settings-in-the-project">Step 1: Put the settings in the project</h3>
+<p>Newer versions are safer by default, but not everyone has the newest one. Settings in the project apply to everyone who works on it.</p>
+<p><strong>npm,</strong> in <code>.npmrc</code>:</p>
+<pre tabindex="0"><code># Fail if a package wants to run a script that nobody approved
+strict-allow-scripts=true
+# Only use versions that are at least 7 days old
+min-release-age=7
+# Only take packages from the registry
+allow-git=none
+allow-remote=none</code></pre>
+<p><strong>pnpm,</strong> in <code>pnpm-workspace.yaml</code>:</p>
+<pre tabindex="0"><code># In minutes: 7 days
+minimumReleaseAge: 10080
+# Refuse a version that was published in a less trusted way than earlier ones.
+# Exceptions go in trustPolicyExclude.
+trustPolicy: no-downgrade
+blockExoticSubdeps: true
+strictDepBuilds: true
+allowBuilds:
+  esbuild: true</code></pre>
+<p><strong>Yarn,</strong> in <code>.yarnrc.yml</code>:</p>
+<pre tabindex="0"><code>enableScripts: false
+npmMinimalAgeGate: &quot;7d&quot;
+approvedGitRepositories: []</code></pre>
+<p><strong>Bun,</strong> in <code>bunfig.toml</code>:</p>
+<pre tabindex="0"><code>[install]
+# In seconds: 7 days
+minimumReleaseAge = 604800</code></pre>
+<p>This is what you get without them:</p>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th></th>
+<th>npm 12</th>
+<th>pnpm 12</th>
+<th>Yarn 4.15 and later</th>
+<th>Bun 1.5</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>Install scripts</strong></td>
+<td>Skipped, with a warning</td>
+<td>Install fails until you decide</td>
+<td>Skipped</td>
+<td>Run for a built-in list of known packages</td>
+</tr>
+<tr>
+<td><strong>Waiting time</strong></td>
+<td>None</td>
+<td>1 day</td>
+<td>1 day</td>
+<td>None</td>
+</tr>
+<tr>
+<td><strong>Packages from git</strong></td>
+<td>Blocked</td>
+<td>Only if your own <code>package.json</code> asks for them</td>
+<td>Blocked</td>
+<td>Allowed</td>
+</tr>
+</tbody></table></div>
+<ul>
+<li><strong>The npm settings need version 11.18 or newer.</strong> Older versions ignore the ones they don&#39;t know, without telling you. For those, add <code>ignore-scripts=true</code>. It also stops your own scripts that start with <code>pre</code> or <code>post</code>.</li>
+<li><strong>npm 11 without these settings</strong> runs install scripts and allows packages from git.</li>
+<li><strong>Older Yarn projects:</strong> when a project comes from before Yarn 4.14 or 4.15, <code>yarn install</code> writes the old behavior into its <code>.yarnrc.yml</code>: <code>enableScripts: true</code>, <code>approvedGitRepositories</code> with <code>**</code>, and <code>npmMinimalAgeGate: &quot;0&quot;</code>. Look for these three and change them back.</li>
+</ul>
+<h3 id="s-step-2-approve-install-scripts-one-by-one">Step 2: Approve install scripts one by one</h3>
+<p>An install script runs with your rights as soon as the package is installed, and most hijacked packages have attacked that way. Only a few packages need one, usually to build something or download a program.</p>
+<p><strong>npm</strong> shows which ones are waiting, and adds your decision to <code>package.json</code>:</p>
+<pre tabindex="0"><code>npm install-scripts ls
+npm install-scripts approve esbuild
+npm install-scripts deny &lt;package&gt;</code></pre>
+<p>An approval only counts for the version you have now, so a new version has to be approved again. Read the script first, and don&#39;t use <code>--all</code>.</p>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th></th>
+<th>Where to allow one package</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>pnpm</strong></td>
+<td><code>allowBuilds</code> in <code>pnpm-workspace.yaml</code></td>
+</tr>
+<tr>
+<td><strong>Yarn</strong></td>
+<td><code>dependenciesMeta</code>, with <code>built: true</code>, in the main <code>package.json</code></td>
+</tr>
+<tr>
+<td><strong>Bun</strong></td>
+<td><code>trustedDependencies</code> in <code>package.json</code>. This replaces the built-in list, and an empty list allows none</td>
+</tr>
+</tbody></table></div>
+<h3 id="s-step-3-wait-before-using-new-versions">Step 3: Wait before using new versions</h3>
+<p>Hijacked versions are usually found and removed within hours, so waiting a few days keeps most of them out. A longer wait isn&#39;t always better, because you also get fixes later.</p>
+<p><strong>When you need a security fix right away,</strong> make an exception for that one package, and remove it later:</p>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th></th>
+<th>Setting for exceptions</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>npm</strong></td>
+<td><code>min-release-age-exclude</code></td>
+</tr>
+<tr>
+<td><strong>pnpm</strong></td>
+<td><code>minimumReleaseAgeExclude</code>, which can name one version</td>
+</tr>
+<tr>
+<td><strong>Yarn</strong></td>
+<td><code>npmPreapprovedPackages</code></td>
+</tr>
+<tr>
+<td><strong>Bun</strong></td>
+<td><code>minimumReleaseAgeExcludes</code></td>
+</tr>
+</tbody></table></div>
+<p>If the fix is too new, <code>npm audit fix</code> keeps the old version, warns you and ends with an error. <code>pnpm audit --fix</code> adds the exception by itself.</p>
+<p><strong>Update tools</strong> should wait as well. Dependabot waits 3 days by default, which <code>cooldown</code> changes, but not for security updates. In Renovate, set <code>minimumReleaseAge</code>.</p>
+<h3 id="s-step-4-protect-the-lockfile">Step 4: Protect the lockfile</h3>
+<p>The lockfile says exactly which files get installed, and from where. Commit it, and install only what it lists:</p>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th></th>
+<th>In CI</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>npm</strong></td>
+<td><code>npm ci</code></td>
+</tr>
+<tr>
+<td><strong>pnpm</strong></td>
+<td><code>pnpm install --frozen-lockfile</code></td>
+</tr>
+<tr>
+<td><strong>Yarn</strong></td>
+<td><code>yarn install --immutable</code></td>
+</tr>
+<tr>
+<td><strong>Bun</strong></td>
+<td><code>bun install --frozen-lockfile</code></td>
+</tr>
+</tbody></table></div>
+<p><strong>A pull request can hide a change in it,</strong> because hardly anyone reads a lockfile. Someone could point one package to their own file. For npm, check it in CI, in a step of its own before <code>npm ci</code>:</p>
+<pre tabindex="0"><code>npx --yes lockfile-lint@5.1.1 --path package-lock.json --type npm --allowed-hosts npm --validate-https --validate-package-names --validate-integrity-strict</code></pre>
+<ul>
+<li><strong>It often stops at three harmless names:</strong> <code>string-width-cjs</code>, <code>strip-ansi-cjs</code> and <code>wrap-ansi-cjs</code>. The widely used <code>@isaacs/cliui</code> 8 calls <code>string-width</code>, <code>strip-ansi</code> and <code>wrap-ansi</code> that way. Add <code>--allowed-package-name-aliases string-width-cjs:string-width strip-ansi-cjs:strip-ansi wrap-ansi-cjs:wrap-ansi</code>. The check then skips those three, so look at them yourself if they change.</li>
+<li><strong>A pull request can loosen the check too.</strong> It also reads settings from <code>.lockfile-lintrc</code>, <code>lockfile-lint.config.js</code> and <code>lockfile-lint</code> in <code>package.json</code>. Look closely at a change that adds any of these.</li>
+<li><strong>The waiting time from step 1</strong> also applies to what this command downloads.</li>
+<li><strong>Don&#39;t make it a <code>preinstall</code> script.</strong> Those don&#39;t run when scripts are turned off, and then nothing gets checked.</li>
+<li><strong>npm 12</strong> refuses files from other addresses by itself, but not the wrong package from npm&#39;s own address. The check above finds both.</li>
+<li><strong>pnpm</strong> has checked <code>pnpm-lock.yaml</code> for packages from git and other addresses since version 12.23.</li>
+<li><strong>Yarn</strong> has <code>enableHardenedMode</code>, which compares the lockfile with the registry. It turns itself on for pull requests in public GitHub repositories.</li>
+<li><strong>Run CI for pull requests from strangers without secrets.</strong> See <a href="/wiki/guides/securing-github-actions-workflows">securing-github-actions-workflows</a>.</li>
+</ul>
+<h3 id="s-step-5-look-before-you-add-a-package">Step 5: Look before you add a package</h3>
+<ol>
+<li><strong>Do you need it?</strong> Current JavaScript already has <code>fetch</code>, <code>structuredClone</code> and <code>Set</code>. Every package you leave out is one less to trust, along with everything it brings in.</li>
+<li><strong>Is the name right?</strong> Attackers register names that look alike. AI assistants sometimes suggest packages that don&#39;t exist, and someone may have registered that name since. Copy the name from the project&#39;s own site.</li>
+<li><strong>Who&#39;s behind it?</strong> Look at its age, how often it&#39;s updated, and the known problems, for example in the <a href="https://security.snyk.io" rel="nofollow noopener">Snyk database</a>. A new package with few downloads deserves a closer look.</li>
+<li><strong>What&#39;s really in it?</strong> The npm website can leave out dependencies from git and other addresses, and the code it shows can differ from what you install. List the files, or download it without installing it:</li>
+</ol>
+<pre tabindex="0"><code>npm pack &lt;package&gt; --dry-run
+npm pack &lt;package&gt;</code></pre>
+<p>Tools such as npq and Socket Firewall do some of these checks for you at each install.</p>
+<p><strong>Packages of your own</strong> should have a scope, such as <code>@yourcompany/tool</code>. Register that scope on npm so nobody else can, and set where it comes from in <code>.npmrc</code>: <code>@yourcompany:registry=https://npm.yourcompany.example</code>. More on this in <a href="/wiki/guides/detecting-dependency-confusion">detecting-dependency-confusion</a>. Never put a token in a file that you commit.</p>
+<h3 id="s-step-6-be-careful-with-npx">Step 6: Be careful with npx</h3>
+<p>If a tool isn&#39;t installed, <code>npx &lt;tool&gt;</code> downloads it and runs it right away. In a terminal it asks first. In CI, or when another program starts it, it doesn&#39;t.</p>
+<p><strong>MCP servers often start this way,</strong> so each start can run code that nobody has looked at. Install them in a folder of their own, and start only what&#39;s there:</p>
+<pre tabindex="0"><code>mkdir mcp-servers
+cd mcp-servers
+npm init -y
+npm install --save-exact &lt;package&gt;</code></pre>
+<p>Then use this in the settings of your AI app:</p>
+<pre tabindex="0"><code>{
+  &quot;command&quot;: &quot;npx&quot;,
+  &quot;args&quot;: [&quot;--prefix&quot;, &quot;/home/me/mcp-servers&quot;, &quot;--no&quot;, &quot;--offline&quot;, &quot;&lt;package&gt;&quot;]
+}</code></pre>
+<p><code>--no</code> and <code>--offline</code> make it fail instead of downloading something. Write out the whole path, because <code>~</code> and <code>$HOME</code> don&#39;t work there. Updating is now something you do on purpose. Before you add a server, use <a href="/wiki/guides/auditing-mcp-servers-for-tool-poisoning">auditing-mcp-servers-for-tool-poisoning</a>.</p>
+<h3 id="s-step-7-keep-secrets-out-of-reach">Step 7: Keep secrets out of reach</h3>
+<p>A package can read what you can read, even without an install script, because its code runs when your program does.</p>
+<ul>
+<li><strong>Keep passwords and keys out of <code>.env</code> files.</strong> Use a secret manager that hands them to the program when it starts.</li>
+<li><strong>Use a dev container</strong> or a separate computer for projects you don&#39;t know. Don&#39;t share your home folder with it.</li>
+<li><strong>In CI,</strong> give the job that installs and tests no keys to publish or deploy. Do that in a separate job.</li>
+</ul>
+<h3 id="s-step-8-publish-your-own-packages-safely">Step 8: Publish your own packages safely</h3>
+<ul>
+<li><strong>Turn on two-factor authentication</strong> for everyone who can publish: <code>npm profile enable-2fa auth-and-writes</code>.</li>
+<li><strong>Use trusted publishing,</strong> so CI needs no saved token. It works with GitHub Actions, GitLab and CircleCI, needs npm 11.5.1 and Node 22.14 or newer, and doesn&#39;t work on self-hosted runners. On GitHub, the job needs <code>id-token: write</code>.</li>
+<li><strong>Then block tokens:</strong> in the package&#39;s settings, choose &quot;Require two-factor authentication and disallow tokens&quot;.</li>
+<li><strong>Let a person approve each release.</strong> Allow CI only <code>npm stage publish</code>, which needs npm 11.15 or newer. A maintainer then checks the version and approves it with two-factor authentication.</li>
+<li><strong>Provenance</strong> shows which source code and build a version came from. With trusted publishing, npm adds it by itself on GitHub Actions and GitLab, but not on CircleCI.</li>
+</ul>
+<h2 id="s-what-this-doesn-t-stop">What This Doesn&#39;t Stop</h2>
+<ul>
+<li><strong>A bad version that nobody notices for longer than your waiting time</strong></li>
+<li><strong>Harmful code in the package itself,</strong> which runs when your program uses it, not at install</li>
+<li><strong>A maintainer who turns bad,</strong> or whose account and CI are both taken over</li>
+</ul>
+<p>So plan for it: know which projects use which packages, and be able to replace every key quickly.</p>
+<h2 id="s-verification">Verification</h2>
+<ul>
+<li><code>npm --version</code> shows 11.18 or newer on every computer and in CI. Don&#39;t rely on <code>npm config get</code>, because it shows a setting even when that version ignores it.</li>
+<li><code>npm install-scripts ls</code> lists nothing that&#39;s still waiting for a decision</li>
+<li>In a test branch, change one <code>resolved</code> address in the lockfile to <code>https://example.com/test.tgz</code>. The check from step 4 should fail.</li>
+<li><code>npm audit signatures</code> finds no package with a missing or wrong signature</li>
+<li>Each MCP server still starts from its folder, and <code>npx</code> with <code>--no --offline</code> fails for a package that isn&#39;t installed</li>
+</ul>
+<h2 id="s-references">References</h2>
+<ul>
+<li><a href="https://github.com/lirantal/npm-security-best-practices" rel="nofollow noopener">npm security best practices by Liran Tal</a>, the source of this guide</li>
+<li><a href="https://docs.npmjs.com/cli/v12/using-npm/config" rel="nofollow noopener">npm settings</a></li>
+<li><a href="https://docs.npmjs.com/cli/v12/commands/npm-install-scripts" rel="nofollow noopener">npm install-scripts</a></li>
+<li><a href="https://docs.npmjs.com/trusted-publishers" rel="nofollow noopener">npm trusted publishing</a></li>
+<li><a href="https://docs.npmjs.com/staged-publishing" rel="nofollow noopener">npm staged publishing</a></li>
+<li><a href="https://pnpm.io/supply-chain-security" rel="nofollow noopener">pnpm: Mitigating supply chain attacks</a></li>
+<li><a href="https://yarnpkg.com/configuration/yarnrc" rel="nofollow noopener">Yarn settings</a></li>
+<li><a href="https://bun.com/docs/runtime/bunfig" rel="nofollow noopener">Bun settings</a></li>
+<li><a href="https://github.com/lirantal/lockfile-lint" rel="nofollow noopener">lockfile-lint</a></li>
+<li><a href="https://docs.github.com/en/code-security/dependabot/working-with-dependabot/dependabot-options-reference" rel="nofollow noopener">Dependabot options</a></li>
+<li><a href="https://attack.mitre.org/techniques/T1195/001/" rel="nofollow noopener">MITRE ATT&amp;CK: Compromise Software Dependencies and Development Tools</a></li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/supply-chain-security">Supply chain security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>securing-npm-installs-against-supply-chain-attacks</code></li>
+<li>MITRE ATT&amp;CK: T1195.001, T1195.002</li>
+<li>NIST CSF: ID.RA-09, PR.PS-05</li>
+<li><a href="/skills/securing-npm-installs-against-supply-chain-attacks/SKILL.md">Markdown file</a></li>
+</ul>
+<p>Made from <a href="https://github.com/lirantal/npm-security-best-practices">npm Security Best Practices</a> by Liran Tal, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/detecting-malicious-npm-packages">Detecting Malicious npm Packages</a></li><li><a href="/wiki/guides/detecting-typosquatting-packages-in-npm-pypi">Detecting Typosquatting Packages in npm and PyPI</a></li><li><a href="/wiki/guides/detecting-supply-chain-attacks-in-ci-cd">Detecting Supply Chain Attacks in CI/CD</a></li><li><a href="/wiki/guides/implementing-supply-chain-security-with-in-toto">Implementing Supply Chain Security with in-toto</a></li><li><a href="/wiki/guides/detecting-dependency-confusion">Detecting Dependency Confusion</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Most skill guides are from <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. The rest are made from <a href="/support#sources">other open projects</a>. risks.dev is an independent project and isn't affiliated with Anthropic or any of them.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>
