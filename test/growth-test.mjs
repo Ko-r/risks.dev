@@ -72,6 +72,13 @@ const today = firstPlaces(index);
 const pushes = (name, tags) => backtest(skill(name, "Find phishing emails.", tags), index, today).pushedOut.some((p) => p.guide === "detecting-phishing-emails");
 check("a guide people can find, and that pushes nobody out, passes", ((r) => r.places.join() === "1,1,1" && !r.pushedOut.length)(backtest(skill("detecting-odd-printers", "Find odd printers."), index, today)));
 check("a guide that takes another's first place is noticed", pushes("filtering-phishing-emails", ["phishing", "emails"]) && pushes("catching-phishing-emails", ["phishing"]) && !pushes("filtering-phishing-emails", ["phishing"]));
+// Nine guides about cloud logs, and one with a word of its own. The more guides use a word, the
+// less it counts, so sharing only common words isn't enough to take that guide's place.
+const cloud = { skills: [...["audit", "backup", "billing", "door", "mail", "printer", "robot", "web", "wifi"].map((w) => skill(`reading-${w}-cloud-logs`, `Read ${w} cloud logs.`, [w, "cloud", "logs"])), skill("tracing-stolen-mail", "MailItemsAccessed in cloud logs.", ["mailitemsaccessed"])] };
+const cloudToday = firstPlaces(cloud);
+const added = [skill("sorting-cloud-logs", "Sort cloud logs.", ["cloud", "logs"]), skill("finding-mailitemsaccessed-in-cloud-logs", "Find it.", ["mailitemsaccessed", "cloud", "logs"])];
+const pushedOutBy = (guide) => backtest(guide, cloud, cloudToday).pushedOut.map((p) => p.guide);
+check("sharing common words pushes nobody out, but sharing the rare one can", !pushedOutBy(added[0]).length && pushedOutBy(added[1]).join() === "tracing-stolen-mail", added.map((g) => pushedOutBy(g).join() || "nobody").join("; "));
 const result = async (guide, gone) => (await examine({ name: about.name, text: guide }, index, today, async () => gone)).look.join("; ");
 const badId = made.text.replaceAll("T1059", "T9999");
 check("made-up technique IDs and dead links are noticed", !(await result(badId, false)) && ((r) => r.includes("T9999") && r.includes("https://example.com/printers"))(await result(badId, true)), await result(badId, false));

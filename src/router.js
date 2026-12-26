@@ -95,15 +95,32 @@ function scoreWord(p, { stem, exact, other, isId }) {
   return other ? Math.max(score, 0.9 * scoreForm(p, other)) : score;
 }
 
-// Score one skill against the query. words: what forms() made of each query word.
-function scoreSkill(skill, words, phrase) {
-  const p = prepare(skill);
-  let score = 0;
-  for (const word of words) score += scoreWord(p, word);
-  // Whole-phrase bonus: the query, verbatim, inside the description or name.
-  // (If it is, its words matched above, so a zero score can skip this slow check.)
-  if (score && phrase.length > 3 && (p.desc.includes(phrase) || p.name.includes(phrase))) score += 8;
-  return score;
+// How much a word counts: in full if only one guide has it, about a tenth if they
+// all do, and nothing if none does. An ID always counts in full.
+const weightOf = ({ isId }, uses, total) => (isId ? 1 : uses && Math.log(1 + total / uses) / Math.log(1 + total));
+
+// Every guide's score for a query. guides: what prepare() made of each skill.
+// words: what forms() made of each query word.
+function scoreAll(guides, words, phrase) {
+  const uses = words.map(() => 0); // how many guides have each word
+  const found = guides.map((p) =>
+    words.map((word, w) => {
+      const score = scoreWord(p, word);
+      if (score) uses[w]++;
+      return score;
+    })
+  );
+  const weights = words.map((word, w) => weightOf(word, uses[w], guides.length));
+  const name = phrase.split(/[^a-z0-9]+/).filter(Boolean).join("-");
+  return guides.map((p, i) => {
+    let score = found[i].reduce((sum, s, w) => sum + s * weights[w], 0);
+    // Whole-phrase bonus: the query, verbatim, inside the description or name.
+    // (If it is, its words matched above, so a zero score can skip this slow check.)
+    if (score && phrase.length > 3 && (p.desc.includes(phrase) || p.name.includes(phrase))) score += 8;
+    // Someone who types a guide's name wants that guide, not one with a longer name.
+    if (p.name === name) score += 50;
+    return score;
+  });
 }
 
 export const DEFAULT_LIMIT = 8;
@@ -129,9 +146,9 @@ export function searchSkills(index, query, { limit, subdomain } = {}) {
     // No usable query: return the pool head (useful with a subdomain filter).
     return pool.slice(0, max).map((sk) => ({ ...sk, score: 0 }));
   }
-  const words = tokens.slice(0, MAX_WORDS).map(forms);
+  const scores = scoreAll(pool.map(prepare), tokens.slice(0, MAX_WORDS).map(forms), phrase);
   const scored = pool
-    .map((sk) => ({ sk, score: scoreSkill(sk, words, phrase) }))
+    .map((sk, i) => ({ sk, score: scores[i] }))
     .filter((x) => x.score > 0)
     .sort((a, b) => b.score - a.score)
     .slice(0, max);

@@ -27,11 +27,13 @@ export function backtest(guide, index, today) {
   const without = index.skills.filter((s) => s.name !== guide.name);
   const withIt = { skills: [...without, guide].sort((a, b) => (a.name < b.name ? -1 : 1)) };
   const places = searchesFor(guide).map((search) => searchSkills(withIt, search, { limit: 25 }).findIndex((s) => s.name === guide.name) + 1);
+  // In a library of one, every word counts in full. So this is the most the new guide could
+  // ever score, and only if that's enough to come first is the slower, real search needed.
   const alone = { skills: [guide] };
   const pushedOut = today.filter(({ guide: own, search, first, score }) => {
     if (own !== first || own === guide.name) return false;
-    const mine = searchSkills(alone, search)[0]?.score ?? 0;
-    return mine > score || (mine === score && guide.name < own); // equal scores are shown in name order
+    const most = searchSkills(alone, search)[0]?.score ?? 0;
+    return most >= score && searchSkills(withIt, search, { limit: 1 })[0].name !== own;
   });
   return { places, pushedOut };
 }

@@ -5,7 +5,9 @@
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
+import { defenseIndex } from "../src/defense.js";
 import { FULL_NOTE, handleMessage, instructionsFor, SERVER_INFO } from "../src/mcp.js";
+import { searchSkills } from "../src/router.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const lib = process.argv[2] || join(here, "..", "public");
@@ -84,6 +86,36 @@ check("an ID in a question puts every guide with that ID first",
   byId.size > 0 && byId.size < 5 && namesIn(t).slice(0, byId.size).every((n) => byId.has(n)), t.slice(0, 200));
 check("a full stop after a word doesn't hide it", namesIn(await search("harden containers."))[0] === namesIn(await search("harden containers"))[0]);
 check("search understands a plain question", namesIn(await search("How should we respond to a ransomware incident?"))[0] === "performing-ransomware-response");
+
+// search: the fewer guides use a word, the more it counts
+const first = (query, library = index) => searchSkills(library, query, { limit: 1 })[0]?.name;
+const made = (name, description, tags, more = {}) => ({ name, description, subdomain: "soc-operations", tags, ...more });
+const small = { skills: [
+  ...["badge", "cloud", "disk", "door", "phone", "printer", "robot", "web", "wifi"].map((w) => made(`${w}-investigation`, `Steps for a ${w} investigation.`, [w], { mitre_attack: ["T1078"] })),
+  made("reading-mailbox-logs", "What MailItemsAccessed means for a mailbox.", ["mailbox", "mailitemsaccessed"]),
+] };
+check("a rare word beats a common one", first("MailItemsAccessed investigation", small) === "reading-mailbox-logs", first("MailItemsAccessed investigation", small));
+check("a word no guide uses doesn't get in the way", first("zzzqqq MailItemsAccessed investigation", small) === "reading-mailbox-logs", first("zzzqqq MailItemsAccessed investigation", small));
+check("an ID counts in full, however common it is", first("T1078 mailbox", small)?.endsWith("-investigation"), first("T1078 mailbox", small));
+check("a rare word finds its guide in the real library", first("MailItemsAccessed investigation") === "investigating-compromised-microsoft-365-mailboxes-with-kql", first("MailItemsAccessed investigation"));
+
+// search: a guide's own name finds that guide
+const nested = { skills: [made("a-disk-forensics-plan", "Disk forensics, step by step.", ["disk", "forensics"]), made("disk-forensics", "Look at it.", [])] };
+const typed = ["disk-forensics", "Disk Forensics", "disk forensics."].filter((q) => first(q, nested) !== "disk-forensics");
+check("a name can be typed with hyphens, spaces or a full stop", !typed.length, typed.join(", "));
+const lost = index.skills.filter(({ name }) => first(name.replaceAll("-", " ")) !== name).map((s) => s.name);
+check("every guide comes first for its own name", !lost.length, lost.join(", "));
+
+// search: the example questions on the /defense page find these guides
+const examples = {
+  "Find a guide for investigating suspicious Kubernetes audit logs.": "analyzing-kubernetes-audit-logs",
+  "How should I prepare for a CMMC Level 2 assessment?": "achieving-cmmc-level-2-compliance",
+  "Find a guide for hardening our Docker containers.": "hardening-docker-containers-for-production",
+  "Walk me through responding to a ransomware incident.": "performing-ransomware-response",
+};
+const defensePage = await project("public/defense.html");
+const wrong = Object.keys(examples).filter((q) => !defensePage.includes(q) || first(q, defenseIndex) !== examples[q]);
+check("the example questions on /defense find the right guides", !wrong.length, wrong.join(" "));
 
 // input that can't work gets a message that says what to change
 const tool = async (name, args) => (await call({ jsonrpc: "2.0", id: 9, method: "tools/call", params: { name, arguments: args } })).result;
