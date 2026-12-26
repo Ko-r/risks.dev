@@ -30,6 +30,9 @@
 <h1>Securing Kubernetes on Cloud</h1>
 <p class="lead">Hardens managed Kubernetes clusters on EKS, AKS, and GKE by implementing Pod Security Standards, network policies, workload identity (IRSA for EKS, Workload Identity for GKE, Managed Identities for AKS), RBAC scoping, image admission controls, and runtime security monitoring. Use when deploying a new managed Kubernetes cluster with security requirements or hardening an existing EKS, AKS, or GKE cluster after an audit or pentest finding.</p>
 <details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 26, 2026: replaced Kyverno policies of a type that Kyverno 1.20 no longer runs; pointed to guides that exist here instead of ones that don&#39;t.</p>
+</blockquote>
 <h2 id="s-when-to-use">When to Use</h2>
 <ul>
 <li>When deploying new managed Kubernetes clusters in production with security requirements</li>
@@ -38,7 +41,7 @@
 <li>When enforcing pod security policies across namespaces to prevent container escapes</li>
 <li>When integrating runtime security monitoring for detecting container-level threats</li>
 </ul>
-<p><strong>Do not use</strong> for non-Kubernetes container deployments like ECS Fargate or Azure Container Instances, for application-level security within containers (see securing-serverless-functions), or for CI/CD pipeline security (see implementing-cloud-devsecops).</p>
+<p><strong>Do not use</strong> for non-Kubernetes container deployments like ECS Fargate or Azure Container Instances, for application-level security within containers (see securing-serverless-functions), or for CI/CD pipeline security (see implementing-devsecops-security-scanning).</p>
 <h2 id="s-prerequisites">Prerequisites</h2>
 <ul>
 <li>Managed Kubernetes cluster provisioned on EKS, AKS, or GKE with admin access</li>
@@ -224,45 +227,54 @@ roleRef:
   apiGroup: rbac.authorization.k8s.io</code></pre>
 <h3 id="s-step-5-deploy-image-admission-controls">Step 5: Deploy Image Admission Controls</h3>
 <p>Use admission controllers to enforce that only signed images from trusted registries are deployed. Implement OPA/Gatekeeper or Kyverno for policy enforcement.</p>
-<pre tabindex="0"><code># Kyverno policy: require images from approved registries
-apiVersion: kyverno.io/v1
-kind: ClusterPolicy
+<pre tabindex="0"><code># Kyverno policy: require images from approved registries.
+# Start with Audit, fix what it reports, then change it to Deny.
+apiVersion: policies.kyverno.io/v1
+kind: ValidatingPolicy
 metadata:
   name: restrict-image-registries
 spec:
-  validationFailureAction: Enforce
-  rules:
-    - name: validate-registries
-      match:
-        any:
-          - resources:
-              kinds: [&quot;Pod&quot;]
-      validate:
-        message: &quot;Images must come from approved registries&quot;
-        pattern:
-          spec:
-            containers:
-              - image: &quot;123456789012.dkr.ecr.us-east-1.amazonaws.com/* | gcr.io/my-gcp-project/*&quot;
+  validationActions: [Audit]
+  matchConstraints:
+    resourceRules:
+    - apiGroups: [&quot;&quot;]
+      apiVersions: [&quot;v1&quot;]
+      operations: [&quot;CREATE&quot;, &quot;UPDATE&quot;]
+      resources: [&quot;pods&quot;, &quot;pods/ephemeralcontainers&quot;]
+  variables:
+  - name: allContainers
+    expression: &gt;-
+      object.spec.containers + object.spec.?initContainers.orValue([]) +
+      object.spec.?ephemeralContainers.orValue([])
+  validations:
+  - message: Images must come from approved registries.
+    expression: &gt;-
+      variables.allContainers.all(container,
+        container.image.startsWith('123456789012.dkr.ecr.us-east-1.amazonaws.com/') ||
+        container.image.startsWith('gcr.io/my-gcp-project/'))
 ---
 # Kyverno policy: require image digest (no mutable tags)
-apiVersion: kyverno.io/v1
-kind: ClusterPolicy
+apiVersion: policies.kyverno.io/v1
+kind: ValidatingPolicy
 metadata:
   name: require-image-digest
 spec:
-  validationFailureAction: Enforce
-  rules:
-    - name: require-digest
-      match:
-        any:
-          - resources:
-              kinds: [&quot;Pod&quot;]
-      validate:
-        message: &quot;Images must use digest references, not tags&quot;
-        pattern:
-          spec:
-            containers:
-              - image: &quot;*@sha256:*&quot;</code></pre>
+  validationActions: [Audit]
+  matchConstraints:
+    resourceRules:
+    - apiGroups: [&quot;&quot;]
+      apiVersions: [&quot;v1&quot;]
+      operations: [&quot;CREATE&quot;, &quot;UPDATE&quot;]
+      resources: [&quot;pods&quot;, &quot;pods/ephemeralcontainers&quot;]
+  variables:
+  - name: allContainers
+    expression: &gt;-
+      object.spec.containers + object.spec.?initContainers.orValue([]) +
+      object.spec.?ephemeralContainers.orValue([])
+  validations:
+  - message: Images must use digest references, not tags.
+    expression: &gt;-
+      variables.allContainers.all(container, container.image.contains('@sha256:'))</code></pre>
 <h3 id="s-step-6-enable-runtime-security-monitoring">Step 6: Enable Runtime Security Monitoring</h3>
 <p>Deploy runtime security tools to detect anomalous behavior inside containers including process execution, file system modifications, and network connections.</p>
 <pre tabindex="0"><code># Deploy Falco for runtime threat detection
@@ -328,7 +340,7 @@ kubectl logs -l app=kube-bench</code></pre>
 <li>Isolate the affected pod by applying a deny-all network policy targeting its labels</li>
 <li>Capture the container image digest and scan it with Trivy to identify the embedded binary</li>
 <li>Review Kubernetes audit logs to identify who deployed the compromised image and when</li>
-<li>Deploy Kyverno ClusterPolicy requiring images from approved private registries only</li>
+<li>Deploy a Kyverno policy requiring images from approved private registries only (see enforcing-kubernetes-policies-with-kyverno)</li>
 <li>Enable image digest pinning to prevent tag mutation attacks</li>
 <li>Deploy Falco with rules detecting crypto mining process signatures (/usr/bin/xmrig, stratum+tcp connections)</li>
 </ol>

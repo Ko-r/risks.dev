@@ -28,6 +28,8 @@ mitre_attack:
 ---
 # Scanning Infrastructure with Nessus
 
+> **Note from risks.dev:** We changed this guide on December 26, 2026: pointed to guides that exist here instead of ones that don't.
+
 ## Overview
 Tenable Nessus is the industry-leading vulnerability scanner used to identify security weaknesses across network infrastructure including servers, workstations, network devices, and operating systems. This skill covers configuring scan policies, running authenticated and unauthenticated scans, interpreting results, and integrating Nessus into continuous vulnerability management workflows.
 
@@ -176,5 +178,5 @@ curl -k -X POST "https://localhost:8834/scans/<SCAN_ID>/export" \
 ## Related Skills
 - performing-authenticated-vulnerability-scan
 - prioritizing-vulnerabilities-with-cvss-scoring
-- implementing-continuous-vulnerability-monitoring
-- performing-network-vulnerability-assessment
+- building-vulnerability-scanning-workflow
+- performing-agentless-vulnerability-scanning

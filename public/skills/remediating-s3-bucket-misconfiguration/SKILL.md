@@ -28,7 +28,7 @@ mitre_attack:
 
 # Remediating S3 Bucket Misconfiguration
 
-> **Note from risks.dev:** We changed this guide on December 19, 2026: corrected AWS options that would be rejected.
+> **Note from risks.dev:** We changed this guide on December 26, 2026: corrected AWS options that would be rejected; pointed to guides that exist here instead of ones that don't.
 
 ## When to Use
 
@@ -38,7 +38,7 @@ mitre_attack:
 - When responding to a data exposure incident involving publicly accessible S3 objects
 - When establishing preventive controls for new S3 bucket creation across an AWS Organization
 
-**Do not use** for Azure Blob Storage or GCP Cloud Storage misconfigurations, for S3 data classification (see implementing-cloud-dlp-policy), or for S3 access pattern analysis unrelated to security.
+**Do not use** for Azure Blob Storage or GCP Cloud Storage misconfigurations, for S3 data classification (see implementing-cloud-dlp-for-data-protection), or for S3 access pattern analysis unrelated to security.
 
 ## Prerequisites
 

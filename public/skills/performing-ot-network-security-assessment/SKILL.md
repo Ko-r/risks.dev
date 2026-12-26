@@ -29,6 +29,8 @@ mitre_attack:
 
 # Performing OT Network Security Assessment
 
+> **Note from risks.dev:** We changed this guide on December 26, 2026: pointed to guides that exist here instead of ones that don't.
+
 ## When to Use
 
 - When conducting an initial security baseline of an OT/ICS environment for a new client
@@ -37,7 +39,7 @@ mitre_attack:
 - When assessing risk following a merger or acquisition involving industrial facilities
 - When investigating whether an OT network has been compromised or has unmonitored pathways to corporate IT
 
-**Do not use** for IT-only network assessments without OT components, for application-layer vulnerability scanning of IT web applications (see performing-web-app-penetration-test), or for active exploitation of live OT systems without explicit authorization and safety controls in place.
+**Do not use** for IT-only network assessments without OT components, for application-layer vulnerability scanning of IT web applications (see integrating-dast-with-owasp-zap-in-pipeline), or for active exploitation of live OT systems without explicit authorization and safety controls in place.
 
 ## Prerequisites
 

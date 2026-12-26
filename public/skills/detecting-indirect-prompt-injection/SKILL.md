@@ -26,7 +26,7 @@ atlas_techniques:
 ---
 # Detecting Indirect Prompt Injection
 
-> **Note from risks.dev:** We changed this guide on December 25, 2026: wrote five invisible characters in a code sample as visible codes.
+> **Note from risks.dev:** We changed this guide on December 26, 2026: wrote five invisible characters in a code sample as visible codes; updated MITRE ATLAS IDs and names that MITRE has replaced.
 
 > **Authorized-use-only notice:** Scripts in this skill scan untrusted content for injection payloads and run detector models. Run scanning only on data you are authorized to process, and treat any extracted payloads as live untrusted input — never paste them back into a privileged LLM context.
 
@@ -82,8 +82,8 @@ pip install beautifulsoup4 pypdf pillow pytesseract
 |----|---------------|-----------|
 | AML.T0051.001 | LLM Prompt Injection: Indirect | The exact technique this skill detects and mitigates |
 | AML.T0051 | LLM Prompt Injection | Parent technique covering all prompt-injection variants |
-| AML.T0057 | LLM Data Leakage | Common objective of an indirect injection that this detection prevents |
-| AML.T0053 | LLM Plugin Compromise | Injected instructions frequently target the agent's tools/plugins |
+| AML.T0085.002 | Data from AI Services: Conversation Context and Memory | Common objective of an indirect injection that this detection prevents |
+| AML.T0053 | AI Agent Tool Invocation | Injected instructions frequently target the agent's tools/plugins |
 
 ## Workflow
 

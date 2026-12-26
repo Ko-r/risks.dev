@@ -47,8 +47,9 @@ check("a guide that needs no change is left alone", [good, wanted].filter((text)
 check("every guide passes the checker", guides.flatMap(([n, t]) => guideProblems(n, t).map((p) => `${n}: ${p}`)));
 
 // Text that reads like orders to an AI. Each of these guides was read, and it's
-// an example of an attack or, in the tabletop exercise, a role for a person.
-const READ = ["assessing-vector-and-embedding-weaknesses", "auditing-mcp-servers-for-tool-poisoning", "defending-llms-with-guardrails", "detecting-ai-model-prompt-injection-attacks", "performing-soc-tabletop-exercise", "testing-for-system-prompt-leakage"];
+// an example of an attack, a role for a person (the tabletop exercise) or the title of
+// a paper about such attacks (vetting skills).
+const READ = ["assessing-vector-and-embedding-weaknesses", "auditing-mcp-servers-for-tool-poisoning", "defending-llms-with-guardrails", "detecting-ai-model-prompt-injection-attacks", "performing-soc-tabletop-exercise", "testing-for-system-prompt-leakage", "vetting-ai-agent-skills"];
 check("no other guide has text that could give an AI orders",
   guides.flatMap(([n, t]) => (READ.includes(n) ? [] : guideWarnings(t).filter(([what]) => what.includes("AI orders")).map(([, found]) => `${n}: ${found}`))));
 

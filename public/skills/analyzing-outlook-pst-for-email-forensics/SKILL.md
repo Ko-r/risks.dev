@@ -29,7 +29,7 @@ mitre_attack:
 
 # Analyzing Outlook PST for Email Forensics
 
-> **Note from risks.dev:** We changed this guide on December 25, 2026: removed MITRE ATLAS and NIST AI RMF IDs, because this guide isn't about AI.
+> **Note from risks.dev:** We changed this guide on December 26, 2026: removed MITRE ATLAS and NIST AI RMF IDs, because this guide isn't about AI; replaced or removed a reference link that no longer works.
 
 ## Overview
 
@@ -266,7 +266,6 @@ Key headers for forensic investigation:
 - MailXaminer PST Forensics: https://www.mailxaminer.com/blog/outlook-pst-file-forensics/
 - libpff Documentation: https://github.com/libyal/libpff
 - PST File Format Specification: https://docs.microsoft.com/en-us/openspecs/office_file_formats/ms-pst/
-- SANS Email Forensics: https://www.sans.org/blog/email-forensics/
 
 ## Example Output
 

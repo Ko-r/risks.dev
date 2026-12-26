@@ -30,7 +30,7 @@ mitre_attack:
 ---
 # Implementing Rapid7 InsightVM for Scanning
 
-> **Note from risks.dev:** We changed this guide on December 19, 2026: moved the Linux and macOS commands out of the PowerShell example; added imports that a Python sample needs to run.
+> **Note from risks.dev:** We changed this guide on December 26, 2026: moved the Linux and macOS commands out of the PowerShell example; added imports that a Python sample needs to run; pointed to guides that exist here instead of ones that don't.
 
 ## Overview
 Rapid7 InsightVM (formerly Nexpose) is an enterprise vulnerability management platform that combines on-premises scanning via Security Console and Scan Engines with cloud-based analytics through the Insight Platform. InsightVM leverages Rapid7's vulnerability research library, Metasploit exploit knowledge, global attacker behavior data, internet-wide scanning telemetry, and real-time reporting to provide comprehensive vulnerability visibility. This skill covers deploying the Security Console, configuring Scan Engines, setting up scan templates, credentialed scanning, and integrating with the Insight Agent for continuous assessment.
@@ -367,6 +367,6 @@ for site in sites:
 
 ## Related Skills
 - performing-agentless-vulnerability-scanning
-- building-vulnerability-data-pipeline-with-api
-- implementing-wazuh-for-vulnerability-detection
-- performing-remediation-validation-scanning
+- building-vulnerability-scanning-workflow
+- implementing-endpoint-detection-with-wazuh
+- performing-authenticated-vulnerability-scan

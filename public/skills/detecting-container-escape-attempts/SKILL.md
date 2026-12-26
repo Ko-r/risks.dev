@@ -41,7 +41,7 @@ mitre_attack:
 ---
 # Detecting Container Escape Attempts
 
-> **Note from risks.dev:** We changed this guide on December 19, 2026: installs now use fixed versions and check downloads before running them.
+> **Note from risks.dev:** We changed this guide on December 26, 2026: installs now use fixed versions and check downloads before running them; replaced or removed a reference link that no longer works.
 
 ## Overview
 
@@ -330,6 +330,6 @@ ausearch -k container_escape --interpret
 ## References
 
 - [Falco Runtime Security](https://falco.org/docs/)
-- [Container Escape Techniques - HackTricks](https://book.hacktricks.xyz/linux-hardening/privilege-escalation/docker-security/docker-breakout-privilege-escalation)
+- [Container Security - HackTricks](https://hacktricks.wiki/en/linux-hardening/containers-namespaces/container-security/index.html)
 - [MITRE ATT&CK T1611 - Escape to Host](https://attack.mitre.org/techniques/T1611/)
 - [Sysdig Container Security](https://sysdig.com/products/secure/)

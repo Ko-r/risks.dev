@@ -27,6 +27,8 @@ mitre_attack:
 ---
 # Implementing Patch Management Workflow
 
+> **Note from risks.dev:** We changed this guide on December 26, 2026: pointed to guides that exist here instead of ones that don't.
+
 ## Overview
 Patch management is the systematic process of identifying, testing, deploying, and verifying software updates to remediate vulnerabilities across an organization's IT infrastructure. An effective patch management workflow reduces the attack surface while minimizing operational disruption through structured testing, approval gates, and phased rollouts.
 
@@ -318,4 +320,4 @@ curl -k -X POST "https://nessus:8834/scans/$VERIFY_SCAN_ID/launch" \
 ## Related Skills
 - prioritizing-vulnerabilities-with-cvss-scoring
 - implementing-vulnerability-remediation-sla
-- implementing-continuous-vulnerability-monitoring
+- building-vulnerability-scanning-workflow

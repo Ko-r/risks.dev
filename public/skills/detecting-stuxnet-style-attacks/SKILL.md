@@ -22,15 +22,15 @@ nist_csf:
 - ID.AM-05
 - GV.OC-02
 mitre_attack:
-- T0853
+- T0889
 - T0831
 - T0809
-- T0807
+- T0843
 ---
 
 # Detecting Stuxnet-Style Attacks
 
-> **Note from risks.dev:** We changed this guide on December 19, 2026: updated MITRE ATT&CK IDs that MITRE has replaced.
+> **Note from risks.dev:** We changed this guide on December 26, 2026: updated MITRE ATT&CK IDs that MITRE has replaced; replaced three MITRE ATT&CK IDs that MITRE has withdrawn.
 
 ## When to Use
 
@@ -100,7 +100,7 @@ attack_chain:
 
   stage_4_plc_logic_modification:
     technique: "Injecting malicious OB/FC blocks into PLC program"
-    mitre_ics: "T1693.002 - Module Firmware / T0833 - Modify Control Logic"
+    mitre_ics: "T1693.002 - Module Firmware / T0889 - Modify Program"
     detection:
       - "PLC logic integrity comparison against known-good baseline"
       - "S7comm upload/download traffic from unauthorized sources"
@@ -218,7 +218,7 @@ class PLCIntegrityMonitor:
                     ),
                     baseline_value="Block does not exist in baseline",
                     current_value=f"{key}: {block.size_bytes} bytes, checksum {block.checksum}",
-                    mitre_technique="T1693.002 - Module Firmware / T0833 - Modify Control Logic",
+                    mitre_technique="T1693.002 - Module Firmware / T0889 - Modify Program",
                 ))
                 self.alert_counter += 1
 
@@ -235,7 +235,7 @@ class PLCIntegrityMonitor:
                     description=f"Program block {key} removed from PLC",
                     baseline_value=f"{key}: {baseline_blocks[key].size_bytes} bytes",
                     current_value="Block not found",
-                    mitre_technique="T0833 - Modify Control Logic",
+                    mitre_technique="T0889 - Modify Program",
                 ))
                 self.alert_counter += 1
 
@@ -259,7 +259,7 @@ class PLCIntegrityMonitor:
                         ),
                         baseline_value=f"Checksum: {baseline_block.checksum}, Size: {baseline_block.size_bytes}",
                         current_value=f"Checksum: {current_block.checksum}, Size: {current_block.size_bytes}",
-                        mitre_technique="T0833 - Modify Control Logic",
+                        mitre_technique="T0889 - Modify Program",
                     ))
                     self.alert_counter += 1
 
@@ -275,7 +275,7 @@ class PLCIntegrityMonitor:
                 description=f"Total block count changed from {baseline['total_blocks']} to {len(current_blocks)}",
                 baseline_value=str(baseline["total_blocks"]),
                 current_value=str(len(current_blocks)),
-                mitre_technique="T0833 - Modify Control Logic",
+                mitre_technique="T0889 - Modify Program",
             ))
             self.alert_counter += 1
 

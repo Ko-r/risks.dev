@@ -27,6 +27,8 @@ mitre_attack:
 ---
 # Building Threat Intelligence Platform
 
+> **Note from risks.dev:** We changed this guide on December 26, 2026: removed two feed numbers that differ from one MISP server to the next.
+
 ## Overview
 
 Building a Threat Intelligence Platform (TIP) involves deploying and integrating multiple CTI tools into a unified system for collecting, analyzing, enriching, and disseminating threat intelligence. This skill covers designing TIP architecture using open-source tools (MISP, OpenCTI, TheHive, Cortex), configuring feed ingestion pipelines, establishing enrichment workflows, implementing STIX/TAXII interoperability, and building analyst dashboards for CTI operations.
@@ -174,8 +176,8 @@ class TIPFeedManager:
         osint_feeds = [
             {"name": "CIRCL OSINT", "id": 1},
             {"name": "Botvrij.eu", "id": 2},
-            {"name": "abuse.ch URLhaus", "id": 5},
-            {"name": "abuse.ch Feodo Tracker", "id": 6},
+            # Add others with the ID your own MISP shows. URLhaus also needs a free
+            # Auth-Key from https://auth.abuse.ch/ since October 2026.
         ]
         for feed in osint_feeds:
             try:

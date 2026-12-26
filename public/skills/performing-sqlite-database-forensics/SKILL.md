@@ -36,6 +36,8 @@ mitre_attack:
 
 # Performing SQLite Database Forensics
 
+> **Note from risks.dev:** We changed this guide on December 26, 2026: replaced or removed a reference link that no longer works.
+
 ## Overview
 
 SQLite is the most widely deployed database engine in the world, used by virtually every mobile application, web browser, and many desktop applications to store user data. In digital forensics, SQLite databases are critical evidence sources containing browser history, messaging records, call logs, GPS locations, application preferences, and cached content. Forensic analysis goes beyond simple SQL queries to examine the internal B-tree page structures, freelist pages containing deleted records, Write-Ahead Log (WAL) files preserving transaction history, and unallocated space within database pages where recoverable data may persist after deletion.
@@ -296,7 +298,7 @@ def decode_mozilla_timestamp(moz_ts: int) -> datetime:
 
 - SQLite File Format: https://www.sqlite.org/fileformat2.html
 - Belkasoft SQLite Analysis: https://belkasoft.com/sqlite-analysis
-- Spyder Forensics SQLite Training: https://www.spyderforensics.com/sqlite-forensic-fundamentals-2025/
+- Spyder Forensics SQLite Training: https://www.spyderforensics.com/training/
 - Forensic Analysis of Damaged SQLite Databases: https://www.forensicfocus.com/articles/forensic-analysis-of-damaged-sqlite-databases/
 
 ## Example Output

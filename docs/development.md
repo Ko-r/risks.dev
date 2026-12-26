@@ -45,7 +45,7 @@ src/                  the Worker
 public/               what the site serves
   skills/             the guides, one SKILL.md each
   wiki/, *.html       pages made by the build
-scripts/              the build, the daily checkup and the registry listing
+scripts/              the build, the daily checkup, the audit and the registry listing
   corrections/        our corrections to the original library's guides
 growth/               finds and tests new guides (see growing.md)
 dashboard/            a private status page
@@ -101,6 +101,14 @@ To require a token on the MCP servers, run `npx wrangler secret put API_TOKEN`. 
    ```
 
 5. Make a tag and a release on GitHub.
+
+## Audit the guides
+
+`npm run audit` reads every guide and reports code that can't be parsed, dead links, MITRE and NIST IDs that were replaced, commands and standards that are out of date, mentions of guides that don't exist, and missing credits. It only reads code and never runs it.
+
+The report is `dashboard/output/audit.md`. Each finding is marked NEW or KNOWN. Fix the real ones, then run `npm run audit -- --accept` to remember the rest as known, in `scripts/audit-known.json`. Without network, use `npm run audit -- --offline`.
+
+It can't tell whether a step is right, and it doesn't check Splunk or KQL searches.
 
 ## Checks that run by themselves
 

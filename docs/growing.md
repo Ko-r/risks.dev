@@ -48,7 +48,7 @@ Only use a project whose license lets us share its work with credit, such as Apa
 1. Choose what our library doesn't have yet, and write one guide in your own words around it.
 2. Read all of what you use. Check every command, field and tool name against the maker's current documentation, because other projects have mistakes too.
 3. Put a note at the top that says where it's from, what you changed and what you couldn't test.
-4. Add the project to `growth/sources.json` and `NOTICE`. For MIT and BSD, the whole license also goes at the end of the guide.
+4. Add the project to `growth/sources.json`, `NOTICE` and the tables in `README.md`. For MIT and BSD, the whole license also goes at the end of the guide. For CC BY 4.0, a link to the license is enough.
 5. Follow steps 4 and 5 of "Add a guide".
 
 A guide about another company's MCP server is for people who already use it. It says which tools change things and that a person has to approve those. It never tells an AI to connect to anything.

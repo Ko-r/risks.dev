@@ -33,6 +33,8 @@ mitre_attack:
 ---
 # Implementing Threat Intelligence Lifecycle Management
 
+> **Note from risks.dev:** We changed this guide on December 26, 2026: abuse.ch now needs a free key for this data, so the example sends one.
+
 ## Overview
 
 The threat intelligence lifecycle is a structured, iterative process for transforming raw data into actionable intelligence. Based on the intelligence cycle used by military and government agencies, it comprises six phases: Direction (requirements gathering), Collection (data acquisition), Processing (normalization and deduplication), Analysis (contextualization and assessment), Dissemination (distribution to stakeholders), and Feedback (evaluation and refinement). This skill covers building each phase with tooling, metrics, and integration points for a mature CTI program.
@@ -49,6 +51,7 @@ The threat intelligence lifecycle is a structured, iterative process for transfo
 
 - Python 3.9+ with `pymisp`, `stix2`, `requests`, `pandas` libraries
 - MISP or OpenCTI as threat intelligence platform
+- Free abuse.ch Auth-Key from https://auth.abuse.ch/ for MalwareBazaar
 - Ticketing system (Jira, ServiceNow) for requirements management
 - SIEM integration (Splunk, Elastic) for indicator operationalization
 - Understanding of intelligence analysis techniques (ACH, Diamond Model)
@@ -202,10 +205,11 @@ class CollectionPipeline:
             return pulses
         return []
 
-    def collect_abuse_ch(self):
+    def collect_abuse_ch(self, auth_key):
         """Collect recent malware samples from MalwareBazaar."""
         url = "https://mb-api.abuse.ch/api/v1/"
-        resp = requests.post(url, data={"query": "get_recent", "selector": "time"}, timeout=30)
+        resp = requests.post(url, headers={"Auth-Key": auth_key},
+                             data={"query": "get_recent", "selector": "time"}, timeout=30)
         if resp.status_code == 200:
             data = resp.json().get("data", [])
             self.collected_data.append({
@@ -231,7 +235,7 @@ class CollectionPipeline:
 
 pipeline = CollectionPipeline({})
 pipeline.collect_cisa_kev()
-pipeline.collect_abuse_ch()
+pipeline.collect_abuse_ch("YOUR_ABUSE_CH_KEY")
 print(json.dumps(pipeline.get_collection_summary(), indent=2))
 ```
 

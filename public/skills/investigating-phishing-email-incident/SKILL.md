@@ -62,7 +62,7 @@ nist_csf:
 ---
 # Investigating Phishing Email Incident
 
-> **Note from risks.dev:** We changed this guide on December 19, 2026: replaced Microsoft's retired AzureAD and MSOnline commands with Microsoft Graph PowerShell; updated MITRE ATT&CK IDs that MITRE has replaced.
+> **Note from risks.dev:** We changed this guide on December 26, 2026: replaced Microsoft's retired AzureAD and MSOnline commands with Microsoft Graph PowerShell; updated MITRE ATT&CK IDs that MITRE has replaced; abuse.ch now needs a free key for this data, so the example sends one.
 
 ## When to Use
 
@@ -81,6 +81,7 @@ Use this skill when:
 - Sandbox access (Any.Run, Joe Sandbox, or Hybrid Analysis) for URL/attachment detonation
 - Microsoft Graph API or Exchange Admin Center for email search and purge operations
 - URLScan.io and VirusTotal API keys
+- Free abuse.ch Auth-Key from https://auth.abuse.ch/ for MalwareBazaar lookups
 
 ## Workflow
 
@@ -147,6 +148,7 @@ client.close()
 
 ```python
 import hashlib
+import requests
 
 # Calculate file hashes
 with open("attachment.docx", "rb") as f:
@@ -157,9 +159,10 @@ with open("attachment.docx", "rb") as f:
 print(f"MD5: {md5}")
 print(f"SHA256: {sha256}")
 
-# Submit to MalwareBazaar for lookup
+# Look the hash up in MalwareBazaar
 response = requests.post(
     "https://mb-api.abuse.ch/api/v1/",
+    headers={"Auth-Key": "YOUR_ABUSE_CH_KEY"},
     data={"query": "get_info", "hash": sha256}
 )
 print(response.json()["query_status"])

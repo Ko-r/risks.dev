@@ -38,7 +38,7 @@ mitre_attack:
 
 # Hunting for Beaconing with Frequency Analysis
 
-> **Note from risks.dev:** We changed this guide on December 20, 2026: rewrote a Sigma rule in the current correlation format, because current Sigma tools reject the old one.
+> **Note from risks.dev:** We changed this guide on December 26, 2026: rewrote a Sigma rule in the current correlation format, because current Sigma tools reject the old one; corrected a KQL query.
 
 ## When to Use
 
@@ -122,8 +122,9 @@ DeviceNetworkEvents
 | summarize ConnectionTimes=make_list(Timestamp), Count=count() by DeviceName, RemoteIP, RemoteUrl
 | where Count > 50
 | extend Intervals = array_sort_asc(ConnectionTimes)
-| mv-apply Intervals on (
-    extend NextTime = next(Intervals)
+| mv-apply Intervals to typeof(datetime) on (
+    order by Intervals asc
+    | extend NextTime = next(Intervals)
     | where isnotempty(NextTime)
     | extend IntervalSec = datetime_diff('second', NextTime, Intervals)
     | summarize AvgInterval=avg(IntervalSec), StdDev=stdev(IntervalSec)

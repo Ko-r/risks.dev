@@ -26,7 +26,7 @@ mitre_attack:
 
 # Implementing Zero Trust in Cloud
 
-> **Note from risks.dev:** We changed this guide on December 19, 2026: replaced cloud commands and options that don't exist or would be rejected.
+> **Note from risks.dev:** We changed this guide on December 26, 2026: replaced cloud commands and options that don't exist or would be rejected; pointed to guides that exist here instead of ones that don't.
 
 ## When to Use
 
@@ -36,7 +36,7 @@ mitre_attack:
 - When designing micro-segmentation strategies for multi-cloud workloads
 - When regulatory requirements mandate zero trust architecture adoption (federal mandates, NIST guidelines)
 
-**Do not use** for simple VPN replacement without broader architectural changes, for network firewall rule management alone (see implementing-cloud-network-segmentation), or for identity provider initial setup (see managing-cloud-identity-with-okta).
+**Do not use** for simple VPN replacement without broader architectural changes, for network firewall rule management alone (see implementing-gcp-vpc-firewall-rules), or for identity provider initial setup (see managing-cloud-identity-with-okta).
 
 ## Prerequisites
 

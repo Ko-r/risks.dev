@@ -33,6 +33,8 @@ mitre_attack:
 
 # Implementing API Security Testing with 42Crunch
 
+> **Note from risks.dev:** We changed this guide on December 26, 2026: replaced or removed a reference link that no longer works.
+
 ## Overview
 
 42Crunch is an API security platform that combines Shift-Left security testing with Shield-Right runtime protection. It provides API Audit for static security analysis of OpenAPI definitions, API Conformance Scan for dynamic vulnerability detection, and API Protect for real-time threat prevention. The platform integrates into CI/CD pipelines and IDEs to identify OWASP API Security Top 10 vulnerabilities before and after deployment.
@@ -357,7 +359,7 @@ When 42Crunch identifies issues, follow this remediation process:
 
 ## References
 
-- 42Crunch API Security Platform: https://42crunch.com/api-security-platform/
+- 42Crunch documentation: https://docs.42crunch.com/latest/
 - 42Crunch Documentation: https://docs.42crunch.com/
 - Microsoft Defender for Cloud 42Crunch Integration: https://learn.microsoft.com/en-us/azure/defender-for-cloud/onboarding-guide-42crunch
 - OWASP API Security Top 10 2023: https://owasp.org/API-Security/editions/2023/en/0x00-header/

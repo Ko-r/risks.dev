@@ -28,7 +28,7 @@ mitre_attack:
 ---
 # Building Threat Intelligence Feed Integration
 
-> **Note from risks.dev:** We changed this guide on December 19, 2026: added imports that a Python sample needs to run.
+> **Note from risks.dev:** We changed this guide on December 26, 2026: added imports that a Python sample needs to run; abuse.ch turned off the open URLhaus download, so the example uses its API with a free key.
 
 ## When to Use
 
@@ -57,8 +57,8 @@ Map available feeds by type, format, and update frequency:
 | Feed Source | Format | IOC Types | Update Freq | Cost |
 |-------------|--------|-----------|-------------|------|
 | AlienVault OTX | STIX/JSON | IP, Domain, Hash, URL | Real-time | Free |
-| Abuse.ch URLhaus | CSV/JSON | URL, Domain | Every 5 min | Free |
-| Abuse.ch MalwareBazaar | JSON API | File Hash | Real-time | Free |
+| Abuse.ch URLhaus | CSV/JSON | URL, Domain | Every 5 min | Free with Auth-Key |
+| Abuse.ch MalwareBazaar | JSON API | File Hash | Real-time | Free with Auth-Key |
 | CISA AIS | STIX/TAXII 2.1 | All types | Daily | Free (US Gov) |
 | CrowdStrike Intel | STIX/JSON | All types + Actor TTP | Real-time | Commercial |
 | Mandiant Advantage | STIX 2.1 | All types + Reports | Real-time | Commercial |
@@ -111,24 +111,24 @@ for obj in response.get("objects", []):
 
 ```python
 import requests
-import csv
-from io import StringIO
 
-# Download URLhaus recent URLs
-response = requests.get("https://urlhaus.abuse.ch/downloads/csv_recent/")
-reader = csv.reader(StringIO(response.text), delimiter=',')
+# URLs added in the last 3 days, at most 1,000. Get a free Auth-Key at https://auth.abuse.ch/
+response = requests.get(
+    "https://urlhaus-api.abuse.ch/v1/urls/recent/",
+    headers={"Auth-Key": "YOUR_ABUSE_CH_KEY"},
+    timeout=30,
+)
+response.raise_for_status()
 
 indicators = []
-for row in reader:
-    if row[0].startswith("#"):
-        continue
+for entry in response.json().get("urls") or []:
     indicators.append({
-        "id": row[0],
-        "dateadded": row[1],
-        "url": row[2],
-        "url_status": row[3],
-        "threat": row[5],
-        "tags": row[6]
+        "id": entry["id"],
+        "dateadded": entry["date_added"],
+        "url": entry["url"],
+        "url_status": entry["url_status"],
+        "threat": entry["threat"],
+        "tags": entry["tags"]
     })
 
 print(f"Ingested {len(indicators)} URLs from URLhaus")

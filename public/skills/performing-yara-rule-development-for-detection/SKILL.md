@@ -31,6 +31,8 @@ mitre_attack:
 ---
 # Performing YARA Rule Development for Detection
 
+> **Note from risks.dev:** We changed this guide on December 26, 2026: replaced or removed a reference link that no longer works.
+
 ## Overview
 
 YARA is the pattern matching swiss knife for malware researchers, enabling identification and classification of malware based on textual or binary patterns. Effective YARA rules combine unique string patterns, byte sequences, PE header characteristics, import table analysis, and conditional logic to detect malware families while avoiding false positives. Modern YARA-X (rewritten in Rust, stable since June 2025) brings improved performance and new modules. Rules should target unpacked malware artifacts like hardcoded stack strings, C2 URLs, mutex names, encryption constants, and unique code sequences rather than packer signatures.
@@ -342,4 +344,3 @@ def benchmark_rule(rule_text, scan_directory, iterations=3):
 - [YARA-X Rewrite in Rust](https://github.com/VirusTotal/yara-x)
 - [Yara-Rules Community Repository](https://github.com/Yara-Rules/rules)
 - [ReversingLabs - Writing Detailed YARA Rules](https://www.reversinglabs.com/blog/writing-detailed-yara-rules-for-malware-detection)
-- [YARA Rule Crafting Deep Dive](https://cyberthreatintelligencenetwork.com/index.php/2024/09/11/yara-rule-crafting-a-deep-dive-into-signature-based-threat-hunting-strategies/)

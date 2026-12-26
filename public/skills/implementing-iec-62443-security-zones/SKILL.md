@@ -30,6 +30,8 @@ mitre_attack:
 
 # Implementing IEC 62443 Security Zones
 
+> **Note from risks.dev:** We changed this guide on December 26, 2026: pointed to guides that exist here instead of ones that don't.
+
 ## When to Use
 
 - When designing a greenfield OT network architecture for a new industrial facility
@@ -38,7 +40,7 @@ mitre_attack:
 - When upgrading from basic VLAN segmentation to policy-enforced zone/conduit architecture
 - When an IT/OT convergence project requires defining security boundaries between enterprise and operational networks
 
-**Do not use** for IT-only network segmentation (see implementing-network-microsegmentation), for cloud-native workload segmentation (see securing-kubernetes-on-cloud), or for physical security zone design without a cyber component.
+**Do not use** for IT-only network segmentation (see configuring-microsegmentation-for-zero-trust), for cloud-native workload segmentation (see securing-kubernetes-on-cloud), or for physical security zone design without a cyber component.
 
 ## Prerequisites
 

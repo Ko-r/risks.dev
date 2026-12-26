@@ -30,6 +30,9 @@
 <h1>Securing API Gateway with AWS WAF</h1>
 <p class="lead">Secures AWS API Gateway endpoints with AWS WAF by configuring managed rule groups for OWASP Top 10 protection, custom rate-limiting rules, bot control, IP reputation filtering, and WAF metric monitoring. Use when deploying API Gateway endpoints that need protection against common web attacks, or when implementing rate limiting and throttling to prevent API abuse and DDoS.</p>
 <details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 26, 2026: corrected a rule that blocked every request, a command that deleted the rules from step 1, an alarm that could never go off and a search text that version 2 of the AWS CLI rejects. AWS WAF also can&#39;t be attached to HTTP APIs.</p>
+</blockquote>
 <h2 id="s-when-to-use">When to Use</h2>
 <ul>
 <li>When deploying API Gateway endpoints that require protection against common web attacks</li>
@@ -41,7 +44,8 @@
 <p><strong>Do not use</strong> for network-level DDoS protection (use AWS Shield), for application logic vulnerabilities (use SAST/DAST tools), or for internal API security between microservices (use service mesh authentication and authorization).</p>
 <h2 id="s-prerequisites">Prerequisites</h2>
 <ul>
-<li>AWS API Gateway (REST or HTTP API) deployed with public endpoints</li>
+<li>AWS API Gateway REST API deployed with public endpoints. AWS WAF can&#39;t be attached to an HTTP API, so for one of those, put CloudFront in front and attach the Web ACL there</li>
+<li>AWS CLI version 2 and <code>jq</code></li>
 <li>IAM permissions for <code>wafv2:*</code> and <code>apigateway:*</code> operations</li>
 <li>CloudWatch and S3 or Kinesis Firehose configured for WAF logging</li>
 <li>Understanding of the API&#39;s expected traffic patterns for rate limiting configuration</li>
@@ -128,23 +132,27 @@ aws wafv2 create-web-acl \
   ]'</code></pre>
 <h3 id="s-step-2-add-rate-limiting-rules">Step 2: Add Rate Limiting Rules</h3>
 <p>Configure rate-based rules to throttle excessive API requests per IP address.</p>
-<pre tabindex="0"><code># Get the Web ACL ARN and lock token
-WEB_ACL_ARN=$(aws wafv2 list-web-acls --scope REGIONAL \
+<pre tabindex="0"><code>WEB_ACL_ARN=$(aws wafv2 list-web-acls --scope REGIONAL \
   --query &quot;WebACLs[?Name=='api-gateway-waf'].ARN&quot; --output text)
 
-# Update Web ACL to add rate limiting rule
-aws wafv2 update-web-acl \
-  --name api-gateway-waf \
-  --scope REGIONAL \
-  --id $(aws wafv2 list-web-acls --scope REGIONAL --query &quot;WebACLs[?Name=='api-gateway-waf'].Id&quot; --output text) \
-  --lock-token $(aws wafv2 get-web-acl --name api-gateway-waf --scope REGIONAL --id WEB_ACL_ID --query 'LockToken' --output text) \
-  --default-action '{&quot;Allow&quot;:{}}' \
-  --visibility-config '{
-    &quot;SampledRequestsEnabled&quot;: true,
-    &quot;CloudWatchMetricsEnabled&quot;: true,
-    &quot;MetricName&quot;: &quot;api-gateway-waf&quot;
-  }' \
-  --rules '[
+# Adds the rules in a file to the Web ACL. update-web-acl replaces the whole list of
+# rules, so this gets the current ones first and sends them along. If your Web ACL has
+# more settings, such as custom response bodies, send those along too.
+add_rules() {
+  local id acl
+  id=$(aws wafv2 list-web-acls --scope REGIONAL \
+    --query &quot;WebACLs[?Name=='api-gateway-waf'].Id&quot; --output text)
+  acl=$(aws wafv2 get-web-acl --name api-gateway-waf --scope REGIONAL --id &quot;$id&quot; --output json)
+  aws wafv2 update-web-acl --name api-gateway-waf --scope REGIONAL --id &quot;$id&quot; \
+    --lock-token &quot;$(jq -r .LockToken &lt;&lt;&lt; &quot;$acl&quot;)&quot; \
+    --default-action &quot;$(jq -c .WebACL.DefaultAction &lt;&lt;&lt; &quot;$acl&quot;)&quot; \
+    --visibility-config &quot;$(jq -c .WebACL.VisibilityConfig &lt;&lt;&lt; &quot;$acl&quot;)&quot; \
+    --rules &quot;$(jq -c --slurpfile new &quot;$1&quot; '.WebACL.Rules + $new[0]' &lt;&lt;&lt; &quot;$acl&quot;)&quot;
+}
+
+# SearchString is /api/auth/login in base64, which version 2 of the AWS CLI expects
+cat &gt; rate-limits.json &lt;&lt;'EOF'
+[
     {
       &quot;Name&quot;: &quot;RateLimitPerIP&quot;,
       &quot;Priority&quot;: 0,
@@ -172,7 +180,7 @@ aws wafv2 update-web-acl \
             &quot;ByteMatchStatement&quot;: {
               &quot;FieldToMatch&quot;: {&quot;UriPath&quot;: {}},
               &quot;PositionalConstraint&quot;: &quot;STARTS_WITH&quot;,
-              &quot;SearchString&quot;: &quot;/api/auth/login&quot;,
+              &quot;SearchString&quot;: &quot;L2FwaS9hdXRoL2xvZ2lu&quot;,
               &quot;TextTransformations&quot;: [{&quot;Priority&quot;: 0, &quot;Type&quot;: &quot;LOWERCASE&quot;}]
             }
           }
@@ -185,12 +193,13 @@ aws wafv2 update-web-acl \
         &quot;MetricName&quot;: &quot;RateLimitLogin&quot;
       }
     }
-  ]'</code></pre>
+]
+EOF
+add_rules rate-limits.json</code></pre>
 <h3 id="s-step-3-implement-bot-control">Step 3: Implement Bot Control</h3>
 <p>Add AWS WAF Bot Control to detect and manage automated traffic.</p>
-<pre tabindex="0"><code># Add Bot Control managed rule group
-# (Add to the rules array when updating the Web ACL)
-{
+<p>Save this as <code>bot-control.json</code>, then run <code>add_rules bot-control.json</code>:</p>
+<pre tabindex="0"><code>[{
   &quot;Name&quot;: &quot;AWSManagedRulesBotControlRuleSet&quot;,
   &quot;Priority&quot;: 6,
   &quot;Statement&quot;: {
@@ -214,22 +223,26 @@ aws wafv2 update-web-acl \
     &quot;CloudWatchMetricsEnabled&quot;: true,
     &quot;MetricName&quot;: &quot;BotControl&quot;
   }
-}</code></pre>
+}]</code></pre>
 <h3 id="s-step-4-create-custom-rules-for-api-specific-protection">Step 4: Create Custom Rules for API-Specific Protection</h3>
 <p>Build custom WAF rules for API-specific security requirements.</p>
-<pre tabindex="0"><code># Block requests without required API key header
-{
+<p>This list has three:</p>
+<ul>
+<li><code>RequireAPIKey</code> blocks requests whose <code>x-api-key</code> header is missing or empty. It doesn&#39;t check the key itself: API Gateway or your own code has to do that.</li>
+<li><code>GeoRestriction</code> blocks requests from every country that isn&#39;t listed.</li>
+<li><code>MaxBodySize</code> blocks requests with a body over 10 KB.</li>
+</ul>
+<p>Save it as <code>api-rules.json</code>, then run <code>add_rules api-rules.json</code>:</p>
+<pre tabindex="0"><code>[{
   &quot;Name&quot;: &quot;RequireAPIKey&quot;,
   &quot;Priority&quot;: 7,
   &quot;Statement&quot;: {
     &quot;NotStatement&quot;: {
       &quot;Statement&quot;: {
-        &quot;ByteMatchStatement&quot;: {
-          &quot;FieldToMatch&quot;: {
-            &quot;SingleHeader&quot;: {&quot;Name&quot;: &quot;x-api-key&quot;}
-          },
-          &quot;PositionalConstraint&quot;: &quot;EXACTLY&quot;,
-          &quot;SearchString&quot;: &quot;&quot;,
+        &quot;SizeConstraintStatement&quot;: {
+          &quot;FieldToMatch&quot;: {&quot;SingleHeader&quot;: {&quot;Name&quot;: &quot;x-api-key&quot;}},
+          &quot;ComparisonOperator&quot;: &quot;GT&quot;,
+          &quot;Size&quot;: 0,
           &quot;TextTransformations&quot;: [{&quot;Priority&quot;: 0, &quot;Type&quot;: &quot;NONE&quot;}]
         }
       }
@@ -241,9 +254,7 @@ aws wafv2 update-web-acl \
     &quot;CloudWatchMetricsEnabled&quot;: true,
     &quot;MetricName&quot;: &quot;RequireAPIKey&quot;
   }
-}
-
-# Geo-restrict to allowed countries
+},
 {
   &quot;Name&quot;: &quot;GeoRestriction&quot;,
   &quot;Priority&quot;: 8,
@@ -262,9 +273,7 @@ aws wafv2 update-web-acl \
     &quot;CloudWatchMetricsEnabled&quot;: true,
     &quot;MetricName&quot;: &quot;GeoRestriction&quot;
   }
-}
-
-# Block oversized request bodies (prevent payload attacks)
+},
 {
   &quot;Name&quot;: &quot;MaxBodySize&quot;,
   &quot;Priority&quot;: 9,
@@ -282,7 +291,7 @@ aws wafv2 update-web-acl \
     &quot;CloudWatchMetricsEnabled&quot;: true,
     &quot;MetricName&quot;: &quot;MaxBodySize&quot;
   }
-}</code></pre>
+}]</code></pre>
 <h3 id="s-step-5-associate-waf-with-api-gateway-and-enable-logging">Step 5: Associate WAF with API Gateway and Enable Logging</h3>
 <p>Attach the Web ACL to the API Gateway stage and configure comprehensive logging.</p>
 <pre tabindex="0"><code># Associate Web ACL with API Gateway
@@ -312,7 +321,7 @@ aws wafv2 get-web-acl-for-resource \
 aws cloudwatch get-metric-statistics \
   --namespace AWS/WAFV2 \
   --metric-name BlockedRequests \
-  --dimensions Name=WebACL,Value=api-gateway-waf Name=Rule,Value=ALL \
+  --dimensions Name=WebACL,Value=api-gateway-waf Name=Rule,Value=ALL Name=Region,Value=us-east-1 \
   --start-time 2026-02-22T00:00:00Z \
   --end-time 2026-02-23T00:00:00Z \
   --period 3600 \
@@ -338,7 +347,7 @@ aws cloudwatch put-metric-alarm \
   --alarm-name waf-high-block-rate \
   --namespace AWS/WAFV2 \
   --metric-name BlockedRequests \
-  --dimensions Name=WebACL,Value=api-gateway-waf Name=Rule,Value=ALL \
+  --dimensions Name=WebACL,Value=api-gateway-waf Name=Rule,Value=ALL Name=Region,Value=us-east-1 \
   --statistic Sum --period 300 --threshold 1000 \
   --comparison-operator GreaterThanThreshold \
   --evaluation-periods 2 \

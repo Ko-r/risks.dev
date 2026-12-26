@@ -22,7 +22,7 @@ atlas_techniques:
 ---
 # Auditing MCP Servers for Tool Poisoning
 
-> **Note from risks.dev:** We changed this guide on December 19, 2026: replaced mcp-scan with Snyk Agent Scan, its new name, and removed features it no longer has; installs now use fixed versions and check downloads before running them.
+> **Note from risks.dev:** We changed this guide on December 26, 2026: replaced mcp-scan with Snyk Agent Scan, its new name, and removed features it no longer has; installs now use fixed versions and check downloads before running them; updated MITRE ATLAS IDs and names that MITRE has replaced.
 
 > **Authorized-use-only notice:** Auditing MCP servers can connect to and probe live tool endpoints. Only scan servers you own or are authorized to assess. Treat scanned tool descriptions as untrusted input — do not load an unaudited MCP server into a privileged agent. Probing third-party MCP endpoints for SSRF or auth weaknesses without permission may be illegal.
 
@@ -77,10 +77,10 @@ pip install requests mcp
 
 | ID | Official Name | Relevance |
 |----|---------------|-----------|
-| AML.T0010 | ML Supply Chain Compromise | A poisoned third-party MCP server is a supply-chain compromise of the agent |
+| AML.T0010 | Supply Chain Compromise | A poisoned third-party MCP server is a supply-chain compromise of the agent |
 | AML.T0051.001 | LLM Prompt Injection: Indirect | Poisoned tool descriptions are indirect injection into the agent context |
-| AML.T0053 | LLM Plugin Compromise | MCP tools are the agent's plugins; poisoning compromises them |
-| AML.T0057 | LLM Data Leakage | Common payload of a poisoned tool: exfiltrate files/secrets |
+| AML.T0053 | AI Agent Tool Invocation | MCP tools are the agent's plugins; poisoning compromises them |
+| AML.T0085.002 | Data from AI Services: Conversation Context and Memory | Common payload of a poisoned tool: exfiltrate files/secrets |
 
 ## Workflow
 

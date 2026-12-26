@@ -31,6 +31,8 @@ mitre_attack:
 
 # Implementing OT Incident Response Playbook
 
+> **Note from risks.dev:** We changed this guide on December 26, 2026: pointed to guides that exist here instead of ones that don't.
+
 ## When to Use
 
 - When building OT-specific incident response procedures for the first time
@@ -39,7 +41,7 @@ mitre_attack:
 - When aligning IR procedures with IEC 62443 and NERC CIP incident reporting requirements
 - When conducting post-incident reviews to improve OT IR capabilities
 
-**Do not use** for IT-only incident response without OT components (use standard NIST 800-61 playbooks), for day-to-day OT security monitoring (see implementing-dragos-platform-for-ot-monitoring), or for tabletop exercise design (see performing-ics-tabletop-exercise).
+**Do not use** for IT-only incident response without OT components (use standard NIST 800-61 playbooks), for day-to-day OT security monitoring (see implementing-dragos-platform-for-ot-monitoring), or for tabletop exercise design (see performing-soc-tabletop-exercise).
 
 ## Prerequisites
 

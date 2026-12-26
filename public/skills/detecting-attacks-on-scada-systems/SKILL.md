@@ -30,7 +30,7 @@ mitre_attack:
 
 # Detecting Attacks on SCADA Systems
 
-> **Note from risks.dev:** We changed this guide on December 25, 2026: added imports that a Python sample needs to run; replaced Snort Modbus options with the ones Suricata uses; added the line-ending backslashes that Suricata needs in rules split over several lines; removed MITRE ATLAS and NIST AI RMF IDs, because this guide isn't about AI.
+> **Note from risks.dev:** We changed this guide on December 26, 2026: added imports that a Python sample needs to run; replaced Snort Modbus options with the ones Suricata uses; added the line-ending backslashes that Suricata needs in rules split over several lines; removed MITRE ATLAS and NIST AI RMF IDs, because this guide isn't about AI; pointed to guides that exist here instead of ones that don't.
 
 ## When to Use
 
@@ -40,7 +40,7 @@ mitre_attack:
 - When integrating OT network monitoring with an enterprise SOC for unified threat visibility
 - When responding to alerts from OT security monitoring tools (Dragos, Nozomi, Claroty)
 
-**Do not use** for detecting attacks on IT-only networks without SCADA/ICS components, for building generic network IDS rules (see building-detection-rules-with-sigma), or for incident response procedures after an attack is confirmed (see performing-ot-incident-response).
+**Do not use** for detecting attacks on IT-only networks without SCADA/ICS components, for building generic network IDS rules (see building-detection-rules-with-sigma), or for incident response procedures after an attack is confirmed (see implementing-ot-incident-response-playbook).
 
 ## Prerequisites
 

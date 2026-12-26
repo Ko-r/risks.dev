@@ -33,6 +33,8 @@ mitre_attack:
 
 # Performing Authenticated Scan with OpenVAS
 
+> **Note from risks.dev:** We changed this guide on December 26, 2026: corrected the Docker install, whose file and image no longer exist.
+
 ## Overview
 
 OpenVAS (Open Vulnerability Assessment Scanner) is the scanner component of the Greenbone Vulnerability Management (GVM) framework. Authenticated scans use valid credentials (SSH for Linux, SMB for Windows, ESXi for VMware) to log into target systems, enabling detection of local vulnerabilities, missing patches, and misconfigurations that unauthenticated scans cannot identify. Authenticated scans typically find 10-50x more vulnerabilities than unauthenticated scans.
@@ -75,19 +77,14 @@ sudo gvm-start
 
 ### Install via Docker (Recommended for Production)
 ```bash
-# Pull Greenbone Community Edition containers
-docker pull greenbone/gvm:stable
+# Download Greenbone's current compose file
+curl -fsSL https://greenbone.github.io/docs/latest/_static/compose.yaml -o compose.yaml
 
-# Run with docker-compose
-curl -fsSL https://greenbone.github.io/docs/latest/_static/docker-compose-22.4.yml \
-  -o docker-compose.yml
-
-# Start the stack
-docker compose -f docker-compose.yml -p greenbone-community-edition up -d
+# Start the stack (this also downloads the containers)
+docker compose -f compose.yaml up -d
 
 # Wait for feed sync (initial sync takes 15-30 minutes)
-docker compose -f docker-compose.yml -p greenbone-community-edition \
-  logs -f gvmd 2>&1 | grep -i "feed"
+docker compose -f compose.yaml logs -f gvmd 2>&1 | grep -i "feed"
 ```
 
 ## Configuring Credentials

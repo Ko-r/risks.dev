@@ -52,7 +52,7 @@ mitre_f3:
 ---
 # Analyzing Indicators of Compromise
 
-> **Note from risks.dev:** We changed this guide on December 25, 2026: removed MITRE ATLAS and NIST AI RMF IDs, because this guide isn't about AI.
+> **Note from risks.dev:** We changed this guide on December 26, 2026: removed MITRE ATLAS and NIST AI RMF IDs, because this guide isn't about AI; abuse.ch now needs a free key for this data, so the example sends one.
 
 ## When to Use
 
@@ -67,6 +67,7 @@ Use this skill when:
 
 - VirusTotal API key (free or Enterprise) for multi-AV and sandbox lookup
 - AbuseIPDB API key for IP reputation checks
+- Free abuse.ch Auth-Key from https://auth.abuse.ch/ for MalwareBazaar lookups
 - MISP instance or TIP for cross-referencing against known campaigns
 - Python with `requests` and `vt-py` libraries, or SOAR platform with pre-built connectors
 
@@ -120,6 +121,7 @@ print(f"Confidence: {data['abuseConfidenceScore']}%, Reports: {data['totalReport
 ```python
 response = requests.post(
     "https://mb-api.abuse.ch/api/v1/",
+    headers={"Auth-Key": "YOUR_KEY"},
     data={"query": "get_info", "hash": sha256_hash}
 )
 result = response.json()

@@ -29,6 +29,8 @@ mitre_attack:
 ---
 # Collecting Threat Intelligence with MISP
 
+> **Note from risks.dev:** We changed this guide on December 26, 2026: abuse.ch turned off the open URLhaus download, so the feed address now needs a free key.
+
 ## Overview
 
 MISP (Malware Information Sharing Platform) is an open-source threat intelligence platform for gathering, sharing, storing, and correlating Indicators of Compromise (IOCs) of targeted attacks, threat intelligence, financial fraud information, vulnerability information, or counter-terrorism information. This skill covers deploying MISP, configuring threat feeds, using the PyMISP API for programmatic access, and building automated collection pipelines that aggregate IOCs from multiple community and commercial sources.
@@ -101,11 +103,11 @@ misp.fetch_feed(feed_id=1)
 ### Step 3: Add Custom Threat Feeds
 
 ```python
-# Add abuse.ch URLhaus feed
+# Add abuse.ch URLhaus feed (put in your free Auth-Key from https://auth.abuse.ch/)
 feed_data = {
     'name': 'URLhaus Recent URLs',
     'provider': 'abuse.ch',
-    'url': 'https://urlhaus.abuse.ch/downloads/csv_recent/',
+    'url': 'https://urlhaus-api.abuse.ch/v2/files/exports/YOUR-AUTH-KEY/recent.csv',
     'source_format': 'csv',
     'input_source': 'network',
     'publish': False,

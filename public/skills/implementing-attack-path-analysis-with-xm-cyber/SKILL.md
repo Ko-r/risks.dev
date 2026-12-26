@@ -31,6 +31,8 @@ mitre_attack:
 ---
 # Implementing Attack Path Analysis with XM Cyber
 
+> **Note from risks.dev:** We changed this guide on December 26, 2026: pointed to guides that exist here instead of ones that don't.
+
 ## Overview
 XM Cyber is a continuous exposure management platform that uses attack graph analysis to identify how adversaries can chain together exposures -- vulnerabilities, misconfigurations, identity risks, and credential weaknesses -- to reach critical business assets. According to XM Cyber's 2024 research analyzing over 40 million exposures across 11.5 million entities, organizations typically have around 15,000 exploitable exposures, but traditional CVEs account for less than 1% of total exposures. The platform identifies that only 2% of exposures reside on "choke points" of converging attack paths, enabling security teams to focus on fixes that eliminate the most risk with the least effort.
 
@@ -262,4 +264,4 @@ Priority 4 (Standard - 90 days):
 - implementing-continuous-security-validation-with-bas
 - performing-asset-criticality-scoring-for-vulns
 - detecting-lateral-movement-in-network
-- exploiting-active-directory-with-bloodhound
+- analyzing-active-directory-acl-abuse

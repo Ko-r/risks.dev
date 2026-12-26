@@ -30,6 +30,8 @@ mitre_attack:
 ---
 # Implementing Email Sandboxing with Proofpoint
 
+> **Note from risks.dev:** We changed this guide on December 26, 2026: replaced or removed a reference link that no longer works.
+
 ## Overview
 Email sandboxing detonates suspicious attachments and URLs in isolated environments to detect zero-day malware and evasive phishing payloads. Proofpoint Targeted Attack Protection (TAP) is an industry-leading solution that uses multi-stage sandboxing, URL rewriting, and predictive analysis. This skill covers configuring Proofpoint TAP, integrating with email flow, analyzing sandbox reports, and tuning detection policies.
 
@@ -104,7 +106,7 @@ Recommended attachment policy:
 - **Proofpoint TAP**: https://www.proofpoint.com/us/products/advanced-threat-protection
 - **Proofpoint TAP Dashboard**: https://threatinsight.proofpoint.com/
 - **Proofpoint API**: https://help.proofpoint.com/Threat_Insight_Dashboard/API_Documentation
-- **Proofpoint Community**: https://community.proofpoint.com/
+- **Proofpoint Community**: https://proofpoint.my.site.com/community/s/
 
 ## Validation
 - Attachment detonation catches EICAR test file and macro-enabled document

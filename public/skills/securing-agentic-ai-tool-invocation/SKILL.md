@@ -27,6 +27,8 @@ atlas_techniques:
 ---
 # Securing Agentic AI Tool Invocation
 
+> **Note from risks.dev:** We changed this guide on December 26, 2026: updated MITRE ATLAS IDs and names that MITRE has replaced.
+
 > **Authorized-use-only notice:** This is a defensive skill. The controls below govern how an AI agent invokes tools/plugins. Deploy them on systems you own or operate. Test guardrail bypasses only against your own agent in a non-production environment.
 
 ## Overview
@@ -75,10 +77,10 @@ pip install boto3
 
 | ID | Official Name | Relevance |
 |----|---------------|-----------|
-| AML.T0053 | LLM Plugin Compromise | The agent's tools/plugins are the asset these controls protect |
+| AML.T0053 | AI Agent Tool Invocation | The agent's tools/plugins are the asset these controls protect |
 | AML.T0051 | LLM Prompt Injection | Injection is the primary vector that abuses tool invocation |
 | AML.T0051.001 | LLM Prompt Injection: Indirect | Indirect injection via tool results drives unauthorized tool calls |
-| AML.T0057 | LLM Data Leakage | Excessive tool agency leads to data exfiltration these controls prevent |
+| AML.T0085.002 | Data from AI Services: Conversation Context and Memory | Excessive tool agency leads to data exfiltration these controls prevent |
 
 ## Workflow
 

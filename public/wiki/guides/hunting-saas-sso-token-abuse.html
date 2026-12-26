@@ -31,7 +31,7 @@
 <p class="lead">Hunts for stolen-session and OAuth/PRT token replay (T1550.001) by correlating Microsoft Entra ID SigninLogs SessionId/UniqueTokenIdentifier fields and Okta System Log sso/session events to spot impossible travel, refresh-token reuse, and token use from anomalous ASNs. Use when hunting MFA-bypass via stolen cookies/tokens, investigating impossible-travel alerts, or scoping SaaS lateral movement after phishing.</p>
 <details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-objectives">Objectives</a></li><li><a href="#s-mitre-att-ck-mapping">MITRE ATT&amp;CK Mapping</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-tools-and-resources">Tools and Resources</a></li><li><a href="#s-preventive-controls-to-recommend">Preventive Controls to Recommend</a></li><li><a href="#s-false-positive-tuning">False-Positive Tuning</a></li><li><a href="#s-key-indicators">Key Indicators</a></li><li><a href="#s-validation-criteria">Validation Criteria</a></li></ul></details>
 <blockquote>
-<p><strong>Note from risks.dev:</strong> This guide mentions helper files that aren&#39;t included here.</p>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 26, 2026: corrected three KQL queries (one read text as if it were structured data, one counted IP addresses instead of networks, one compared only a single address) and two Okta commands that curl rejects because of spaces in the address. It mentions helper files that aren&#39;t included here.</p>
 </blockquote>
 <h2 id="s-overview">Overview</h2>
 <p>Adversaries increasingly bypass MFA not by defeating it but by stealing the artifacts issued <em>after</em> a successful authentication — session cookies, OAuth access/refresh tokens, and Primary Refresh Tokens (PRTs). With a stolen token an attacker replays the existing session (&quot;pass-the-cookie&quot; / token replay), inheriting the victim&#39;s authenticated state across federated SaaS without ever prompting for credentials or MFA. Mandiant&#39;s M-Trends reporting and Microsoft/Okta incident data both highlight token theft as a dominant cloud lateral-movement technique, mapped to MITRE ATT&amp;CK <strong>T1550.001 Use Alternate Authentication Material: Application Access Token</strong>.</p>
@@ -51,8 +51,9 @@
 az monitor diagnostic-settings list --resource \
   /providers/Microsoft.aadiam/diagnosticSettings -o table</code></pre>
 </li>
-<li>Okta System Log access via API or SIEM ingestion:<pre tabindex="0"><code>curl -s -H &quot;Authorization: SSWS $OKTA_API_TOKEN&quot; \
-  &quot;https://&lt;org&gt;.okta.com/api/v1/logs?filter=eventType eq \&quot;user.session.start\&quot;&amp;since=2026-06-01T00:00:00Z&quot;</code></pre>
+<li>Okta System Log access via API or SIEM ingestion:<pre tabindex="0"><code>curl -s -G -H &quot;Authorization: SSWS $OKTA_API_TOKEN&quot; \
+  --data-urlencode 'filter=eventType eq &quot;user.session.start&quot;' \
+  --data-urlencode &quot;since=2026-06-01T00:00:00Z&quot; &quot;https://&lt;org&gt;.okta.com/api/v1/logs&quot;</code></pre>
 </li>
 <li>An IP enrichment source (GeoIP + ASN/hosting-provider classification)</li>
 <li>Read access to the SIEM (KQL for Sentinel, SPL for Splunk)</li>
@@ -105,8 +106,9 @@ az monitor diagnostic-settings list --resource \
 </tbody></table></div>
 <h2 id="s-workflow">Workflow</h2>
 <h3 id="s-1-correlate-entra-sign-in-artifacts-by-session">1. Correlate Entra sign-in artifacts by session</h3>
-<p>Stitch interactive, non-interactive, and SP sign-ins for one session to see the full chain.</p>
-<pre tabindex="0"><code>union SigninLogs, AADNonInteractiveUserSignInLogs
+<p>Stitch interactive and non-interactive sign-ins for one session to see the full chain.</p>
+<pre tabindex="0"><code>union SigninLogs,
+      (AADNonInteractiveUserSignInLogs | extend LocationDetails = parse_json(LocationDetails))
 | where TimeGenerated &gt; ago(7d)
 | where isnotempty(SessionId)
 | summarize IPs=make_set(IPAddress), Apps=make_set(AppDisplayName),
@@ -116,10 +118,10 @@ az monitor diagnostic-settings list --resource \
 <h3 id="s-2-detect-a-single-session-used-from-multiple-asns-token-replay">2. Detect a single session used from multiple ASNs (token replay)</h3>
 <pre tabindex="0"><code>AADNonInteractiveUserSignInLogs
 | where TimeGenerated &gt; ago(24h)
-| extend ASN = tostring(parse_json(tostring(NetworkLocationDetails))[0].networkType)
-| summarize distinctIPs = dcount(IPAddress),
+| where isnotempty(SessionId) and isnotempty(AutonomousSystemNumber)
+| summarize distinctASNs = dcount(AutonomousSystemNumber), asns = make_set(AutonomousSystemNumber),
             ipset = make_set(IPAddress) by SessionId, UserPrincipalName
-| where distinctIPs &gt;= 2</code></pre>
+| where distinctASNs &gt;= 2</code></pre>
 <h3 id="s-3-detect-impossible-travel-within-one-authenticated-session">3. Detect impossible travel within one authenticated session</h3>
 <pre tabindex="0"><code>SigninLogs
 | where TimeGenerated &gt; ago(7d)
@@ -134,12 +136,12 @@ az monitor diagnostic-settings list --resource \
         and datetime_diff('minute', TimeGenerated, prevTime) &lt; 60</code></pre>
 <h3 id="s-4-detect-token-use-from-hosting-vps-infrastructure">4. Detect token use from hosting/VPS infrastructure</h3>
 <p>Replayed tokens are frequently used from datacenter ASNs, unlike the user&#39;s residential/corporate ranges.</p>
-<pre tabindex="0"><code>AADNonInteractiveUserSignInLogs
+<pre tabindex="0"><code>let hostingASNs = dynamic([&quot;&lt;asn&gt;&quot;, &quot;&lt;asn&gt;&quot;]);  // numbers of the hosting networks you want to watch
+AADNonInteractiveUserSignInLogs
 | where TimeGenerated &gt; ago(24h)
-| where ResultType == 0
-| extend asnOrg = tostring(parse_json(tostring(AutonomousSystemNumber)))
-| where IPAddress in (toscalar(externaldata(ip:string)[&quot;&lt;hosting-asn-iplist&gt;&quot;]))
-| project TimeGenerated, UserPrincipalName, AppDisplayName, IPAddress</code></pre>
+| where ResultType == &quot;0&quot;
+| where AutonomousSystemNumber in (hostingASNs)
+| project TimeGenerated, UserPrincipalName, AppDisplayName, IPAddress, AutonomousSystemNumber</code></pre>
 <h3 id="s-5-hunt-anomalous-oauth-grants-illicit-consent-token-theft-precursor">5. Hunt anomalous OAuth grants / illicit consent (token theft precursor)</h3>
 <pre tabindex="0"><code>AuditLogs
 | where TimeGenerated &gt; ago(30d)
@@ -149,8 +151,9 @@ az monitor diagnostic-settings list --resource \
 | project TimeGenerated, InitiatedBy, app, Result</code></pre>
 <h3 id="s-6-hunt-the-okta-system-log-for-reused-session-tokens">6. Hunt the Okta System Log for reused session tokens</h3>
 <p>A single Okta session (<code>deviceToken</code>) used from divergent IPs/clients indicates hijack.</p>
-<pre tabindex="0"><code>curl -s -H &quot;Authorization: SSWS $OKTA_API_TOKEN&quot; \
-  &quot;https://&lt;org&gt;.okta.com/api/v1/logs?filter=eventType eq \&quot;policy.evaluate_sign_on\&quot;&amp;since=2026-06-15T00:00:00Z&quot; \
+<pre tabindex="0"><code>curl -s -G -H &quot;Authorization: SSWS $OKTA_API_TOKEN&quot; \
+  --data-urlencode 'filter=eventType eq &quot;policy.evaluate_sign_on&quot;' \
+  --data-urlencode &quot;since=2026-06-15T00:00:00Z&quot; &quot;https://&lt;org&gt;.okta.com/api/v1/logs&quot; \
   | jq -r '.[] | [.authenticationContext.externalSessionId, .client.ipAddress, .client.userAgent.rawUserAgent] | @tsv' \
   | sort | uniq -c | sort -rn</code></pre>
 <h3 id="s-7-splunk-equivalent-for-okta-session-reuse">7. Splunk equivalent for Okta session reuse</h3>

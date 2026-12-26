@@ -2,6 +2,18 @@
 
 What changed for people who use [risks.dev](https://risks.dev), newest first.
 
+## 0.5.0 (December 26, 2026)
+
+- **Added:** four guides made from other open projects:
+  - [Attacks in GitHub audit logs](https://risks.dev/wiki/guides/analyzing-github-audit-logs-for-threats), from Panther's detection rules
+  - [Hardening Macs](https://risks.dev/wiki/guides/hardening-macos-with-nist-security-baselines), from NIST's macOS Security Compliance Project
+  - [Checking AI agent skills before you install them](https://risks.dev/wiki/guides/vetting-ai-agent-skills), from NVIDIA's SkillSpector
+  - [Kubernetes rules with Kyverno](https://risks.dev/wiki/guides/enforcing-kubernetes-policies-with-kyverno), from the Kyverno project
+- **Fixed:** mistakes in 74 defensive guides. The most serious was an [AWS WAF rule](https://risks.dev/wiki/guides/securing-api-gateway-with-aws-waf) that would have blocked every request to an API. Others were queries that didn't run, commands that Windows 11 no longer has, threat feeds that now need a free key, Kubernetes policies that the newest Kyverno ignores, IDs and standards that were replaced, and dead links.
+- **Fixed:** a search for a guide's exact name could show a guide with a longer name first.
+- **Changed:** in a search, a rare word now counts more than a common one. "MailItemsAccessed investigation" finds the Microsoft 365 mailbox guide first, not guides that only share the word "investigation".
+- **Changed:** the defensive library grew from 648 to 652 guides.
+
 ## 0.4.0 (December 25, 2026)
 
 - **Fixed:** Claude couldn't open 276 guides as skills, because of the way their headers were written.

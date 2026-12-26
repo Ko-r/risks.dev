@@ -27,6 +27,8 @@ mitre_attack:
 ---
 # Analyzing Campaign Attribution Evidence
 
+> **Note from risks.dev:** We changed this guide on December 26, 2026: replaced or removed a reference link that no longer works.
+
 ## Overview
 
 Campaign attribution analysis involves systematically evaluating evidence to determine which threat actor or group is responsible for a cyber operation. This skill covers collecting and weighting attribution indicators using the Diamond Model and ACH (Analysis of Competing Hypotheses), analyzing infrastructure overlaps, TTP consistency, malware code similarities, operational timing patterns, and language artifacts to build confidence-weighted attribution assessments.
@@ -237,5 +239,5 @@ def generate_attribution_report(analyzer):
 
 - [Diamond Model of Intrusion Analysis](https://www.activeresponse.org/wp-content/uploads/2013/07/diamond.pdf)
 - [MITRE ATT&CK Groups](https://attack.mitre.org/groups/)
-- [Analysis of Competing Hypotheses](https://www.cia.gov/static/9a5f1162fd0932c29e985f0159f56c07/Tradecraft-Primer-apr09.pdf)
+- [Analysis of Competing Hypotheses](https://www.cia.gov/resources/csi/static/Tradecraft-Primer-apr09.pdf)
 - [Threat Attribution Framework](https://www.mandiant.com/resources/reports)

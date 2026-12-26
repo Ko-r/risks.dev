@@ -108,11 +108,23 @@ for (const source of Object.values(byHand)) {
       ...[`source: ${source.url}/tree/${source.commit}`, `license: ${source.license}`, "\n> **Note from risks.dev:** ", `](${source.url})`, ...(source.copyright && !source.copyright.startsWith("©") ? [source.copyright] : [])].filter((t) => !text.includes(t)),
       ...Object.entries(from).filter(([part, hash]) => part.includes("#") && !hashes.has(hash)).map(([part]) => `the unchanged text of ${part}`),
     ];
-    // MIT and BSD ask for their full text with every copy. An Apache copy only has to name it.
-    if (source.license !== "Apache-2.0" && !own.some((b) => sha256(`${b}\n`) === source.licenseSha256 && notice.includes(b.split("\n").map((l) => (l ? `    ${l}` : l)).join("\n")))) missing.push("the whole license, here and in NOTICE");
+    // MIT and BSD ask for their full text with every copy, CC BY for a link. An Apache copy only has to name it.
+    const link = "https://creativecommons.org/licenses/by/4.0/";
+    if (source.license === "CC-BY-4.0") { if (!text.includes(link) || !notice.includes(link)) missing.push("a link to the license, here and in NOTICE"); }
+    else if (source.license !== "Apache-2.0" && !own.some((b) => sha256(`${b}\n`) === source.licenseSha256 && notice.includes(b.split("\n").map((l) => (l ? `    ${l}` : l)).join("\n")))) missing.push("the whole license, here and in NOTICE");
     check(`${name} credits its source and has its parts unchanged`, !missing.length, missing.join("; "));
   }
 }
+// The README shows every project, the guides we made from it and their license.
+const readme = await readFile(new URL("../README.md", import.meta.url), "utf8");
+const rowOf = (url) => readme.split("\n").find((l) => l.startsWith("|") && l.includes(`](${url})`)) ?? "";
+const LABEL = { "Apache-2.0": "Apache 2.0", "BSD-3-Clause": "BSD 3-Clause", "CC-BY-4.0": "CC BY 4.0", MIT: "MIT" };
+const madeFrom = (s) => Object.values(s.imported).map((g) => g.name);
+const shown = (s) => rowOf(s.url).includes(`| ${madeFrom(s).length} | ${LABEL[s.license]} |`) && madeFrom(s).every((g) => rowOf(s.url).includes(`/wiki/guides/${g})`));
+check("the README shows every project we made guides from", [splunk, ...Object.values(byHand)].every(shown), [splunk, ...Object.values(byHand)].filter((s) => !shown(s)).map((s) => s.name).join());
+const { total } = JSON.parse(await readFile(new URL("../src/skills-index.json", import.meta.url), "utf8"));
+const others = [splunk, ...Object.values(byHand)].flatMap(madeFrom).length;
+check("the README has the right number of guides from the original library", rowOf("https://github.com/mukul975/Anthropic-Cybersecurity-Skills").includes(`| ${total - others} |`), `it has ${total - others}`);
 for (const { name, subdomain } of Object.values(splunk.imported)) {
   const text = await readFile(new URL(`../public/skills/${name}/SKILL.md`, import.meta.url), "utf8");
   check(`${name} is from the version in sources.json`, [splunk.commit, `version ${splunk.version.slice(1)} (`, splunk.copyright, `license: ${splunk.license}`, `subdomain: ${subdomain}`].every((t) => text.includes(t)) && !/`\w+_filter`|\bmacro\(/.test(text));

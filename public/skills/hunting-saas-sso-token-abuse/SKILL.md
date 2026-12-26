@@ -22,7 +22,7 @@ mitre_attack:
 ---
 # Hunting SaaS SSO Token Abuse
 
-> **Note from risks.dev:** This guide mentions helper files that aren't included here.
+> **Note from risks.dev:** We changed this guide on December 26, 2026: corrected three KQL queries (one read text as if it were structured data, one counted IP addresses instead of networks, one compared only a single address) and two Okta commands that curl rejects because of spaces in the address. It mentions helper files that aren't included here.
 
 ## Overview
 
@@ -50,8 +50,9 @@ This skill provides a hypothesis-driven hunt: baseline normal session behavior, 
   ```
 - Okta System Log access via API or SIEM ingestion:
   ```bash
-  curl -s -H "Authorization: SSWS $OKTA_API_TOKEN" \
-    "https://<org>.okta.com/api/v1/logs?filter=eventType eq \"user.session.start\"&since=2026-06-01T00:00:00Z"
+  curl -s -G -H "Authorization: SSWS $OKTA_API_TOKEN" \
+    --data-urlencode 'filter=eventType eq "user.session.start"' \
+    --data-urlencode "since=2026-06-01T00:00:00Z" "https://<org>.okta.com/api/v1/logs"
   ```
 - An IP enrichment source (GeoIP + ASN/hosting-provider classification)
 - Read access to the SIEM (KQL for Sentinel, SPL for Splunk)
@@ -80,9 +81,10 @@ This skill provides a hypothesis-driven hunt: baseline normal session behavior, 
 ## Workflow
 
 ### 1. Correlate Entra sign-in artifacts by session
-Stitch interactive, non-interactive, and SP sign-ins for one session to see the full chain.
+Stitch interactive and non-interactive sign-ins for one session to see the full chain.
 ```kusto
-union SigninLogs, AADNonInteractiveUserSignInLogs
+union SigninLogs,
+      (AADNonInteractiveUserSignInLogs | extend LocationDetails = parse_json(LocationDetails))
 | where TimeGenerated > ago(7d)
 | where isnotempty(SessionId)
 | summarize IPs=make_set(IPAddress), Apps=make_set(AppDisplayName),
@@ -95,10 +97,10 @@ union SigninLogs, AADNonInteractiveUserSignInLogs
 ```kusto
 AADNonInteractiveUserSignInLogs
 | where TimeGenerated > ago(24h)
-| extend ASN = tostring(parse_json(tostring(NetworkLocationDetails))[0].networkType)
-| summarize distinctIPs = dcount(IPAddress),
+| where isnotempty(SessionId) and isnotempty(AutonomousSystemNumber)
+| summarize distinctASNs = dcount(AutonomousSystemNumber), asns = make_set(AutonomousSystemNumber),
             ipset = make_set(IPAddress) by SessionId, UserPrincipalName
-| where distinctIPs >= 2
+| where distinctASNs >= 2
 ```
 
 ### 3. Detect impossible travel within one authenticated session
@@ -119,12 +121,12 @@ SigninLogs
 ### 4. Detect token use from hosting/VPS infrastructure
 Replayed tokens are frequently used from datacenter ASNs, unlike the user's residential/corporate ranges.
 ```kusto
+let hostingASNs = dynamic(["<asn>", "<asn>"]);  // numbers of the hosting networks you want to watch
 AADNonInteractiveUserSignInLogs
 | where TimeGenerated > ago(24h)
-| where ResultType == 0
-| extend asnOrg = tostring(parse_json(tostring(AutonomousSystemNumber)))
-| where IPAddress in (toscalar(externaldata(ip:string)["<hosting-asn-iplist>"]))
-| project TimeGenerated, UserPrincipalName, AppDisplayName, IPAddress
+| where ResultType == "0"
+| where AutonomousSystemNumber in (hostingASNs)
+| project TimeGenerated, UserPrincipalName, AppDisplayName, IPAddress, AutonomousSystemNumber
 ```
 
 ### 5. Hunt anomalous OAuth grants / illicit consent (token theft precursor)
@@ -140,8 +142,9 @@ AuditLogs
 ### 6. Hunt the Okta System Log for reused session tokens
 A single Okta session (`deviceToken`) used from divergent IPs/clients indicates hijack.
 ```bash
-curl -s -H "Authorization: SSWS $OKTA_API_TOKEN" \
-  "https://<org>.okta.com/api/v1/logs?filter=eventType eq \"policy.evaluate_sign_on\"&since=2026-06-15T00:00:00Z" \
+curl -s -G -H "Authorization: SSWS $OKTA_API_TOKEN" \
+  --data-urlencode 'filter=eventType eq "policy.evaluate_sign_on"' \
+  --data-urlencode "since=2026-06-15T00:00:00Z" "https://<org>.okta.com/api/v1/logs" \
   | jq -r '.[] | [.authenticationContext.externalSessionId, .client.ipAddress, .client.userAgent.rawUserAgent] | @tsv' \
   | sort | uniq -c | sort -rn
 ```

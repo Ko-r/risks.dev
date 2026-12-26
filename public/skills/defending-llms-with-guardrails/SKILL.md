@@ -22,7 +22,7 @@ atlas_techniques:
 ---
 # Defending LLMs with Guardrails
 
-> **Note from risks.dev:** We changed this guide on December 19, 2026: replaced a reference link that no longer works. It mentions helper files that aren't included here.
+> **Note from risks.dev:** We changed this guide on December 26, 2026: replaced a reference link that no longer works; updated MITRE ATLAS IDs and names that MITRE has replaced. It mentions helper files that aren't included here.
 
 > **Defensive scope:** This skill describes runtime defenses for production LLM applications. The example jailbreak/injection payloads exist only to validate that guardrails block them. Test against systems you own or are authorized to assess.
 
@@ -77,7 +77,7 @@ huggingface-cli login   # accept the Meta Llama license first on the model page
 | AML.T0054 | ATLAS: Defense Evasion / Impact | LLM Jailbreak | Guardrails detect and block the jailbreak attempt this technique describes |
 | AML.T0051 | ATLAS: Initial Access | LLM Prompt Injection | Input rails / PromptInjection scanner block direct injection |
 | AML.T0051.001 | ATLAS: Initial Access | LLM Prompt Injection: Indirect | Retrieval/input scanning blocks injection in retrieved content |
-| AML.T0057 | ATLAS: Exfiltration | LLM Data Leakage | Output scanners (Sensitive, Secrets, Deanonymize) block leakage |
+| AML.T0085.002 | ATLAS: Collection | Data from AI Services: Conversation Context and Memory | Output scanners (Sensitive, Secrets, Deanonymize) block leakage |
 
 ## Workflow
 

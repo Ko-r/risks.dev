@@ -44,7 +44,7 @@ mitre_attack:
 ---
 # Conducting GDPR Compliance Assessment
 
-> **Note from risks.dev:** This guide mentions helper files that aren't included here.
+> **Note from risks.dev:** We changed this guide on December 26, 2026: replaced or removed a reference link that no longer works. It mentions helper files that aren't included here.
 
 > **Effective Date**: August 2026  
 > **Legal Basis**: EU Regulation 2016/679 (GDPR), UK GDPR as amended by Data Protection Act 2018 and Data (Use and Access) Act 2025 (ukpga/2025/18)  
@@ -196,7 +196,7 @@ Generate compliance report:
 ## Tools & Systems
 
 - **ICO Self-Assessment**: https://ico.org.uk/for-organisations/sme-web-hub/checklists/gdpr-check-list/
-- **EDPB Guidelines**: https://edpb.europa.eu/our-work-tools/general-guidance_en
+- **EDPB Guidelines**: https://www.edpb.europa.eu/documents_en
 - **OneTrust / TrustArc**: Commercial GRC platforms with DPIA, Article 30, cookie consent modules
 - **Article 30 Scripts**: `article30_parser.py`, `article30_validator.py` (included)
 - **SCCs (2021)**: https://commission.europa.eu/law/law-topic/data-protection/international-dimension-data-protection/standard-contractual-clauses-scc_en

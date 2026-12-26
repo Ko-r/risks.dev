@@ -22,15 +22,17 @@ atlas_techniques:
 ---
 # Detecting Model Extraction Attacks
 
+> **Note from risks.dev:** We changed this guide on December 26, 2026: updated MITRE ATLAS IDs and names that MITRE has replaced.
+
 > **Authorized Use Only:** The extraction, inversion, and membership-inference techniques described here are intended for defenders testing their own models and for red teams operating under written authorization. Querying a third-party model to clone it, reconstruct its training data, or infer membership without permission may violate terms of service, copyright, and privacy law.
 
 ## Overview
 
-Model extraction is the family of attacks in which an adversary abuses a model's **inference API** to steal value that the model owner intended to keep private. MITRE ATLAS catalogs these under **AML.T0024 — Exfiltration via AI Inference API**, in the *Exfiltration* tactic, with three sub-techniques:
+Model extraction is the family of attacks in which an adversary abuses a model's **inference API** to steal value that the model owner intended to keep private. MITRE ATLAS catalogs these under **AML.T0024 — Exfiltration via AI Inference API**, in the *Exfiltration* tactic. Since October 2026 its three forms have IDs of their own:
 
-- **AML.T0024.000 — Infer Training Data Membership** (membership inference): the adversary determines whether a specific record was part of the training set, a privacy violation that can expose, for example, whether a patient's record trained a medical model.
-- **AML.T0024.001 — Invert AI Model** (model inversion): the adversary reconstructs representative training inputs (e.g., faces, text) by exploiting confidence scores returned by the API.
-- **AML.T0024.002 — Extract ML Model** (model stealing): the adversary repeatedly queries the victim model, collects (input, prediction) pairs, and trains a *surrogate* model offline that mimics the victim's decision boundary — avoiding the per-query cost of a Machine-Learning-as-a-Service offering and stealing the owner's intellectual property.
+- **AML.T0137.000 — Training Data Information from AI Models: Infer Membership** (membership inference, formerly AML.T0024.000): the adversary determines whether a specific record was part of the training set, a privacy violation that can expose, for example, whether a patient's record trained a medical model.
+- **AML.T0137.002 — Training Data Information from AI Models: Invert AI Model** (model inversion, formerly AML.T0024.001): the adversary reconstructs representative training inputs (e.g., faces, text) by exploiting confidence scores returned by the API.
+- **AML.T0135 — Outputs from AI Models** and **AML.T0005.001 — Replicate Behavior from Model Outputs** (model stealing, formerly AML.T0024.002): the adversary repeatedly queries the victim model, collects (input, prediction) pairs, and trains a *surrogate* model offline that mimics the victim's decision boundary — avoiding the per-query cost of a Machine-Learning-as-a-Service offering and stealing the owner's intellectual property.
 
 All three share a common signal: an attacker must send **many queries**, often crafted to probe the decision boundary (high-entropy, near-boundary, synthetic, or systematically grid-sampled inputs), and frequently requests **full confidence vectors / logits** rather than just the top label. Detection therefore centers on per-principal query monitoring, input-distribution analysis, and confidence-exposure controls, while defense centers on rate limiting, output perturbation, and reducing the information returned per query. This skill follows the MITRE ATLAS technique definition for AML.T0024 (https://atlas.mitre.org/techniques/AML.T0024) and the NIST AI RMF MEASURE function (MEASURE-2.6, security and resilience of the AI system).
 
@@ -66,9 +68,9 @@ All three share a common signal: an attacker must send **many queries**, often c
 | ID | Name (MITRE ATLAS) | Tactic |
 |----|--------------------|--------|
 | AML.T0024 | Exfiltration via AI Inference API | Exfiltration |
-| AML.T0024.000 | Infer Training Data Membership | Exfiltration |
-| AML.T0024.001 | Invert AI Model | Exfiltration |
-| AML.T0024.002 | Extract ML Model | Exfiltration |
+| AML.T0137.000 | Training Data Information from AI Models: Infer Membership | Collection |
+| AML.T0137.002 | Training Data Information from AI Models: Invert AI Model | Collection |
+| AML.T0135 | Outputs from AI Models | Collection |
 
 ## Workflow
 
@@ -140,7 +142,7 @@ print(f"Surrogate fidelity (agreement with victim): {agreement:.2%} at 2000 quer
 ```
 
 ### 4. Quantify training-data leakage with membership inference
-Run ART's black-box membership-inference attack. An accuracy meaningfully above 50% indicates the model leaks membership (AML.T0024.000).
+Run ART's black-box membership-inference attack. An accuracy meaningfully above 50% indicates the model leaks membership (AML.T0137.000).
 
 ```python
 from art.attacks.inference.membership_inference import MembershipInferenceBlackBox

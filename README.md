@@ -15,14 +15,43 @@ Connect it to Claude, Cursor, VS Code or any other app that supports MCP. Your a
 - **Free, with no account:** searches from a connected app aren't saved. See [Privacy](https://risks.dev/privacy).
 - **Open:** every guide names its author and license, and [NOTICE](NOTICE) lists every source.
 
+## What's inside
+
+### One MCP server, two libraries
+
+| Library | What it has | Address |
+| --- | --- | --- |
+| **Defensive** | More than 650 guides for protecting systems and responding to attacks | `https://risks.dev/defense/mcp` |
+| **Full** | Those guides, and others on attack techniques and penetration testing. Use the attack guides only on systems you own or have written permission to test | `https://risks.dev/mcp` |
+
+### Where the guides come from
+
+They're made from nine open security projects and two MCP servers, brought together in one place.
+
+| Project | What it adds | Guides | License |
+| --- | --- | --- | --- |
+| [Anthropic-Cybersecurity-Skills](https://github.com/mukul975/Anthropic-Cybersecurity-Skills) by mukul975 | The base of the library: incident response, forensics, cloud, identity and much more | 818 | Apache 2.0 |
+| [Splunk Security Content](https://github.com/splunk/security_content) by Splunk | Splunk searches for attacks on [VMware ESXi](https://risks.dev/wiki/guides/detecting-vmware-esxi-compromise-with-splunk) and [Okta](https://risks.dev/wiki/guides/detecting-okta-account-takeover-with-splunk), and for [fake CAPTCHA pages](https://risks.dev/wiki/guides/detecting-clickfix-and-fake-captcha-attacks-with-splunk) | 3 | Apache 2.0 |
+| [Hunting Queries & Detection Rules](https://github.com/Bert-JanP/Hunting-Queries-Detection-Rules) by Bert-Jan | Microsoft Sentinel and Defender searches for compromised [accounts](https://risks.dev/wiki/guides/detecting-entra-id-account-takeover-with-kql), [devices](https://risks.dev/wiki/guides/investigating-compromised-devices-with-defender-xdr) and [mailboxes](https://risks.dev/wiki/guides/investigating-compromised-microsoft-365-mailboxes-with-kql) | 3 | BSD 3-Clause |
+| [Panther Analysis](https://github.com/panther-labs/panther-analysis) by Panther Labs | [Finding attacks in GitHub audit logs](https://risks.dev/wiki/guides/analyzing-github-audit-logs-for-threats) | 1 | Apache 2.0 |
+| [macOS Security Compliance Project](https://github.com/usnistgov/macos_security) by NIST, NASA, DISA and Los Alamos National Laboratory | [Hardening Macs](https://risks.dev/wiki/guides/hardening-macos-with-nist-security-baselines) | 1 | CC BY 4.0 |
+| [Kyverno Policies](https://github.com/kyverno/policies) by the Kyverno project | [Rules for Kubernetes clusters](https://risks.dev/wiki/guides/enforcing-kubernetes-policies-with-kyverno) | 1 | Apache 2.0 |
+| [SkillSpector](https://github.com/NVIDIA/SkillSpector) by NVIDIA | [Checking AI agent skills before you install them](https://risks.dev/wiki/guides/vetting-ai-agent-skills) | 1 | Apache 2.0 |
+| [Vigil](https://github.com/Vigil-SOC/vigil) by Vigil SOC | [Watching what AI agents do](https://risks.dev/wiki/guides/monitoring-ai-agent-activity-with-opentelemetry) | 1 | Apache 2.0 |
+| [npm Security Best Practices](https://github.com/lirantal/npm-security-best-practices) by Liran Tal | [Safer npm installs](https://risks.dev/wiki/guides/securing-npm-installs-against-supply-chain-attacks) | 1 | Apache 2.0 |
+
+| MCP server | What it adds | Guides | License |
+| --- | --- | --- | --- |
+| [Google Security Operations and Threat Intelligence](https://github.com/google/mcp-security) by Google | [Triaging alerts and hunting for threats with it](https://risks.dev/wiki/guides/triaging-and-hunting-with-google-secops-mcp) | 1 | Apache 2.0 |
+| [falcon-mcp](https://github.com/CrowdStrike/falcon-mcp) by CrowdStrike | [Investigating alerts with it](https://risks.dev/wiki/guides/investigating-alerts-with-crowdstrike-falcon-mcp) | 1 | MIT |
+
+There's also a guide for [checking any MCP server](https://risks.dev/wiki/guides/auditing-mcp-servers-for-tool-poisoning) before you trust it.
+
+Thank you to everyone who shares their work. risks.dev is an independent project. It isn't affiliated with Anthropic or any of the projects and companies above, and none of them checked or approved it.
+
 ## Connect your app
 
-Choose a library:
-
-| Library | Address |
-| --- | --- |
-| **Defensive:** more than 640 guides for protecting systems and responding to attacks | `https://risks.dev/defense/mcp` |
-| **Full:** also covers attack techniques and penetration testing. Use those only on systems you own or have written permission to test | `https://risks.dev/mcp` |
+Pick one of the two addresses above. These examples use the defensive library.
 
 **Claude:** open Settings, then Connectors, and choose to add a custom connector. Paste the address.
 
@@ -84,23 +113,9 @@ AI apps without MCP can use the [search address](https://risks.dev/.well-known/s
 
 - **Every guide's file** is tested for hidden text, real keys, a broken header and text that could give an AI orders.
 - **Every day,** a checkup confirms that the packages and downloads in the guides still exist, and that tools with a fixed version still match the maker's files.
-- **More than 280 guides have been corrected.** A note at the top of each one says what we changed.
+- **More than 330 guides have been corrected.** A note at the top of each one says what we changed.
 
 Most commands in the guides haven't been run by us, and they can be wrong or out of date. Review a command before you run it, and [tell us](https://github.com/Ko-r/risks.dev/issues/new/choose) when something is wrong.
-
-## Where the guides come from
-
-| Source | License | Guides |
-| --- | --- | --- |
-| [Anthropic-Cybersecurity-Skills](https://github.com/mukul975/Anthropic-Cybersecurity-Skills) by mukul975 | Apache 2.0 | Most of them |
-| [Splunk Security Content](https://github.com/splunk/security_content) by Splunk | Apache 2.0 | 3 |
-| [Hunting Queries & Detection Rules](https://github.com/Bert-JanP/Hunting-Queries-Detection-Rules) by Bert-Jan | BSD 3-Clause | 3 |
-| [Google Security Operations and Threat Intelligence MCP Server](https://github.com/google/mcp-security) by Google | Apache 2.0 | 1 |
-| [falcon-mcp](https://github.com/CrowdStrike/falcon-mcp) by CrowdStrike | MIT | 1 |
-| [Vigil](https://github.com/Vigil-SOC/vigil) by Vigil SOC | Apache 2.0 | 1 |
-| [npm Security Best Practices](https://github.com/lirantal/npm-security-best-practices) by Liran Tal | Apache 2.0 | 1 |
-
-Thank you to everyone who shares their work. risks.dev is an independent project. It isn't affiliated with Anthropic or any of the projects and companies above, and none of them checked or approved it.
 
 ## Run it yourself
 

@@ -28,6 +28,8 @@ mitre_attack:
 
 # Detecting Cloud Threats with GuardDuty
 
+> **Note from risks.dev:** We changed this guide on December 26, 2026: pointed to guides that exist here instead of ones that don't.
+
 ## When to Use
 
 - When establishing continuous threat detection for new or existing AWS accounts
@@ -36,7 +38,7 @@ mitre_attack:
 - When extending threat coverage to container workloads running on EKS, ECS, or Fargate
 - When enabling malware scanning for EBS volumes attached to suspicious EC2 instances
 
-**Do not use** for Azure or GCP threat detection (see securing-azure-with-microsoft-defender or auditing-gcp-security-posture), for static code analysis, or for compliance posture monitoring (see implementing-aws-security-hub).
+**Do not use** for Azure or GCP threat detection (for Azure, see securing-azure-with-microsoft-defender), for static code analysis, or for compliance posture monitoring (see implementing-aws-security-hub).
 
 ## Prerequisites
 

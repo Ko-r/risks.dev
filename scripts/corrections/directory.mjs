@@ -25,6 +25,7 @@ export const AI_GUIDES = [
   "securing-agentic-ai-tool-invocation",
   "testing-for-system-prompt-leakage",
   "testing-prompt-injection-in-rag-pipelines",
+  "vetting-ai-agent-skills",
 ];
 
 // The original library also gave these guides IDs for attacks on AI, seemingly

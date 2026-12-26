@@ -30,6 +30,8 @@ mitre_attack:
 
 # Implementing Patch Management for OT Systems
 
+> **Note from risks.dev:** We changed this guide on December 26, 2026: pointed to guides that exist here instead of ones that don't.
+
 ## When to Use
 
 - When establishing a formal OT patch management program for the first time
@@ -38,7 +40,7 @@ mitre_attack:
 - When planning patch deployment during limited maintenance windows in continuous operations
 - When evaluating compensating controls for systems that cannot be patched
 
-**Do not use** for IT-only patch management without OT considerations, for emergency patching during active cyber incidents (see performing-ot-incident-response), or for firmware upgrades that change PLC functionality (requires separate change management).
+**Do not use** for IT-only patch management without OT considerations, for emergency patching during active cyber incidents (see implementing-ot-incident-response-playbook), or for firmware upgrades that change PLC functionality (requires separate change management).
 
 ## Prerequisites
 

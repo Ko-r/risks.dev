@@ -27,7 +27,7 @@ mitre_attack:
 
 # Building Cloud SIEM with Sentinel
 
-> **Note from risks.dev:** We changed this guide on December 25, 2026: replaced cloud commands that don't exist with the current ones; added Azure options that are required; removed MITRE ATLAS and NIST AI RMF IDs, because this guide isn't about AI.
+> **Note from risks.dev:** We changed this guide on December 26, 2026: replaced cloud commands that don't exist with the current ones; added Azure options that are required; removed MITRE ATLAS and NIST AI RMF IDs, because this guide isn't about AI; pointed to guides that exist here instead of ones that don't.
 
 ## When to Use
 
@@ -37,7 +37,7 @@ mitre_attack:
 - When performing large-scale threat hunting across petabytes of security telemetry
 - When integrating threat intelligence feeds with cloud security log analysis
 
-**Do not use** for AWS-only environments where Security Hub and GuardDuty suffice, for endpoint detection requiring EDR capabilities (use Defender for Endpoint), or for compliance posture monitoring (see building-cloud-security-posture-management).
+**Do not use** for AWS-only environments where Security Hub and GuardDuty suffice, for endpoint detection requiring EDR capabilities (use Defender for Endpoint), or for compliance posture monitoring (see implementing-cloud-security-posture-management).
 
 ## Prerequisites
 

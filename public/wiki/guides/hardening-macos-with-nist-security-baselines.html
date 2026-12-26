@@ -1,0 +1,400 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hardening macOS with NIST Security Baselines | risks.dev</title>
+<meta name="description" content="Harden Macs on macOS 15, 26 and 27 with the free macOS Security Compliance Project (mSCP) by NIST, NASA and DISA. Covers a read-only script that shows...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/hardening-macos-with-nist-security-baselines">
+<meta property="og:title" content="Hardening macOS with NIST Security Baselines | risks.dev">
+<meta property="og:description" content="Harden Macs on macOS 15, 26 and 27 with the free macOS Security Compliance Project (mSCP) by NIST, NASA and DISA. Covers a read-only script that shows...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/hardening-macos-with-nist-security-baselines">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/endpoint-security">Endpoint security</a></nav>
+<h1>Hardening macOS with NIST Security Baselines</h1>
+<p class="lead">Harden Macs on macOS 15, 26 and 27 with the free macOS Security Compliance Project (mSCP) by NIST, NASA and DISA. Covers a read-only script that shows how one Mac is protected (FileVault, firewall, Gatekeeper, System Integrity Protection, sharing), choosing a baseline such as CIS, NIST 800-171, 800-53, CMMC or DISA STIG, the settings that can lock people out, a small starter baseline, making configuration profiles, declarations and a check script, exemptions, and fixes that no longer work on new macOS versions. Use when setting up, managing or auditing Macs at work.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-what-to-watch-for">What to Watch For</a></li><li><a href="#s-verification">Verification</a></li><li><a href="#s-references">References</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> This guide was made from the <a href="https://github.com/usnistgov/macos_security" rel="nofollow noopener">macOS Security Compliance Project</a> by NIST, NASA, DISA and Los Alamos National Laboratory, used under <a href="https://creativecommons.org/licenses/by/4.0/" rel="nofollow noopener">CC BY 4.0</a>, in its version of December 23, 2026. We wrote the steps and the starter baseline, and turned some of the project&#39;s checks into one short script. We also compared the project&#39;s settings with Apple&#39;s documentation, which turned up the problems in &quot;What to Watch For&quot;. We tested our script with made-up answers and checked the starter baseline against the project&#39;s own files, but we didn&#39;t try either on a real Mac. NIST hasn&#39;t checked or endorsed this guide.</p>
+</blockquote>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>You look after Macs at work and want one written standard that can be checked</li>
+<li>A customer, an insurer or the law asks for CIS, NIST 800-171, CMMC or a DISA STIG on your Macs</li>
+<li>You want to see quickly how one Mac is protected</li>
+</ul>
+<p>For other systems, use <a href="/wiki/guides/hardening-windows-endpoint-with-cis-benchmark">hardening-windows-endpoint-with-cis-benchmark</a> or <a href="/wiki/guides/hardening-linux-endpoint-with-cis-benchmark">hardening-linux-endpoint-with-cis-benchmark</a>.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li><strong>macOS 15, 26 or 27.</strong> The project covers all three.</li>
+<li><strong>A spare Mac to test on.</strong> Some settings can lock people out. Never try them first on a Mac someone needs.</li>
+<li><strong>Device management (MDM)</strong> for more than a few Macs. About half of the settings only work through a configuration profile or a declaration, which a management system sends to the Mac.</li>
+<li><strong>Python 3.12.1 or newer</strong> on a Mac or Linux, or a program that runs containers, for the project&#39;s tool. Step 1 doesn&#39;t need it.</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-take-a-quick-look-at-one-mac">Step 1: Take a quick look at one Mac</h3>
+<p>Save this as <code>mac-look.sh</code> and run it with <code>sudo sh mac-look.sh</code>. It only reads settings.</p>
+<pre tabindex="0"><code>#!/bin/sh
+# A quick look at how a Mac is protected. It reads settings and changes nothing.
+# Made from checks in NIST's macOS Security Compliance Project (CC BY 4.0).
+
+if [ &quot;$(/usr/bin/id -u)&quot; -ne 0 ]; then
+  echo &quot;Run this with sudo. Without it, some answers are wrong.&quot; &gt;&amp;2
+  exit 2
+fi
+
+looks=0
+say() { # say &lt;0 if it's right&gt; &lt;what should be true&gt;
+  if [ &quot;$1&quot; -eq 0 ]; then echo &quot;OK    $2&quot;; else echo &quot;LOOK  $2&quot;; looks=$((looks + 1)); fi
+}
+shows() { printf '%s\n' &quot;$1&quot; | /usr/bin/grep -q -- &quot;$2&quot;; }
+
+mac=$(/usr/libexec/mdmclient QuerySecurityInfo 2&gt;/dev/null)
+services=$(/bin/launchctl print-disabled system 2&gt;/dev/null)
+off() { # is this service neither switched on nor running?
+  ! shows &quot;$services&quot; &quot;\&quot;$1\&quot; =&gt; enabled&quot; &amp;&amp; [ -z &quot;$(/bin/launchctl print &quot;system/$1&quot; 2&gt;/dev/null)&quot; ]
+}
+
+echo &quot;--- macOS itself&quot;
+shows &quot;$(/usr/bin/csrutil status 2&gt;/dev/null)&quot; &quot;status: enabled&quot;; say $? &quot;System Integrity Protection is on&quot;
+shows &quot;$(/sbin/mount | /usr/bin/grep ' / ')&quot; &quot;sealed&quot;; say $? &quot;The system volume is sealed&quot;
+shows &quot;$mac&quot; &quot;SecureBootLevel = full&quot;; say $? &quot;Startup security is set to Full&quot;
+last=$(/usr/bin/defaults read /Library/Preferences/com.apple.SoftwareUpdate.plist LastFullSuccessfulDate 2&gt;/dev/null | /usr/bin/cut -c1-10 | /usr/bin/tr -d -)
+[ &quot;${last:-0}&quot; -ge &quot;$(/bin/date -v-30d +%Y%m%d)&quot; ]; say $? &quot;It looked for updates in the last 30 days&quot;
+
+echo &quot;--- Data and programs&quot;
+shows &quot;$(/usr/bin/fdesetup status 2&gt;/dev/null)&quot; &quot;FileVault is On&quot;; say $? &quot;FileVault encrypts the disk&quot;
+shows &quot;$(/usr/sbin/spctl --status 2&gt;&amp;1)&quot; &quot;assessments enabled&quot;; say $? &quot;Gatekeeper checks new programs&quot;
+[ &quot;$(/usr/bin/xprotect status 2&gt;/dev/null | /usr/bin/grep -c -E '(launch|background) scans: enabled')&quot; -eq 2 ]; say $? &quot;XProtect looks for malware&quot;
+[ -z &quot;$(/usr/bin/find /System/Volumes/Data/Users -mindepth 1 -maxdepth 1 -type d ! \( -perm 700 -o -perm 711 \) ! -name Shared ! -name Guest)&quot; ]; say $? &quot;Home folders are closed to other people&quot;
+! shows &quot;$(/usr/bin/dscl /Local/Default read /Users/root AuthenticationAuthority 2&gt;/dev/null)&quot; &quot;AuthenticationAuthority&quot;; say $? &quot;Nobody can log in as root&quot;
+
+echo &quot;--- Ways in over the network&quot;
+shows &quot;$(/usr/libexec/ApplicationFirewall/socketfilterfw --getglobalstate 2&gt;/dev/null)&quot; &quot;State = [12]&quot;; say $? &quot;The firewall is on&quot;
+off com.openssh.sshd; say $? &quot;Remote Login (SSH) is off&quot;
+off com.apple.screensharing; say $? &quot;Screen Sharing is off&quot;
+off com.apple.smbd; say $? &quot;File Sharing is off&quot;
+off com.apple.AEServer; say $? &quot;Remote Apple Events are off&quot;
+shows &quot;$mac&quot; &quot;RemoteDesktopEnabled = 0&quot;; say $? &quot;Remote Management is off&quot;
+
+echo &quot;--- For you to judge&quot;
+printf 'Administrators:'
+for user in $(/usr/bin/dscl . -list /Users UniqueID | /usr/bin/awk '$2 &gt; 500 {print $1}'); do
+  shows &quot;$(/usr/bin/dsmemberutil checkmembership -U &quot;$user&quot; -G admin 2&gt;/dev/null)&quot; &quot;is a member&quot; &amp;&amp; printf ' %s' &quot;$user&quot;
+done
+printf '\nDevice management:%s\n' &quot;$(/usr/bin/profiles status -type enrollment 2&gt;/dev/null | /usr/bin/awk -F: '/MDM enrollment/ {print $2}')&quot;
+
+echo &quot;$looks to look at&quot;
+[ &quot;$looks&quot; -eq 0 ]</code></pre>
+<p>What to do about each LOOK:</p>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Marked</th>
+<th>What to do</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>System Integrity Protection, the system volume, startup security</td>
+<td>Find out who changed it and why, because this takes a restart into Recovery. If nobody knows, treat the Mac as tampered with. An old Intel Mac without a T2 chip has no startup security setting</td>
+</tr>
+<tr>
+<td>Updates</td>
+<td>Run <code>softwareupdate --list</code> and install what&#39;s there</td>
+</tr>
+<tr>
+<td>FileVault</td>
+<td>Switch it on through your management system, so the recovery key is kept there. Without management, use System Settings &gt; Privacy &amp; Security, and store the key somewhere safe that isn&#39;t the Mac</td>
+</tr>
+<tr>
+<td>Gatekeeper, XProtect</td>
+<td>Someone switched off a protection that&#39;s on by default. Ask why, then look for programs from outside the App Store</td>
+</tr>
+<tr>
+<td>Home folders</td>
+<td>Other accounts on this Mac can open them. <code>sudo chmod og-rwx /Users/NAME</code> closes one</td>
+</tr>
+<tr>
+<td>Root</td>
+<td>Switch the root user off in Directory Utility. People can use <code>sudo</code></td>
+</tr>
+<tr>
+<td>Firewall</td>
+<td>System Settings &gt; Network &gt; Firewall</td>
+</tr>
+<tr>
+<td>Sharing</td>
+<td>System Settings &gt; General &gt; Sharing. Leave on what you use, such as Remote Management for your support team, and write that down</td>
+</tr>
+</tbody></table></div>
+<p>Then read the last two lines. People who work as an administrator all day give every program they run more power, so give them a second account for that. &quot;No&quot; at device management means that you can&#39;t send settings to this Mac or wipe it when it&#39;s lost.</p>
+<h3 id="s-step-2-choose-a-baseline">Step 2: Choose a baseline</h3>
+<p>A baseline is a list of settings. If a law or contract names one, take that. If not, take <code>cis_lvl1</code> or the starter in step 4.</p>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Baseline</th>
+<th>For</th>
+<th>Settings</th>
+<th>Switches off</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>cis_lvl1</code></td>
+<td>Most companies</td>
+<td>96</td>
+<td></td>
+</tr>
+<tr>
+<td><code>cis_lvl2</code></td>
+<td>Companies that accept more limits</td>
+<td>114</td>
+<td></td>
+</tr>
+<tr>
+<td><code>nlmapgov_base</code>, <code>nlmapgov_plus</code></td>
+<td>The Dutch government</td>
+<td>37, 86</td>
+<td></td>
+</tr>
+<tr>
+<td><code>cisv8</code></td>
+<td>The CIS Controls</td>
+<td>167</td>
+<td>Password login, Wi-Fi, Bluetooth</td>
+</tr>
+<tr>
+<td><code>cmmc_lvl1</code></td>
+<td>US defense suppliers, level 1</td>
+<td>86</td>
+<td>Password login</td>
+</tr>
+<tr>
+<td><code>800-171</code>, <code>cmmc_lvl2</code></td>
+<td>Suppliers with controlled information (CUI)</td>
+<td>194, 196</td>
+<td>Password login, Wi-Fi, Bluetooth. Halts</td>
+</tr>
+<tr>
+<td><code>800-53r5_low</code>, <code>800-53r5_moderate</code>, <code>800-53r5_high</code></td>
+<td>US government agencies</td>
+<td>167, 199, 202</td>
+<td>Password login, Wi-Fi, Bluetooth. Halts</td>
+</tr>
+<tr>
+<td><code>disa_stig</code></td>
+<td>The US military</td>
+<td>161</td>
+<td>Password login, Bluetooth</td>
+</tr>
+<tr>
+<td><code>cnssi-1253_low</code>, <code>cnssi-1253_moderate</code>, <code>cnssi-1253_high</code></td>
+<td>US national security systems</td>
+<td>213, 216, 217</td>
+<td>Password login, Wi-Fi, Bluetooth. Halts</td>
+</tr>
+<tr>
+<td><code>hicp_lp</code></td>
+<td>Health care</td>
+<td>133</td>
+<td>Password login, Wi-Fi, Bluetooth</td>
+</tr>
+</tbody></table></div>
+<p>The numbers are for macOS 27. They leave out what macOS already does by itself or can&#39;t do at all. The last column is why you never use a baseline as it comes:</p>
+<ul>
+<li><strong>Password login:</strong> <code>auth_smartcard_enforce</code> lets people in only with a smart card. Without cards and readers, everyone is locked out.</li>
+<li><strong>Wi-Fi and Bluetooth:</strong> <code>system_settings_wifi_disable</code> and <code>system_settings_bluetooth_disable</code>. A laptop without Wi-Fi can&#39;t hear from your management system, so you can&#39;t undo it from afar. NIST says the Wi-Fi rule doesn&#39;t apply if you need Wi-Fi to reach your own network.</li>
+<li><strong>Halts:</strong> <code>audit_failure_halt</code> shuts the Mac down when it can&#39;t write its audit log, for example because the disk is full.</li>
+</ul>
+<h3 id="s-step-3-get-the-project">Step 3: Get the project</h3>
+<pre tabindex="0"><code>git clone https://github.com/usnistgov/macos_security.git
+cd macos_security
+git log -1 --format='%H %cd'
+python3 -m venv .venv
+source .venv/bin/activate
+python3 -m pip install --upgrade -r requirements.txt
+./mscp.py baseline -l</code></pre>
+<p>Write down the version that <code>git log</code> shows, so you can make the same files again later. The last command lists the baselines. On Windows, use the project&#39;s container, <code>ghcr.io/usnistgov/mscp_2.0:latest</code>.</p>
+<h3 id="s-step-4-leave-out-what-you-can-t-live-with">Step 4: Leave out what you can&#39;t live with</h3>
+<p><strong>From an official baseline:</strong></p>
+<pre tabindex="0"><code>./mscp.py --os_version 27.0 baseline -k cis_lvl1 -t</code></pre>
+<p>It asks for a name, then goes through the settings one by one: keep it or not, and with which value. You find the result in <code>custom/baselines/</code>. Keep a list of what you left out, who decided it and why. An auditor will ask for that.</p>
+<p>Check these answers with extra care:</p>
+<ul>
+<li><strong>The four settings above,</strong> if your baseline has them.</li>
+<li><strong>Password length.</strong> The CIS, DISA and Dutch baselines have their own value. The others that set one use the project&#39;s standard, which is only 6 characters in the version we used. Enter 15.</li>
+<li><strong>Password rules that NIST no longer wants.</strong> Its own advice is a long password, without forced symbols or regular changes. Still, some baselines have <code>pwpolicy_max_lifetime_enforce</code>, <code>pwpolicy_alpha_numeric_enforce</code> and <code>pwpolicy_special_character_enforce</code>. Leave them out unless your contract asks for them.</li>
+<li><strong><code>os_unlock_active_user_session_disable</code>,</strong> also in CIS. Touch ID stops unlocking the screen unless the Mac also gets the profile that the project makes for it. Never use it together with smart cards and Platform Single Sign-On.</li>
+</ul>
+<p><strong>Or from this starter,</strong> if no rule tells you what to use. Its 30 settings protect against theft, guessed passwords, bad downloads and open doors on the network. None of them needs a smart card or switches off Wi-Fi. Save it as <code>custom/baselines/starter_macos_27.0.yaml</code>. For another macOS version, change the number in the title, the version and the file name.</p>
+<pre tabindex="0"><code>title: 'macOS 27.0: Starter Baseline'
+description: Basic protection for work Macs.
+authors:
+  - name: IT Team
+    organization: Your Company
+parent_values: cis_lvl1
+platform:
+  os: macOS
+  version: 27.0
+profile:
+  - section: Operating System
+    rules:
+      - os_sip_enable
+      - os_authenticated_root_enable
+      - os_secure_boot_verify
+      - os_gatekeeper_enable
+      - os_anti_virus_installed
+      - os_root_disable
+      - os_home_folders_secure
+      - os_safari_open_safe_downloads_disable
+  - section: Password Policy
+    rules:
+      - pwpolicy_minimum_length_enforce
+      - pwpolicy_account_lockout_enforce
+      - pwpolicy_account_lockout_timeout_enforce
+  - section: System Settings
+    rules:
+      - system_settings_filevault_enforce
+      - system_settings_firewall_enable
+      - system_settings_gatekeeper_identified_developers_allowed
+      - system_settings_automatic_login_disable
+      - system_settings_guest_account_disable
+      - system_settings_guest_access_smb_disable
+      - system_settings_screensaver_password_enforce
+      - system_settings_screensaver_ask_for_password_delay_enforce
+      - system_settings_screensaver_timeout_enforce
+      - system_settings_critical_update_install_enforce
+      - system_settings_software_update_download_enforce
+      - system_settings_install_macos_updates_enforce
+      - system_settings_softwareupdate_current
+      - system_settings_ssh_disable
+      - system_settings_screen_sharing_disable
+      - system_settings_remote_management_disable
+      - system_settings_rae_disable
+      - system_settings_smbd_disable
+      - system_settings_internet_sharing_disable</code></pre>
+<p><code>parent_values: cis_lvl1</code> means that values come from CIS level 1: passwords of 15 characters, 5 wrong tries and a locked screen after 15 minutes. After those 5 tries, the account waits for 15 minutes. Take out the sharing settings that you use, such as <code>system_settings_remote_management_disable</code>.</p>
+<h3 id="s-step-5-make-the-files">Step 5: Make the files</h3>
+<pre tabindex="0"><code>./mscp.py guidance custom/baselines/starter_macos_27.0.yaml -p -s -d</code></pre>
+<p>You get them in <code>build/starter_macos_27.0/</code>. Running it again empties that folder first, so keep your own files elsewhere.</p>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>File</th>
+<th>Use</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>mobileconfigs/unsigned/*.mobileconfig</code></td>
+<td>Configuration profiles for your management system</td>
+</tr>
+<tr>
+<td><code>configurations/</code>, <code>activations/</code>, <code>assets/</code></td>
+<td>Declarations, for management systems that support declarative management</td>
+</tr>
+<tr>
+<td><code>starter_macos_27.0_compliance.sh</code></td>
+<td>Checks a Mac, and can fix part of it</td>
+</tr>
+<tr>
+<td><code>starter_macos_27.0_restore.sh</code></td>
+<td>Puts settings back to Apple&#39;s defaults, not to what you had before</td>
+</tr>
+<tr>
+<td><code>preferences/org.starter_macos_27.0.audit.plist</code></td>
+<td>A template for exemptions</td>
+</tr>
+</tbody></table></div>
+<p>Read a profile before you send it out. It&#39;s a text file.</p>
+<h3 id="s-step-6-test-on-one-mac">Step 6: Test on one Mac</h3>
+<ol>
+<li><p>Make sure that you can get back in: a backup, a second administrator account and the FileVault recovery key.</p>
+</li>
+<li><p>Check the Mac before you change anything:</p>
+<pre tabindex="0"><code>sudo ./starter_macos_27.0_compliance.sh --check</code></pre>
+<p>The results are in <code>/Library/Logs/</code>, in a file that ends in <code>_baseline.csv</code>: each rule, whether it passed, what was found and what was expected.</p>
+</li>
+<li><p>Send the profiles and declarations to this one Mac and check again.</p>
+</li>
+<li><p>For what&#39;s left, run the script without options. Its menu shows each command and asks before it runs it. <code>--fix</code> runs them all without asking, so use that only when you&#39;ve read them.</p>
+</li>
+<li><p>Restart, log in, and use the Mac for some days: Wi-Fi, printers, video calls, your own programs, remote support.</p>
+</li>
+</ol>
+<p>A rule can fail although the setting is right. Many checks want to know whether a profile forces the setting, so a firewall that someone switched on by hand still counts as a failure.</p>
+<h3 id="s-step-7-roll-it-out">Step 7: Roll it out</h3>
+<p>Start with a few volunteers from different teams, then go on in groups. When someone can&#39;t work with a setting, exempt that Mac instead of dropping the rule for everyone:</p>
+<pre tabindex="0"><code>sudo /usr/libexec/PlistBuddy -c &quot;Add :RULE_NAME:exempt bool true&quot; /Library/Preferences/org.starter_macos_27.0.audit.plist
+sudo /usr/libexec/PlistBuddy -c &quot;Add :RULE_NAME:exempt_reason string 'Why, who approved it, until when'&quot; /Library/Preferences/org.starter_macos_27.0.audit.plist</code></pre>
+<p>The fix then skips this rule. The profile still applies, so take the Mac out of that profile&#39;s group too.</p>
+<h3 id="s-step-8-keep-checking">Step 8: Keep checking</h3>
+<ul>
+<li>Let your management system run the script with <code>--check --quiet=1</code> every week, collect the results and tell you when a Mac that passed starts to fail.</li>
+<li>When Apple brings out a new macOS or the project a new version, get the project again, compare your baseline with the new one and repeat step 6.</li>
+</ul>
+<h2 id="s-what-to-watch-for">What to Watch For</h2>
+<p>We found these when we compared the project&#39;s version of December 23, 2026 with Apple&#39;s documentation:</p>
+<ul>
+<li><strong>The firewall fixes do nothing since macOS 15.</strong> <code>system_settings_firewall_enable</code> and <code>system_settings_firewall_stealth_mode_enable</code> write to <code>com.apple.alf.plist</code>. Apple says that the firewall&#39;s settings are no longer there. Use the profile, which has the right setting, or <code>sudo /usr/libexec/ApplicationFirewall/socketfilterfw --setglobalstate on</code>.</li>
+<li><strong>The old update profile is gone in macOS 27.</strong> Apple removed <code>com.apple.SoftwareUpdate</code> there. <code>os_config_data_install_enforce</code> and <code>system_settings_software_update_app_update_enforce</code> still use only that. The other update rules use the declaration <code>com.apple.configuration.softwareupdate.settings</code>, which needs a supervised Mac.</li>
+<li><strong>Three of the starter&#39;s settings aren&#39;t in Apple&#39;s published lists:</strong> <code>os_safari_open_safe_downloads_disable</code>, <code>system_settings_automatic_login_disable</code> and <code>system_settings_internet_sharing_disable</code>. The check only shows that the profile arrived, so try them on your test Mac. With FileVault on, automatic login is impossible anyway.</li>
+<li><strong>Removing the FileVault profile doesn&#39;t switch FileVault off.</strong> The disk stays encrypted, so keep the recovery keys.</li>
+<li><strong>A pass isn&#39;t proof of safety.</strong> The script looks at settings, not at what&#39;s happening on the Mac. You still need updates, backups and something that notices attacks.</li>
+</ul>
+<h2 id="s-verification">Verification</h2>
+<ul>
+<li><input disabled="" type="checkbox"> The quick look shows OK, or a written reason for each LOOK</li>
+<li><input disabled="" type="checkbox"> You can log in with a password after a restart, and your management system still reaches the Mac</li>
+<li><input disabled="" type="checkbox"> The recovery key of one Mac in your management system really opens that Mac</li>
+<li><input disabled="" type="checkbox"> The check script passes, or the rest has a written exemption</li>
+<li><input disabled="" type="checkbox"> A Mac that you change by hand on purpose shows up in your next check</li>
+</ul>
+<h2 id="s-references">References</h2>
+<ul>
+<li>macOS Security Compliance Project: <a href="https://github.com/usnistgov/macos_security" rel="nofollow noopener">https://github.com/usnistgov/macos_security</a> and its <a href="https://pages.nist.gov/macos_security/" rel="nofollow noopener">documentation</a></li>
+<li>NIST SP 800-219, about this project: <a href="https://csrc.nist.gov/pubs/sp/800/219/r1/final" rel="nofollow noopener">https://csrc.nist.gov/pubs/sp/800/219/r1/final</a></li>
+<li>Apple, about this project: <a href="https://support.apple.com/guide/certifications/macos-security-compliance-project-apc322685bb2/web" rel="nofollow noopener">https://support.apple.com/guide/certifications/macos-security-compliance-project-apc322685bb2/web</a></li>
+<li>Apple, managing FileVault: <a href="https://support.apple.com/guide/deployment/manage-filevault-with-device-management-dep0a2cb7686/web" rel="nofollow noopener">https://support.apple.com/guide/deployment/manage-filevault-with-device-management-dep0a2cb7686/web</a></li>
+<li>Apple, managing updates: <a href="https://support.apple.com/guide/deployment/install-and-enforce-software-updates-depd30715cbb/web" rel="nofollow noopener">https://support.apple.com/guide/deployment/install-and-enforce-software-updates-depd30715cbb/web</a></li>
+<li>Apple, macOS 15 release notes, about the firewall: <a href="https://developer.apple.com/documentation/macos-release-notes/macos-15-release-notes" rel="nofollow noopener">https://developer.apple.com/documentation/macos-release-notes/macos-15-release-notes</a></li>
+<li>Apple&#39;s list of settings for device management: <a href="https://github.com/apple/device-management" rel="nofollow noopener">https://github.com/apple/device-management</a></li>
+<li>NIST SP 800-63B, about passwords: <a href="https://pages.nist.gov/800-63-4/sp800-63b.html" rel="nofollow noopener">https://pages.nist.gov/800-63-4/sp800-63b.html</a></li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/endpoint-security">Endpoint security</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>hardening-macos-with-nist-security-baselines</code></li>
+<li>MITRE ATT&amp;CK: T1021.004, T1021.005, T1078.001, T1110.001, T1553.001, T1685, T1686</li>
+<li>NIST CSF: PR.PS-01, PR.PS-02, PR.DS-01, PR.AA-01, PR.IR-01, DE.CM-09</li>
+<li><a href="/skills/hardening-macos-with-nist-security-baselines/SKILL.md">Markdown file</a></li>
+</ul>
+<p>Made from <a href="https://github.com/usnistgov/macos_security">macOS Security Compliance Project</a> by NIST, NASA, DISA and Los Alamos National Laboratory, <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/performing-nist-csf-maturity-assessment">Performing NIST CSF Maturity Assessment</a></li><li><a href="/wiki/guides/hardening-linux-endpoint-with-cis-benchmark">Hardening Linux Endpoint with CIS Benchmark</a></li><li><a href="/wiki/guides/hardening-windows-endpoint-with-cis-benchmark">Hardening Windows Endpoint with CIS Benchmark</a></li><li><a href="/wiki/guides/hardening-docker-containers-for-production">Hardening Docker Containers for Production</a></li><li><a href="/wiki/guides/conducting-cyber-risk-assessment-with-nist-800-30">Conducting a Cyber Risk Assessment with NIST SP 800-30</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Most skill guides are from <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. The rest are made from <a href="/support#sources">other open projects</a>. risks.dev is an independent project and isn't affiliated with Anthropic or any of them.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a><a href="https://github.com/Ko-r/risks.dev">Source code</a></nav>
+  </div>
+</footer>
+</body>
+</html>

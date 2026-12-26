@@ -29,6 +29,8 @@ mitre_attack:
 ---
 # Performing IOC Enrichment Automation
 
+> **Note from risks.dev:** We changed this guide on December 26, 2026: abuse.ch now needs a free key for this data, so the example sends one.
+
 ## When to Use
 
 Use this skill when:
@@ -41,7 +43,7 @@ Use this skill when:
 
 ## Prerequisites
 
-- API keys: VirusTotal (free or premium), AbuseIPDB, Shodan, URLScan.io, GreyNoise
+- API keys: VirusTotal (free or premium), AbuseIPDB, Shodan, URLScan.io, GreyNoise, and abuse.ch (free, https://auth.abuse.ch/) for MalwareBazaar
 - Python 3.8+ with `requests`, `vt-py`, `shodan` libraries
 - MISP instance or TIP for cross-referencing organizational intelligence
 - SOAR platform (optional) for workflow integration
@@ -81,6 +83,7 @@ class IOCEnrichmentEngine:
         self.abuseipdb_key = config["abuseipdb_key"]
         self.greynoise_key = config["greynoise_key"]
         self.urlscan_key = config["urlscan_key"]
+        self.abuse_ch_key = config["abuse_ch_key"]
 
     def enrich_ip(self, ip_address):
         result = EnrichmentResult(ioc_value=ip_address, ioc_type="ip")
@@ -215,6 +218,7 @@ class IOCEnrichmentEngine:
         try:
             response = requests.post(
                 "https://mb-api.abuse.ch/api/v1/",
+                headers={"Auth-Key": self.abuse_ch_key},
                 data={"query": "get_info", "hash": file_hash}
             )
             mb_data = response.json()
@@ -299,7 +303,8 @@ config = {
     "shodan_key": "YOUR_SHODAN_KEY",
     "abuseipdb_key": "YOUR_ABUSEIPDB_KEY",
     "greynoise_key": "YOUR_GREYNOISE_KEY",
-    "urlscan_key": "YOUR_URLSCAN_KEY"
+    "urlscan_key": "YOUR_URLSCAN_KEY",
+    "abuse_ch_key": "YOUR_ABUSE_CH_KEY"
 }
 
 engine = IOCEnrichmentEngine(config)

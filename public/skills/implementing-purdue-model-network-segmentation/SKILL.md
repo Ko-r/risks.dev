@@ -31,6 +31,8 @@ mitre_attack:
 
 # Implementing Purdue Model Network Segmentation
 
+> **Note from risks.dev:** We changed this guide on December 26, 2026: pointed to guides that exist here instead of ones that don't.
+
 ## When to Use
 
 - When designing or retrofitting network architecture for an ICS/SCADA environment
@@ -39,7 +41,7 @@ mitre_attack:
 - When remediating audit findings about flat OT networks or direct IT-to-OT connectivity
 - When segmenting a converged IT/OT network after an acquisition or merger
 
-**Do not use** for micro-segmentation within a single Purdue level (see implementing-zone-conduit-model-for-ics), for cloud-native environments without traditional ICS networks, or for network segmentation in purely IT environments.
+**Do not use** for micro-segmentation within a single Purdue level (see implementing-iec-62443-security-zones), for cloud-native environments without traditional ICS networks, or for network segmentation in purely IT environments.
 
 ## Prerequisites
 

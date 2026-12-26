@@ -35,7 +35,7 @@ mitre_attack:
 
 # Implementing API Threat Protection with Apigee
 
-> **Note from risks.dev:** We changed this guide on December 19, 2026: moved a comment that made the proxy file invalid; replaced Google Cloud commands and options that don't exist with the current ones.
+> **Note from risks.dev:** We changed this guide on December 26, 2026: moved a comment that made the proxy file invalid; replaced Google Cloud commands and options that don't exist with the current ones; replaced or removed a reference link that no longer works.
 
 ## Overview
 
@@ -341,4 +341,4 @@ gcloud apigee deployments list \
 - Google Cloud Apigee Security Best Practices: https://cloud.google.com/architecture/best-practices-securing-applications-and-apis-using-apigee
 - Apigee Advanced API Security: https://docs.cloud.google.com/apigee/docs/api-security
 - Apigee OWASP API Top 10: https://docs.apigee.com/api-platform/faq/owasp-top-api-threats
-- Wallarm Apigee Security Policies Guide: https://lab.wallarm.com/what/apigee-api-security-policies-howto/
+- Apigee policy reference: https://docs.cloud.google.com/apigee/docs/api-platform/reference/policies/reference-overview-policy

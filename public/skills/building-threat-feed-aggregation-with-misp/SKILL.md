@@ -27,7 +27,7 @@ mitre_attack:
 ---
 # Building Threat Feed Aggregation with MISP
 
-> **Note from risks.dev:** We changed this guide on December 19, 2026: added imports that a Python sample needs to run.
+> **Note from risks.dev:** We changed this guide on December 26, 2026: added imports that a Python sample needs to run; corrected the names of MISP's built-in feeds and the MalwareBazaar address, which now needs a free key.
 
 ## Overview
 
@@ -139,13 +139,13 @@ class MISPFeedManager:
 
     def enable_default_feeds(self):
         """Enable recommended default OSINT feeds."""
+        # Names as in MISP's own list. Its URLhaus, ThreatFox and MalwareBazaar feeds
+        # stopped working in October 2026: add those yourself, with an Auth-Key.
         recommended_feeds = [
             "CIRCL OSINT Feed",
-            "Botvrij.eu - Indicators of Compromise",
-            "abuse.ch URLhaus Host file",
-            "abuse.ch Feodo Tracker",
-            "abuse.ch SSL Blacklist",
-            "malwaredomainlist",
+            "The Botvrij.eu Data",
+            "Feodo IP Blocklist",
+            "abuse.ch SSL IPBL",
             "CyberCure - IP Feed",
         ]
 
@@ -200,9 +200,10 @@ manager = MISPFeedManager(
     "YOUR_MISP_API_KEY",
 )
 manager.enable_default_feeds()
+# Put in your free Auth-Key from https://auth.abuse.ch/
 manager.add_custom_feed(
     name="Abuse.ch MalwareBazaar Recent",
-    url="https://bazaar.abuse.ch/export/csv/recent/",
+    url="https://mb-api.abuse.ch/v2/files/exports/YOUR-AUTH-KEY/recent.csv",
     provider="abuse.ch",
     feed_format="csv",
 )

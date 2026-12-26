@@ -28,6 +28,8 @@ nist_csf:
 
 # Collecting Volatile Evidence from Compromised Hosts
 
+> **Note from risks.dev:** We changed this guide on December 26, 2026: replaced wmic, which Microsoft removed from Windows 11, with PowerShell.
+
 ## When to Use
 - Security incident confirmed and compromised host identified
 - Before system isolation, shutdown, or remediation begins
@@ -114,13 +116,14 @@ iptables -L -n -v > "$EVIDENCE_DIR/iptables_rules.txt"  # Linux
 ```bash
 # Windows - Detailed process list
 tasklist /V /FO CSV > "$EVIDENCE_DIR/process_list_verbose.csv"
-wmic process list full > "$EVIDENCE_DIR/wmic_process_full.txt"
+Get-CimInstance Win32_Process | Format-List * > "$EVIDENCE_DIR/process_full.txt"
 Get-Process | Select-Object Id,ProcessName,Path,StartTime,CPU,WorkingSet |
   Export-Csv "$EVIDENCE_DIR/ps_processes.csv" -NoTypeInformation
 
 # Windows - Process with command line and parent
-wmic process get ProcessId,Name,CommandLine,ParentProcessId,ExecutablePath /FORMAT:CSV > \
-  "$EVIDENCE_DIR/process_commandlines.csv"
+Get-CimInstance Win32_Process |
+  Select-Object ProcessId,ParentProcessId,Name,CommandLine,ExecutablePath,CreationDate |
+  Export-Csv "$EVIDENCE_DIR/process_commandlines.csv" -NoTypeInformation
 
 # Linux - Full process tree
 ps auxwwf > "$EVIDENCE_DIR/process_tree.txt"

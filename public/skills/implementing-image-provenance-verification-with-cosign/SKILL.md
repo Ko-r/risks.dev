@@ -36,7 +36,7 @@ mitre_attack:
 
 # Implementing Image Provenance Verification with Cosign
 
-> **Note from risks.dev:** We changed this guide on December 19, 2026: installs now use fixed versions and check downloads before running them.
+> **Note from risks.dev:** We changed this guide on December 26, 2026: installs now use fixed versions and check downloads before running them; replaced Kyverno policies of a type that Kyverno 1.20 no longer runs.
 
 ## Overview
 
@@ -291,29 +291,50 @@ spec:
 ### Kyverno Integration
 
 ```yaml
-apiVersion: kyverno.io/v1
-kind: ClusterPolicy
+# Put in your own organization, repository, workflow and branch.
+# Before you block, set validationActions to [Deny] and failurePolicy to Fail.
+apiVersion: policies.kyverno.io/v1
+kind: ImageValidatingPolicy
 metadata:
   name: verify-image-signature
 spec:
-  validationFailureAction: Enforce
-  rules:
-    - name: verify-cosign-signature
-      match:
-        any:
-          - resources:
-              kinds: ["Pod"]
-      verifyImages:
-        - imageReferences:
-            - "ghcr.io/myorg/*"
-          attestors:
-            - entries:
-                - keyless:
-                    subject: "https://github.com/myorg/*"
-                    issuer: "https://token.actions.githubusercontent.com"
-                    rekor:
-                      url: https://rekor.sigstore.dev
+  validationActions: [Audit]
+  failurePolicy: Ignore
+  webhookConfiguration:
+    timeoutSeconds: 30
+  matchConstraints:
+    resourceRules:
+    - apiGroups: [""]
+      apiVersions: ["v1"]
+      operations: ["CREATE", "UPDATE"]
+      resources: ["pods"]
+  matchImageReferences:
+  - glob: ghcr.io/myorg/*
+  validationConfigurations:
+    mutateDigest: true
+    verifyDigest: false
+    required: true
+  attestors:
+  - name: github
+    cosign:
+      keyless:
+        identities:
+        - issuer: https://token.actions.githubusercontent.com
+          subject: https://github.com/myorg/myapp/.github/workflows/release.yml@refs/heads/main
+      ctlog:
+        url: https://rekor.sigstore.dev
+  variables:
+  - name: allImages
+    expression: >-
+      images.?containers.orValue([]) + images.?initContainers.orValue([]) +
+      images.?ephemeralContainers.orValue([])
+  validations:
+  - message: The image must be signed by our release workflow.
+    expression: >-
+      variables.allImages.map(image, verifyImageSignatures(image, [attestors.github])).all(count, count > 0)
 ```
+
+For exceptions, testing and moving to `Deny`, see enforcing-kubernetes-policies-with-kyverno.
 
 ## Transparency Log (Rekor)
 

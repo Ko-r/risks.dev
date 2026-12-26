@@ -255,7 +255,7 @@ const passed = [];
 const note = (name, bad) => { if (bad.length) problems[name] = bad; else passed.push(name); };
 
 for (const [name, args] of [["Live test: every guide, page, tool and bad input", ["test/live-test.mjs"]], ["Project tests", null]]) {
-  const files = args ? [args] : ["local", "http", "wiki", "webmcp", "fixes", "guides", "growth"].map((f) => [`test/${f}-test.mjs`]);
+  const files = args ? [args] : ["local", "http", "wiki", "webmcp", "fixes", "guides", "growth", "audit"].map((f) => [`test/${f}-test.mjs`]);
   const bad = [];
   for (const f of files) {
     const { error, out } = await run(f);

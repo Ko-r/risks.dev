@@ -15,7 +15,7 @@ license: Apache-2.0
 atlas_techniques:
 - AML.T0051
 - AML.T0054
-- AML.T0056
+- AML.T0085.003
 - AML.T0068
 - AML.T0067
 nist_ai_rmf:
@@ -44,7 +44,7 @@ mitre_attack:
 ---
 # Detecting AI Model Prompt Injection Attacks
 
-> **Note from risks.dev:** This guide mentions helper files that aren't included here.
+> **Note from risks.dev:** We changed this guide on December 26, 2026: updated MITRE ATLAS IDs and names that MITRE has replaced. It mentions helper files that aren't included here.
 
 ## When to Use
 

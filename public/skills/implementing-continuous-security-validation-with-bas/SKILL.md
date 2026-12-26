@@ -37,7 +37,7 @@ mitre_attack:
 ---
 # Implementing Continuous Security Validation with BAS
 
-> **Note from risks.dev:** We changed this guide on December 25, 2026: removed sample attack steps, because this is a guide for defenders.
+> **Note from risks.dev:** We changed this guide on December 26, 2026: removed sample attack steps, because this is a guide for defenders; pointed to guides that exist here instead of ones that don't.
 
 ## Overview
 Breach and Attack Simulation (BAS) is an automated, continuous approach to validating security control effectiveness by safely executing real-world attack techniques against production security infrastructure. Unlike traditional penetration testing (point-in-time), BAS platforms continuously simulate threats mapped to MITRE ATT&CK, testing endpoint protection, network security, email gateways, SIEM detection, and incident response capabilities. Leading platforms include SafeBreach, AttackIQ, Picus Security (2024 Gartner Customers' Choice), Cymulate, Pentera, and SCYTHE. BAS 2.0 solutions safely emulate real attacker behavior across the entire IT environment without requiring pre-deployed agents on every endpoint.
@@ -233,6 +233,6 @@ Validation Schedule:
 
 ## Related Skills
 - implementing-attack-path-analysis-with-xm-cyber
-- performing-purple-team-exercise
-- implementing-siem-use-cases-for-detection
-- implementing-threat-modeling-with-mitre-attack
+- implementing-mitre-attack-coverage-mapping
+- implementing-siem-use-case-tuning
+- mapping-mitre-attack-techniques

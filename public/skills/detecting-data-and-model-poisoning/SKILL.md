@@ -23,11 +23,13 @@ atlas_techniques:
 ---
 # Detecting Data and Model Poisoning
 
+> **Note from risks.dev:** We changed this guide on December 26, 2026: updated MITRE ATLAS IDs and names that MITRE has replaced.
+
 > **Authorized-use-only notice:** This skill includes routines that craft poisoned samples and backdoor triggers for *defensive validation*. Generate and use poisoned data and backdoored models only in isolated test environments you control. Never deploy a backdoored model or distribute poisoned datasets.
 
 ## Overview
 
-Data poisoning and model backdooring attack the *integrity* of an ML system at training time rather than at inference. In **data poisoning** (MITRE ATLAS **AML.T0020 Poison Training Data**), an adversary injects manipulated samples into the training, fine-tuning, or RAG corpus so the resulting model misbehaves — degraded accuracy, targeted misclassification, or an attacker-chosen bias. In **model backdooring** (MITRE ATLAS **AML.T0018 Backdoor ML Model**), the model behaves normally on clean inputs but produces an attacker-chosen output whenever a hidden *trigger* (a pixel patch, a rare token, a phrase) is present. Both are amplified by **ML supply-chain compromise (AML.T0010)**: poisoned public datasets, trojaned pre-trained weights downloaded from a hub, or a malicious model serialization. This is OWASP **LLM04:2025 Data and Model Poisoning**.
+Data poisoning and model backdooring attack the *integrity* of an ML system at training time rather than at inference. In **data poisoning** (MITRE ATLAS **AML.T0020 Training Data Poisoning**), an adversary injects manipulated samples into the training, fine-tuning, or RAG corpus so the resulting model misbehaves — degraded accuracy, targeted misclassification, or an attacker-chosen bias. In **model backdooring** (MITRE ATLAS **AML.T0018 Backdoor ML Model**), the model behaves normally on clean inputs but produces an attacker-chosen output whenever a hidden *trigger* (a pixel patch, a rare token, a phrase) is present. Both are amplified by **ML supply-chain compromise (AML.T0010)**: poisoned public datasets, trojaned pre-trained weights downloaded from a hub, or a malicious model serialization. This is OWASP **LLM04:2025 Data and Model Poisoning**.
 
 Detection spans the pipeline. On the *data* side: provenance and integrity checks, statistical outlier and label-flip detection, and de-duplication of suspiciously near-identical samples. On the *model* side: activation-clustering and spectral-signature analysis (which exploit the fact that poisoned samples activate the network differently than clean ones) and trigger reconstruction. On the *supply-chain* side: verifying weights hashes/signatures and refusing unsafe serialization formats (pickle-based `.bin`/`.pt`) in favor of safetensors. This skill implements all three using IBM's **Adversarial Robustness Toolbox (ART)**, **Cleanlab** for label-quality issues, and integrity tooling.
 
@@ -73,10 +75,10 @@ pip install tensorflow   # or: pip install torch
 
 | ID | Official Name | Relevance |
 |----|---------------|-----------|
-| AML.T0020 | Poison Training Data | Injection of manipulated samples into the training corpus |
-| AML.T0018 | Backdoor ML Model | Trigger-activated hidden behavior in the trained model |
-| AML.T0010 | ML Supply Chain Compromise | Poisoned public datasets / trojaned downloaded weights |
-| AML.T0024 | Exfiltration via ML Inference API | Some poisoning aims to leak data via the model's responses |
+| AML.T0020 | Training Data Poisoning | Injection of manipulated samples into the training corpus |
+| AML.T0018 | Manipulate AI Model Artifact | Trigger-activated hidden behavior in the trained model |
+| AML.T0010 | Supply Chain Compromise | Poisoned public datasets / trojaned downloaded weights |
+| AML.T0024 | Exfiltration via AI Inference API | Some poisoning aims to leak data via the model's responses |
 
 ## Workflow
 

@@ -1,0 +1,456 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Analyzing GitHub Audit Logs for Threats | risks.dev</title>
+<meta name="description" content="Find attacks in a GitHub organization's audit log. Covers saving the log before events disappear, which events matter and why (two-factor login or...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/analyzing-github-audit-logs-for-threats">
+<meta property="og:title" content="Analyzing GitHub Audit Logs for Threats | risks.dev">
+<meta property="og:description" content="Find attacks in a GitHub organization's audit log. Covers saving the log before events disappear, which events matter and why (two-factor login or...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/analyzing-github-audit-logs-for-threats">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/threat-detection">Threat detection</a></nav>
+<h1>Analyzing GitHub Audit Logs for Threats</h1>
+<p class="lead">Find attacks in a GitHub organization's audit log. Covers saving the log before events disappear, which events matter and why (two-factor login or single sign-on switched off, branch protection removed, secret scanning disabled, private repositories made public, new owners, apps, webhooks, deploy keys and self-hosted runners), many repositories cloned at once, a Python script that points these out, following a stolen token, and what to do first. Use when a GitHub account or token may be compromised, or when choosing which GitHub events should raise an alert.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-what-the-log-doesn-t-show">What the Log Doesn&#39;t Show</a></li><li><a href="#s-verification">Verification</a></li><li><a href="#s-references">References</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> This guide was made from the GitHub rules in <a href="https://github.com/panther-labs/panther-analysis" rel="nofollow noopener">Panther&#39;s detection library</a> (Apache License 2.0). We put what they look for into one list and one script, and checked every event name against GitHub&#39;s own list in December 2026. Three of Panther&#39;s names aren&#39;t in it, so we use GitHub&#39;s: <code>org.disable_saml</code>, <code>org.enable_saml</code> and <code>secret_scanning_push_protection.bypass</code>. We added more events from that list, and the check for many copied repositories. The script gives the same answer as Panther&#39;s rules for 58 of their 59 sample events. The other one is on purpose: we also report default workflow permissions that are set for the first time. We tested it on a made-up attack too, but not on a real organization&#39;s log.</p>
+</blockquote>
+<h2 id="s-when-to-use">When to Use</h2>
+<ul>
+<li>An account, token or computer with access to your GitHub organization may be compromised</li>
+<li>You want to know if someone weakened your organization&#39;s protection</li>
+<li>You&#39;re choosing which GitHub events should raise an alert</li>
+</ul>
+<p>To make the workflows themselves safer, use <a href="/wiki/guides/securing-github-actions-workflows">securing-github-actions-workflows</a>. For a bad package or build, use <a href="/wiki/guides/hunting-for-supply-chain-compromise">hunting-for-supply-chain-compromise</a>.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li><strong>The owner role.</strong> Only owners can open an organization&#39;s audit log.</li>
+<li><strong>Python 3.9 or newer</strong> for the script. It needs nothing else.</li>
+<li><strong>The right plan.</strong> What you can see depends on it:</li>
+</ul>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th></th>
+<th>Free and Team</th>
+<th>Enterprise Cloud</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>Settings, people, apps, repositories</strong></td>
+<td>Last 180 days, on the website or as a file</td>
+<td>The same, and through the API</td>
+</tr>
+<tr>
+<td><strong>Git events, such as clone and push</strong></td>
+<td>No</td>
+<td>Last 7 days, as a JSON file or through the API</td>
+</tr>
+<tr>
+<td><strong>IP addresses</strong></td>
+<td>After you switch them on in the audit log&#39;s settings</td>
+<td>The same</td>
+</tr>
+<tr>
+<td><strong>Sending the log to your own system</strong></td>
+<td>No</td>
+<td>Yes, if the organization belongs to an enterprise account</td>
+</tr>
+</tbody></table></div>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-save-the-log">Step 1: Save the log</h3>
+<p>Do this before anything else, because old events disappear. Git events are gone after a week.</p>
+<p><strong>On the website:</strong> open the organization&#39;s <strong>Settings</strong>. In the &quot;Archive&quot; part of the sidebar, choose <strong>Logs</strong>, then <strong>Audit log</strong>, then <strong>Export</strong> and <strong>JSON</strong>. It shows three months unless you search for a date, such as <code>created:&gt;=2026-08-01</code>.</p>
+<p><strong>With the API,</strong> on Enterprise Cloud, using the <a href="https://cli.github.com" rel="nofollow noopener">GitHub CLI</a>:</p>
+<pre tabindex="0"><code>gh auth refresh --scopes read:audit_log
+gh api --paginate -X GET orgs/YOUR-ORG/audit-log -f include=all -F per_page=100 \
+  -f phrase='created:&gt;=2026-12-01' --jq '.[]' &gt; audit.jsonl</code></pre>
+<p><code>include=all</code> adds the Git events. The file has names and maybe IP addresses in it, so store it where only the people working on this can read it.</p>
+<h3 id="s-step-2-know-what-to-look-for">Step 2: Know what to look for</h3>
+<ul>
+<li><strong>Strong sign:</strong> rarely done, and it weakens your protection or opens a door. Ask about it the same day.</li>
+<li><strong>Unusual:</strong> can be normal. Compare it with planned work.</li>
+<li><strong>Broad:</strong> common. It only helps next to other results.</li>
+</ul>
+<p>These marks are our judgment, so change them where you know better.</p>
+<p><strong>Protection that&#39;s switched off:</strong></p>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Event</th>
+<th>Mark</th>
+<th>What it means</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>org.disable_two_factor_requirement</code></td>
+<td>Strong sign</td>
+<td>Members no longer need two-factor login</td>
+</tr>
+<tr>
+<td><code>org.disable_saml</code></td>
+<td>Strong sign</td>
+<td>Single sign-on is off</td>
+</tr>
+<tr>
+<td><code>org.enable_saml</code>, <code>org.update_saml_provider_settings</code></td>
+<td>Strong sign</td>
+<td>Logins may now go through someone else&#39;s login service</td>
+</tr>
+<tr>
+<td><code>org.disable_oauth_app_restrictions</code></td>
+<td>Strong sign</td>
+<td>Apps no longer need an owner&#39;s approval</td>
+</tr>
+<tr>
+<td><code>ip_allow_list.disable</code></td>
+<td>Strong sign</td>
+<td>Any address can get in. <code>ip_allow_list_entry.create</code> adds one, and is unusual</td>
+</tr>
+<tr>
+<td><code>audit_log_streaming.destroy</code>, <code>audit_log_streaming.update</code>, <code>org.disable_source_ip_disclosure</code></td>
+<td>Strong sign</td>
+<td>You lose evidence</td>
+</tr>
+<tr>
+<td><code>protected_branch.destroy</code>, <code>repository_ruleset.destroy</code></td>
+<td>Strong sign</td>
+<td>Code can reach the branch without a review</td>
+</tr>
+<tr>
+<td><code>repository_ruleset.update</code></td>
+<td>Unusual</td>
+<td>The rules changed. It&#39;s a strong sign if <code>ruleset_enforcement</code> is now <code>disabled</code></td>
+</tr>
+<tr>
+<td><code>protected_branch.policy_override</code></td>
+<td>Unusual</td>
+<td>An administrator went around the rules once</td>
+</tr>
+<tr>
+<td><code>secret_scanning.disable</code>, <code>repository_secret_scanning.disable</code>, <code>repository_secret_scanning_push_protection.disable</code></td>
+<td>Strong sign</td>
+<td>Keys in the code are no longer found or stopped</td>
+</tr>
+<tr>
+<td><code>secret_scanning_push_protection.bypass</code></td>
+<td>Unusual</td>
+<td>Someone pushed a key in spite of the warning</td>
+</tr>
+<tr>
+<td><code>org.advanced_security_disabled_on_all_repos</code>, <code>repo.advanced_security_disabled</code></td>
+<td>Strong sign</td>
+<td>GitHub Advanced Security is off</td>
+</tr>
+<tr>
+<td><code>dependabot_alerts.disable</code>, <code>dependabot_security_updates.disable</code>, <code>repository_vulnerability_alerts.disable</code></td>
+<td>Unusual</td>
+<td>No more warnings or fixes for packages with known holes</td>
+</tr>
+</tbody></table></div>
+<p><strong>New ways in:</strong></p>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Event</th>
+<th>Mark</th>
+<th>What it means</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>org.update_member</code></td>
+<td>Strong sign</td>
+<td>Someone became an owner, or stopped being one</td>
+</tr>
+<tr>
+<td><code>org.add_member</code>, <code>org.add_outside_collaborator</code>, <code>repo.add_member</code></td>
+<td>Unusual</td>
+<td>A new person has access</td>
+</tr>
+<tr>
+<td><code>integration_installation.create</code>, <code>org.oauth_app_access_approved</code>, <code>personal_access_token.access_granted</code></td>
+<td>Unusual</td>
+<td>A new app or token has access</td>
+</tr>
+<tr>
+<td><code>hook.create</code>, <code>hook.config_changed</code></td>
+<td>Unusual</td>
+<td>A webhook sends news about your code to a new address</td>
+</tr>
+<tr>
+<td><code>org.register_self_hosted_runner</code>, <code>repo.register_self_hosted_runner</code></td>
+<td>Unusual</td>
+<td>Another computer runs your workflows. The Shai-Hulud 2.0 worm added infected computers this way</td>
+</tr>
+<tr>
+<td><code>org.set_default_workflow_permissions</code>, <code>org.set_workflow_permission_can_approve_pr</code>, and the same with <code>repo.</code></td>
+<td>Unusual</td>
+<td>Workflows may now change code or approve pull requests</td>
+</tr>
+<tr>
+<td><code>public_key.create</code></td>
+<td>Broad</td>
+<td>A new SSH key or deploy key. A deploy key keeps working after the person who added it leaves</td>
+</tr>
+</tbody></table></div>
+<p><strong>Code and keys that get out:</strong></p>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Event</th>
+<th>Mark</th>
+<th>What it means</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>repo.access</code></td>
+<td>Strong sign</td>
+<td>A repository&#39;s visibility changed. It&#39;s broad if it&#39;s now private or internal</td>
+</tr>
+<tr>
+<td><code>git.clone</code>, <code>git.fetch</code>, <code>repo.download_zip</code></td>
+<td>Unusual</td>
+<td>One account copies 20 or more repositories within an hour</td>
+</tr>
+<tr>
+<td><code>repo.transfer_start</code>, <code>repo.transfer_outgoing</code>, <code>migration.create</code>, <code>migration.download</code>, <code>repo.destroy</code></td>
+<td>Unusual</td>
+<td>A repository was moved away, exported or deleted</td>
+</tr>
+<tr>
+<td><code>secret_scanning_alert.create</code></td>
+<td>Unusual</td>
+<td>GitHub found a key in your code. <code>secret_scanning_alert.public_leak</code> means it&#39;s public, which is a strong sign</td>
+</tr>
+</tbody></table></div>
+<p><strong>Programs that don&#39;t belong there:</strong> npm, Yarn, pip, RubyGems and Cargo install packages. If one of them is the <code>user_agent</code> of a change to a repository or a setting, someone may be using a stolen token or pretending to be that program. Git and GitHub Packages events are normal for them.</p>
+<h3 id="s-step-3-run-the-script">Step 3: Run the script</h3>
+<p>Save this as <code>github_audit.py</code>. It also knows the enterprise versions of these events, which start with <code>business</code>.</p>
+<pre tabindex="0"><code>&quot;&quot;&quot;Point out risky events in GitHub audit log files. It only reads files and sends nothing.&quot;&quot;&quot;
+import gzip
+import json
+import re
+import sys
+from collections import defaultdict
+from datetime import datetime, timezone
+
+MANY_REPOS = 20  # different repositories one account copies within an hour
+
+STRONG = &quot;&quot;&quot;
+org.disable_two_factor_requirement business.disable_two_factor_requirement
+org.disable_saml business.disable_saml business.disable_oidc
+org.enable_saml org.update_saml_provider_settings
+org.disable_oauth_app_restrictions ip_allow_list.disable
+org.disable_source_ip_disclosure business.disable_source_ip_disclosure
+audit_log_streaming.destroy audit_log_streaming.update
+protected_branch.destroy repository_ruleset.destroy
+secret_scanning.disable repository_secret_scanning.disable business_secret_scanning.disable
+repository_secret_scanning_push_protection.disable business_secret_scanning_push_protection.disable
+org.advanced_security_disabled_on_all_repos repo.advanced_security_disabled
+business_advanced_security.disabled
+org.update_member business.add_admin secret_scanning_alert.public_leak
+&quot;&quot;&quot;.split()
+
+UNUSUAL = &quot;&quot;&quot;
+protected_branch.policy_override repository_ruleset.update secret_scanning_push_protection.bypass
+secret_scanning_new_repos.disable org.advanced_security_disabled_for_new_repos
+dependabot_alerts.disable dependabot_alerts_new_repos.disable repository_vulnerability_alerts.disable
+dependabot_security_updates.disable dependabot_security_updates_new_repos.disable
+org.add_member org.add_outside_collaborator repo.add_member org.update_default_repository_permission
+integration_installation.create integration_installation.repositories_added
+org.oauth_app_access_approved personal_access_token.access_granted
+hook.create hook.config_changed ip_allow_list_entry.create
+org.register_self_hosted_runner repo.register_self_hosted_runner
+org.set_default_workflow_permissions repo.set_default_workflow_permissions
+org.set_workflow_permission_can_approve_pr repo.set_workflow_permission_can_approve_pr
+repo.transfer_start repo.transfer_outgoing repo.destroy migration.create migration.download
+secret_scanning_alert.create
+&quot;&quot;&quot;.split()
+
+BROAD = &quot;&quot;&quot;
+public_key.create hook.destroy repository_ruleset.create
+org.enable_two_factor_requirement org.enable_oauth_app_restrictions
+&quot;&quot;&quot;.split()
+
+SIGN = {name: sign for sign, names in ((&quot;STRONG&quot;, STRONG), (&quot;UNUSUAL&quot;, UNUSUAL), (&quot;BROAD&quot;, BROAD)) for name in names}
+COPIES = (&quot;git.clone&quot;, &quot;git.fetch&quot;, &quot;repo.download_zip&quot;)
+PACKAGE_TOOL = re.compile(r&quot;\b(npm|yarn|pip|cargo|RubyGems)/\d&quot;, re.IGNORECASE)
+
+
+def read(path):
+    &quot;&quot;&quot;Reads a list, one event per line, or several lists in a row, also when compressed.&quot;&quot;&quot;
+    data = (gzip.open if path.endswith(&quot;.gz&quot;) else open)(path, &quot;rb&quot;).read()
+    text = data.decode(&quot;utf-16&quot; if data[:2] in (b&quot;\xff\xfe&quot;, b&quot;\xfe\xff&quot;) else &quot;utf-8-sig&quot;).strip()
+    decoder, at = json.JSONDecoder(), 0
+    while at &lt; len(text):
+        value, at = decoder.raw_decode(text, at)
+        yield from value if isinstance(value, list) else [value]
+        while at &lt; len(text) and text[at].isspace():
+            at += 1
+
+
+def get(event, name):
+    return event.get(name) or (event.get(&quot;data&quot;) or {}).get(name)
+
+
+def judge(event):
+    &quot;&quot;&quot;Returns how strong a sign this event is, and a note, or nothing.&quot;&quot;&quot;
+    action = event.get(&quot;action&quot;) or &quot;&quot;
+    if action == &quot;repo.access&quot;:
+        visibility = get(event, &quot;visibility&quot;)
+        return (&quot;BROAD&quot; if visibility in (&quot;private&quot;, &quot;internal&quot;) else &quot;STRONG&quot;), f&quot;now {visibility or 'changed'}&quot;
+    if action == &quot;repo.create&quot; and get(event, &quot;visibility&quot;) == &quot;public&quot;:
+        return &quot;BROAD&quot;, &quot;new public repository&quot;
+    if action == &quot;repository_ruleset.update&quot; and get(event, &quot;ruleset_enforcement&quot;) == &quot;disabled&quot;:
+        return &quot;STRONG&quot;, &quot;ruleset switched off&quot;
+    if action in SIGN:
+        note = get(event, &quot;permission&quot;) or get(event, &quot;default_workflow_permissions_value&quot;)
+        return SIGN[action], str(note or &quot;&quot;)
+    if action not in COPIES and not action.startswith(&quot;packages.&quot;):
+        tool = PACKAGE_TOOL.search(event.get(&quot;user_agent&quot;) or &quot;&quot;)
+        if tool:
+            return &quot;UNUSUAL&quot;, f&quot;done by a program that calls itself {tool.group(1)}&quot;
+
+
+def moment(event):
+    stamp = event.get(&quot;@timestamp&quot;) or event.get(&quot;created_at&quot;)
+    return stamp / 1000 if isinstance(stamp, (int, float)) else 0
+
+
+def show(seconds):
+    return datetime.fromtimestamp(seconds, timezone.utc).strftime(&quot;%Y-%m-%d %H:%M&quot;) if seconds else &quot;no time&quot;
+
+
+if len(sys.argv) &lt; 2:
+    sys.exit(&quot;Usage: python github_audit.py audit.json [more files]&quot;)
+events = sorted((e for path in sys.argv[1:] for e in read(path)), key=moment)
+found, copied = [], defaultdict(set)
+for event in events:
+    who = event.get(&quot;actor&quot;) or &quot;unknown&quot;
+    verdict = judge(event)
+    if verdict:
+        where = event.get(&quot;repo&quot;) or event.get(&quot;org&quot;) or event.get(&quot;business&quot;) or &quot;&quot;
+        found.append((verdict[0], moment(event), who, event[&quot;action&quot;], where, verdict[1], event))
+    if event.get(&quot;action&quot;) in COPIES and moment(event):
+        half = int(moment(event) // 1800)  # an hour starts every 30 minutes, so none is cut in two
+        for start in (half - 1, half):
+            copied[who, start].add(event.get(&quot;repo&quot;))
+busiest = {}  # the busiest hour of each account and day
+for (who, start), repos in copied.items():
+    if len(repos) &gt;= MANY_REPOS and len(repos) &gt; len(busiest.get((who, start // 48), (0, ()))[1]):
+        busiest[who, start // 48] = start, repos
+for (who, _), (start, repos) in busiest.items():
+    found.append((&quot;UNUSUAL&quot;, start * 1800, who, &quot;many copies&quot;, &quot;&quot;, f&quot;{len(repos)} repositories in one hour&quot;, {}))
+
+for sign in (&quot;STRONG&quot;, &quot;UNUSUAL&quot;, &quot;BROAD&quot;):
+    for level, time, who, action, where, note, event in found:
+        if level == sign:
+            token = event.get(&quot;hashed_token&quot;)
+            way = event.get(&quot;programmatic_access_type&quot;) or &quot;&quot;
+            extra = &quot;; &quot;.join(x for x in (note, way, token and f&quot;token {token}&quot;, event.get(&quot;actor_ip&quot;)) if x)
+            print(f&quot;{sign:8}{show(time)}  {who}  {action}  {where}  {extra}&quot;.rstrip())
+
+print(f&quot;\n{len(events)} events read, {len(found)} to look at&quot;)
+people = defaultdict(list)
+for level, time, who, action, *_ in found:
+    people[who].append((level, time, action))
+for who, items in sorted(people.items(), key=lambda p: -len({action for _, _, action in p[1]})):
+    strong = sum(level == &quot;STRONG&quot; for level, *_ in items)
+    times = [time for _, time, _ in items]
+    print(f&quot;  {who}: {len({a for *_, a in items})} kinds, {strong} strong, {show(min(times))} to {show(max(times))}&quot;)</code></pre>
+<pre tabindex="0"><code>python github_audit.py audit.jsonl</code></pre>
+<p>It prints the strong signs first, in UTC, and then a list of accounts. This is from our made-up attack:</p>
+<pre tabindex="0"><code>STRONG  2025-12-25 03:12  dee  org.disable_two_factor_requirement  acme  Personal access token (classic); token EXAMPLEHASH=; 203.0.113.7
+STRONG  2025-12-25 03:34  dee  repo.access  acme/secret-1  now public; Personal access token (classic); token EXAMPLEHASH=; 203.0.113.7
+
+193 events read, 9 to look at
+  dee: 9 kinds, 5 strong, 2025-12-25 02:30 to 2025-12-25 03:37</code></pre>
+<p><strong>Look at the accounts first.</strong> Several kinds of results from one account within a short time say much more than one.</p>
+<p>Backup and build accounts copy many repositories every day. Find out what&#39;s normal for them, and change <code>MANY_REPOS</code> if needed.</p>
+<h3 id="s-step-4-look-into-each-result">Step 4: Look into each result</h3>
+<ol>
+<li><strong>Ask the person,</strong> by phone or face to face. Whoever has their account may also read their messages.</li>
+<li><strong>See how it was done.</strong> <code>programmatic_access_type</code> names the kind of token or key. If it&#39;s empty, it was done on the website. Compare <code>user_agent</code>, the country in <code>actor_location</code>, and the IP address with what that person normally uses.</li>
+<li><strong>Follow the token.</strong> On Enterprise Cloud, copy <code>hashed_token</code> from the result and search the audit log for <code>hashed_token:&quot;VALUE&quot;</code>. This finds everything else the token did, except Git events. Those are in the file from step 1.</li>
+<li><strong>If you only have the token itself,</strong> this makes the value to search for: <code>printf %s &quot;$TOKEN&quot; | openssl dgst -sha256 -binary | base64</code></li>
+<li><strong>Look at the hour before and after</strong> each result, for all accounts.</li>
+<li><strong>Ask the person for their own security log,</strong> under <strong>Settings</strong> &gt; <strong>Security log</strong> in their account. It covers 90 days, and logins to personal accounts are only shown there.</li>
+</ol>
+<h3 id="s-step-5-if-it-s-an-attack">Step 5: If it&#39;s an attack</h3>
+<p>Save the log again first. A support ticket doesn&#39;t keep it for you.</p>
+<ol>
+<li><strong>Stop the access.</strong> Revoke the token, or remove the account from the organization. If you have the token itself, GitHub&#39;s <a href="https://docs.github.com/en/rest/credentials/revoke" rel="nofollow noopener">credential revocation API</a> can revoke it no matter whose it is.</li>
+<li><strong>Remove what they added:</strong> owners, members, apps, webhooks, keys, runners and workflows.</li>
+<li><strong>Close what they opened.</strong> Make repositories private again and turn the protection back on.</li>
+<li><strong>Read every change</strong> that reached a branch while its protection was off.</li>
+<li><strong>Replace every key</strong> that was in a copied repository, or that a workflow could read.</li>
+</ol>
+<h3 id="s-step-6-get-told-next-time">Step 6: Get told next time</h3>
+<ul>
+<li><strong>Enterprise Cloud:</strong> <a href="https://docs.github.com/en/enterprise-cloud@latest/admin/monitoring-activity-in-your-enterprise/reviewing-audit-logs-for-your-enterprise/streaming-the-audit-log-for-your-enterprise" rel="nofollow noopener">send the log to your own system</a>, including API requests, and make an alert for each strong sign. Turn on IP addresses too.</li>
+<li><strong>Free and Team:</strong> an organization webhook can report many of these changes when they happen. Useful events are <code>repository</code>, <code>public</code>, <code>member</code>, <code>organization</code>, <code>deploy_key</code>, <code>branch_protection_rule</code>, <code>repository_ruleset</code> and <code>secret_scanning_alert</code>. Or export the log each week and run the script.</li>
+</ul>
+<h2 id="s-what-the-log-doesn-t-show">What the Log Doesn&#39;t Show</h2>
+<ul>
+<li><strong>Reading isn&#39;t logged.</strong> Looking at code in the browser leaves nothing behind.</li>
+<li><strong>Repositories in personal accounts</strong> aren&#39;t in your organization&#39;s log. Malware often creates new public ones there to drop off stolen keys.</li>
+<li><strong>An owner&#39;s account</strong> can do all of this with real permissions. The log says which account did it, not who was using it.</li>
+</ul>
+<h2 id="s-verification">Verification</h2>
+<ul>
+<li>The file from step 1 goes back as far as you need, and on Enterprise Cloud it has events that start with <code>git.</code></li>
+<li>In a test repository, make a ruleset and delete it. After a new export, the script shows <code>repository_ruleset.destroy</code> as a strong sign.</li>
+<li>Every strong sign has a person who confirms it, or an open incident</li>
+<li>An alert reaches someone when you repeat the test</li>
+</ul>
+<h2 id="s-references">References</h2>
+<ul>
+<li><a href="https://github.com/panther-labs/panther-analysis/tree/18dd7fcd821a5f3547f4ac9358e29e9142437f11/rules/github_rules" rel="nofollow noopener">Panther&#39;s GitHub rules</a>, the source of this guide</li>
+<li><a href="https://docs.github.com/en/organizations/keeping-your-organization-secure/managing-security-settings-for-your-organization/audit-log-events-for-your-organization" rel="nofollow noopener">Audit log events for your organization</a></li>
+<li><a href="https://docs.github.com/en/organizations/keeping-your-organization-secure/managing-security-settings-for-your-organization/reviewing-the-audit-log-for-your-organization" rel="nofollow noopener">Reviewing the audit log</a></li>
+<li><a href="https://docs.github.com/en/enterprise-cloud@latest/organizations/keeping-your-organization-secure/managing-security-settings-for-your-organization/identifying-audit-log-events-performed-by-an-access-token" rel="nofollow noopener">Identifying audit log events performed by an access token</a></li>
+<li><a href="https://docs.github.com/en/code-security/reference/security-incident-response/investigation-areas" rel="nofollow noopener">GitHub: Investigation areas for security incidents</a></li>
+<li><a href="https://docs.github.com/en/code-security/tutorials/secure-your-organization/respond-to-a-security-incident" rel="nofollow noopener">GitHub: Responding to a security incident</a></li>
+<li><a href="https://www.wiz.io/blog/shai-hulud-2-0-ongoing-supply-chain-attack" rel="nofollow noopener">Wiz: Shai-Hulud 2.0</a></li>
+<li><a href="https://attack.mitre.org/techniques/T1213/003/" rel="nofollow noopener">MITRE ATT&amp;CK: Code Repositories</a></li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/threat-detection">Threat detection</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>analyzing-github-audit-logs-for-threats</code></li>
+<li>MITRE ATT&amp;CK: T1078.004, T1098, T1195.002, T1213.003, T1556, T1567, T1677, T1685</li>
+<li>NIST CSF: DE.CM-03, DE.CM-06, DE.AE-02, DE.AE-03, RS.AN-03</li>
+<li><a href="/skills/analyzing-github-audit-logs-for-threats/SKILL.md">Markdown file</a></li>
+</ul>
+<p>Made from <a href="https://github.com/panther-labs/panther-analysis">Panther Analysis</a> by Panther Labs, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/implementing-secret-scanning-with-gitleaks">Implementing Secret Scanning with Gitleaks</a></li><li><a href="/wiki/guides/performing-linux-log-forensics-investigation">Performing Linux Log Forensics Investigation</a></li><li><a href="/wiki/guides/implementing-github-advanced-security-for-code-scanning">Implementing GitHub Advanced Security for Code Scanning</a></li><li><a href="/wiki/guides/integrating-sast-into-github-actions-pipeline">Integrating SAST into GitHub Actions Pipeline</a></li><li><a href="/wiki/guides/securing-github-actions-workflows">Securing GitHub Actions Workflows</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Most skill guides are from <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. The rest are made from <a href="/support#sources">other open projects</a>. risks.dev is an independent project and isn't affiliated with Anthropic or any of them.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a><a href="https://github.com/Ko-r/risks.dev">Source code</a></nav>
+  </div>
+</footer>
+</body>
+</html>

@@ -16,8 +16,8 @@ license: Apache-2.0
 atlas_techniques:
 - AML.T0051
 - AML.T0054
-- AML.T0056
-- AML.T0057
+- AML.T0085.003
+- AML.T0085.002
 - AML.T0062
 nist_ai_rmf:
 - GOVERN-1.1
@@ -44,7 +44,7 @@ mitre_attack:
 ---
 # Implementing LLM Guardrails for Security
 
-> **Note from risks.dev:** This guide mentions helper files that aren't included here.
+> **Note from risks.dev:** We changed this guide on December 26, 2026: updated MITRE ATLAS IDs and names that MITRE has replaced. It mentions helper files that aren't included here.
 
 ## When to Use
 

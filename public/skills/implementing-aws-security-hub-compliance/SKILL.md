@@ -28,7 +28,7 @@ mitre_attack:
 
 # Implementing AWS Security Hub Compliance
 
-> **Note from risks.dev:** We changed this guide on December 19, 2026: replaced cloud commands that don't exist with the current ones.
+> **Note from risks.dev:** We changed this guide on December 26, 2026: replaced cloud commands that don't exist with the current ones; updated the retired version 3.2.1 of PCI DSS to 4.0.1.
 
 ## When to Use
 
@@ -65,7 +65,7 @@ aws securityhub batch-enable-standards --standards-subscription-requests \
   '[
     {"StandardsArn": "arn:aws:securityhub:us-east-1::standards/aws-foundational-security-best-practices/v/1.0.0"},
     {"StandardsArn": "arn:aws:securityhub:us-east-1::standards/cis-aws-foundations-benchmark/v/1.4.0"},
-    {"StandardsArn": "arn:aws:securityhub:us-east-1::standards/pci-dss/v/3.2.1"},
+    {"StandardsArn": "arn:aws:securityhub:us-east-1::standards/pci-dss/v/4.0.1"},
     {"StandardsArn": "arn:aws:securityhub:us-east-1::standards/nist-800-53/v/5.0.0"}
   ]'
 
@@ -288,12 +288,12 @@ AWS Security Hub Compliance Report
 Organization: acme-corp (50 accounts)
 Region: us-east-1 (aggregated from all regions)
 Report Date: 2026-02-23
-Standards Enabled: CIS 1.4, FSBP v1.0, PCI DSS 3.2.1
+Standards Enabled: CIS 1.4, FSBP v1.0, PCI DSS 4.0.1
 
 COMPLIANCE SCORES:
   CIS AWS Foundations 1.4:     78% (142/182 controls passing)
   AWS FSBP v1.0.0:             85% (198/233 controls passing)
-  PCI DSS 3.2.1:               72% (89/124 controls passing)
+  PCI DSS 4.0.1:               72% (89/124 controls passing)
 
 CRITICAL FINDINGS: 23
 HIGH FINDINGS: 87

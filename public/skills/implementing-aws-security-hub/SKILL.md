@@ -27,7 +27,7 @@ mitre_attack:
 
 # Implementing AWS Security Hub
 
-> **Note from risks.dev:** We changed this guide on December 19, 2026: corrected AWS options that would be rejected.
+> **Note from risks.dev:** We changed this guide on December 26, 2026: corrected AWS options that would be rejected; updated the retired version 3.2.1 of PCI DSS to 4.0.1, and corrected the address of the CIS 5.0 standard.
 
 ## When to Use
 
@@ -37,7 +37,7 @@ mitre_attack:
 - When building automated remediation workflows for recurring security misconfigurations
 - When preparing compliance evidence for auditors requiring continuous posture monitoring
 
-**Do not use** for real-time threat detection (see detecting-cloud-threats-with-guardduty), for Azure compliance monitoring (see securing-azure-with-microsoft-defender), or for deep vulnerability scanning of container images (see securing-container-registry).
+**Do not use** for real-time threat detection (see detecting-cloud-threats-with-guardduty), for Azure compliance monitoring (see securing-azure-with-microsoft-defender), or for deep vulnerability scanning of container images (see securing-container-registry-images).
 
 ## Prerequisites
 
@@ -50,7 +50,7 @@ mitre_attack:
 
 ### Step 1: Enable Security Hub with Standards
 
-Activate Security Hub in the delegated administrator account and enable security standards. AWS Security Hub CSPM supports CIS AWS Foundations Benchmark v5.0, AWS Foundational Security Best Practices, PCI DSS v3.2.1, and NIST SP 800-53.
+Activate Security Hub in the delegated administrator account and enable security standards. AWS Security Hub CSPM supports CIS AWS Foundations Benchmark v5.0, AWS Foundational Security Best Practices, PCI DSS v4.0.1, and NIST SP 800-53.
 
 ```bash
 # Enable Security Hub with standards
@@ -61,9 +61,9 @@ aws securityhub enable-security-hub \
 # Enable CIS AWS Foundations Benchmark v5.0
 aws securityhub batch-enable-standards \
   --standards-subscription-requests '[
-    {"StandardsArn": "arn:aws:securityhub:::ruleset/cis-aws-foundations-benchmark/v/5.0.0"},
+    {"StandardsArn": "arn:aws:securityhub:us-east-1::standards/cis-aws-foundations-benchmark/v/5.0.0"},
     {"StandardsArn": "arn:aws:securityhub:us-east-1::standards/aws-foundational-security-best-practices/v/1.0.0"},
-    {"StandardsArn": "arn:aws:securityhub:us-east-1::standards/pci-dss/v/3.2.1"}
+    {"StandardsArn": "arn:aws:securityhub:us-east-1::standards/pci-dss/v/4.0.1"}
   ]'
 
 # Verify enabled standards
@@ -211,12 +211,12 @@ AWS Security Hub Compliance Report
 Organization: acme-corp
 Administrator Account: 111122223333
 Report Date: 2025-02-23
-Standards Enabled: CIS v5.0, AWS FSBP v1.0, PCI DSS v3.2.1
+Standards Enabled: CIS v5.0, AWS FSBP v1.0, PCI DSS v4.0.1
 
 COMPLIANCE SCORES:
   CIS AWS Foundations Benchmark v5.0: 78%
   AWS Foundational Security Best Practices: 85%
-  PCI DSS v3.2.1: 72%
+  PCI DSS v4.0.1: 72%
 
 TOP FAILED CONTROLS (by account count):
   [S3.1]   Block public access settings enabled      - 23/50 accounts FAILED

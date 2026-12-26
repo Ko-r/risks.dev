@@ -170,7 +170,7 @@ export async function changedGuides({ imported }, read) {
 
 async function fromProject(source) {
   const raw = (path) => text(`https://raw.githubusercontent.com/${repoOf(source)}/HEAD/${path.split("/").map(encodeURIComponent).join("/")}`);
-  sameLicense(source, await raw("LICENSE"));
+  sameLicense(source, await raw(source.licenseFile ?? "LICENSE"));
   const changed = await changedGuides(source, (path) => raw(path).catch((e) => { if (e.message.endsWith(" 404")) return null; throw e; }));
   return changed.length
     ? changed.map((g) => `${source.name}: ${g.name} was made from something that changed (${g.changed.join(", ")}). See "Update a guide" in docs/growing.md.`)

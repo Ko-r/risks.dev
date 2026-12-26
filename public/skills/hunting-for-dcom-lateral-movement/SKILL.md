@@ -40,7 +40,7 @@ mitre_attack:
 
 # Hunting for DCOM Lateral Movement
 
-> **Note from risks.dev:** We changed this guide on December 25, 2026: rewrote a Sigma rule in the current correlation format, because current Sigma tools reject the old one; removed sample attack steps, because this is a guide for defenders.
+> **Note from risks.dev:** We changed this guide on December 26, 2026: rewrote a Sigma rule in the current correlation format, because current Sigma tools reject the old one; removed sample attack steps, because this is a guide for defenders; corrected the comments in the KQL queries, which stopped them from running, and explained the SysmonEvent name.
 
 ## Overview
 
@@ -340,7 +340,8 @@ EventCode=3 DestinationPort=135 Initiated="false"
 ```
 
 ```kql
--- Microsoft Sentinel KQL: DCOM Lateral Movement via MMC20.Application
+// Microsoft Sentinel KQL: DCOM Lateral Movement via MMC20.Application
+// SysmonEvent isn't a built-in table. Save your own Sysmon parser as a function with this name first.
 
 let dcom_network = SysmonEvent
 | where EventID == 3
@@ -370,7 +371,8 @@ dcom_network
 ```
 
 ```kql
--- Microsoft Sentinel KQL: ShellWindows DCOM Lateral Movement
+// Microsoft Sentinel KQL: ShellWindows DCOM Lateral Movement
+// SysmonEvent is the same function as in the query above.
 
 SecurityEvent
 | where EventID == 4624 and LogonType == 3

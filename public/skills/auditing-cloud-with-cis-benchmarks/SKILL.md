@@ -27,7 +27,7 @@ mitre_attack:
 
 # Auditing Cloud with CIS Benchmarks
 
-> **Note from risks.dev:** We changed this guide on December 25, 2026: corrected tool options that don't exist in current versions; removed MITRE ATLAS and NIST AI RMF IDs, because this guide isn't about AI.
+> **Note from risks.dev:** We changed this guide on December 26, 2026: corrected tool options that don't exist in current versions; removed MITRE ATLAS and NIST AI RMF IDs, because this guide isn't about AI; pointed to guides that exist here instead of ones that don't.
 
 ## When to Use
 
@@ -37,7 +37,7 @@ mitre_attack:
 - When tracking compliance improvement over time with periodic reassessment
 - When evaluating the security posture of acquired or inherited cloud environments
 
-**Do not use** for runtime threat detection (see detecting-cloud-threats-with-guardduty), for application-level security testing (see conducting-cloud-penetration-testing), or for compliance frameworks not based on CIS (refer to specific regulatory skill files).
+**Do not use** for runtime threat detection (see detecting-cloud-threats-with-guardduty), for application-level security testing (see integrating-dast-with-owasp-zap-in-pipeline), or for compliance frameworks not based on CIS (refer to specific regulatory skill files).
 
 ## Prerequisites
 

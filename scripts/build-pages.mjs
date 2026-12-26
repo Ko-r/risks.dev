@@ -33,8 +33,10 @@ const entries = await buildEntries(root, index.skills.map((s) => s.name));
 const growth = Object.values(JSON.parse(await readFile(new URL("growth/sources.json", root), "utf8")));
 const others = growth.map(({ name, author, url, license, imported }) => ({ name, author, url, license, guides: Object.values(imported).map((g) => g.name) }));
 const sourceOf = (guide) => others.find((o) => o.guides.includes(guide)) ?? SOURCE;
-const LICENSE_NAMES = { "Apache-2.0": "Apache 2.0", "BSD-3-Clause": "BSD 3-Clause" };
+const LICENSE_NAMES = { "Apache-2.0": "Apache 2.0", "BSD-3-Clause": "BSD 3-Clause", "CC-BY-4.0": "CC BY 4.0" };
+const LICENSE_LINKS = { "Apache-2.0": "/LICENSE.txt", "CC-BY-4.0": "https://creativecommons.org/licenses/by/4.0/" };
 const licenseName = (id) => LICENSE_NAMES[id] ?? id;
+const licenseLink = (id) => LICENSE_LINKS[id] ?? "#s-license"; // MIT and BSD: in full at the end of the guide
 
 // Taken from the server, so a new tool or prompt can't be left out of the pages.
 const ask = async (method) => (await handleMessage({ jsonrpc: "2.0", id: 1, method }, { index })).result;
@@ -315,7 +317,7 @@ Guides: [${SOURCE.name}](${SOURCE.url}) by ${SOURCE.author}, ${SOURCE.license}.
 ${others.map((o) => `\nMade from [${o.name}](${o.url}) by ${o.author}, ${o.license}: ${o.guides.join(", ")}.\n`).join("")}`;
 
 const wiki = await buildWiki({
-  root, index, subjects, page, label, esc, source: SOURCE, sourceOf, licenseName,
+  root, index, subjects, page, label, esc, source: SOURCE, sourceOf, licenseName, licenseLink,
   // Our own imports are about finding attacks, so they never get the "authorized testing" label.
   defensive: new Set([...defenseIndex.skills.map((s) => s.name), ...others.flatMap((o) => o.guides)]),
 });
@@ -361,9 +363,20 @@ const files = {
   "sitemap.xml": sitemap,
   ".well-known/security.txt": security,
 };
-await rm(new URL("public/wiki/", root), { recursive: true, force: true }); // drop pages of removed guides
-for (const dir of [".well-known/agent-skills", "wiki/guides", "wiki/subjects"]) {
-  await mkdir(new URL(`public/${dir}/`, root), { recursive: true });
+// OneDrive or a virus scanner can have a file open for a moment, and Windows then refuses
+// to change it. Wait and try again, so the build never stops with half of the pages gone.
+async function patiently(step, tries = 40) {
+  try {
+    return await step();
+  } catch (error) {
+    if (!tries || !["UNKNOWN", "EBUSY", "EPERM", "EACCES", "ENOTEMPTY"].includes(error.code)) throw error;
+    await new Promise((done) => setTimeout(done, 250));
+    return patiently(step, tries - 1);
+  }
 }
-for (const [name, body] of Object.entries(files)) await writeFile(new URL(`public/${name}`, root), body);
+await patiently(() => rm(new URL("public/wiki/", root), { recursive: true, force: true })); // drop pages of removed guides
+for (const dir of [".well-known/agent-skills", "wiki/guides", "wiki/subjects"]) {
+  await patiently(() => mkdir(new URL(`public/${dir}/`, root), { recursive: true }));
+}
+for (const [name, body] of Object.entries(files)) await patiently(() => writeFile(new URL(`public/${name}`, root), body));
 console.log(`wrote ${Object.keys(files).length} files (${index.total} guides, ${subjects.length} subjects, ${wiki.toolCount} security tools)`);

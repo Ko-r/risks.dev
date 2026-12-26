@@ -30,6 +30,8 @@ mitre_attack:
 
 # Performing PLC Firmware Security Analysis
 
+> **Note from risks.dev:** We changed this guide on December 26, 2026: pointed to guides that exist here instead of ones that don't.
+
 ## When to Use
 
 - When assessing PLC security as part of an IEC 62443 component security evaluation (IEC 62443-4-2)
@@ -38,7 +40,7 @@ mitre_attack:
 - When performing vulnerability research on industrial control system devices in an authorized lab
 - When responding to an incident where PLC logic or firmware tampering is suspected
 
-**Do not use** on live production PLCs without explicit authorization and safety controls in place. Firmware extraction and analysis should be performed on lab devices or offline backups. Never upload PLC firmware to public analysis services. See performing-ics-penetration-testing for authorized live testing procedures.
+**Do not use** on live production PLCs without explicit authorization and safety controls in place. Firmware extraction and analysis should be performed on lab devices or offline backups. Never upload PLC firmware to public analysis services.
 
 ## Prerequisites
 

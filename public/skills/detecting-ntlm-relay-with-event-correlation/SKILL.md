@@ -39,7 +39,7 @@ mitre_attack:
 
 # Detecting NTLM Relay with Event Correlation
 
-> **Note from risks.dev:** We changed this guide on December 25, 2026: rewrote a Sigma rule in the current correlation format, because current Sigma tools reject the old one; removed a disclaimer about attack steps this guide doesn't have; removed MITRE ATLAS and NIST AI RMF IDs, because this guide isn't about AI.
+> **Note from risks.dev:** We changed this guide on December 26, 2026: rewrote a Sigma rule in the current correlation format, because current Sigma tools reject the old one; removed a disclaimer about attack steps this guide doesn't have; removed MITRE ATLAS and NIST AI RMF IDs, because this guide isn't about AI; corrected the comments in the KQL queries, which stopped them from running; replaced or removed a reference link that no longer works.
 
 ## Overview
 
@@ -144,7 +144,7 @@ index=wineventlog EventCode=4624 LogonType=3
 ```
 
 ```kql
--- Microsoft Sentinel KQL: NTLM Relay Detection via IP-Hostname Mismatch
+// Microsoft Sentinel KQL: NTLM Relay Detection via IP-Hostname Mismatch
 
 let known_hosts = datatable(WorkstationName:string, ExpectedIP:string)
 [
@@ -166,7 +166,7 @@ SecurityEvent
 ```
 
 ```kql
--- Microsoft Sentinel KQL: Rapid NTLM Authentication to Multiple Targets
+// Microsoft Sentinel KQL: Rapid NTLM Authentication to Multiple Targets
 
 SecurityEvent
 | where EventID == 4624 and LogonType == 3
@@ -440,7 +440,7 @@ index=wineventlog EventCode=4624 LogonType=3
 ```
 
 ```kql
--- Microsoft Sentinel KQL: NTLMv1 Downgrade Detection
+// Microsoft Sentinel KQL: NTLMv1 Downgrade Detection
 
 SecurityEvent
 | where EventID == 4624 and LogonType == 3
@@ -569,8 +569,8 @@ index=wineventlog EventCode=4624 LogonType=3
 ```
 
 ```kql
--- Microsoft Sentinel KQL: PetitPotam / Coercion Attack Detection
--- Detects domain controller machine account authenticating from unexpected IPs
+// Microsoft Sentinel KQL: PetitPotam / Coercion Attack Detection
+// Detects domain controller machine account authenticating from unexpected IPs
 
 let dc_accounts = SecurityEvent
 | where EventID == 4624 and LogonType == 3
@@ -602,7 +602,6 @@ description: >
   NTLM relay of coerced machine authentication (PetitPotam, DFSCoerce, PrinterBug).
 references:
     - https://www.crowdstrike.com/en-us/blog/how-to-detect-domain-controller-account-relay-attacks-with-crowdstrike-identity-protection/
-    - https://www.fox-it.com/nl-en/research-blog/detecting-and-hunting-for-the-petitpotam-ntlm-relay-attack/
     - https://www.nccgroup.com/research-blog/detecting-and-hunting-for-the-petitpotam-ntlm-relay-attack/
 logsource:
     product: windows

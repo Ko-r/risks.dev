@@ -50,6 +50,8 @@ mitre_f3:
 ---
 # Detecting Ransomware Precursors in Network Traffic
 
+> **Note from risks.dev:** We changed this guide on December 26, 2026: abuse.ch now needs a free key for URLhaus and ThreatFox, so the commands use its API, and the lists no longer contain quotation marks.
+
 ## When to Use
 
 - Building detection rules for pre-ransomware network activity (the average time from Cobalt Strike deployment to encryption is 17 minutes)
@@ -219,18 +221,21 @@ RDPBruteForce
 Configure automated IOC feeds for known ransomware infrastructure:
 
 ```bash
-# Download and update ransomware C2 blocklists
+# Download and update ransomware C2 blocklists. Get a free abuse.ch Auth-Key at https://auth.abuse.ch/
+read -rs -p "abuse.ch Auth-Key: " ABUSE_CH_KEY
+
 # abuse.ch Feodo Tracker (Cobalt Strike, TrickBot, BazarLoader C2s)
 curl -s https://feodotracker.abuse.ch/downloads/ipblocklist.csv | \
-  grep -v "^#" | cut -d, -f2 > /opt/threat-intel/feodo_ips.txt
+  grep -v "^#" | cut -d'"' -f4 | grep -v "^dst_ip$" > /opt/threat-intel/feodo_ips.txt
 
-# abuse.ch URLhaus (malware distribution URLs)
-curl -s https://urlhaus.abuse.ch/downloads/csv_recent/ | \
-  grep -v "^#" | cut -d, -f3 > /opt/threat-intel/urlhaus_urls.txt
+# abuse.ch URLhaus (malware distribution URLs from the last 3 days)
+curl -s -H "Auth-Key: $ABUSE_CH_KEY" https://urlhaus-api.abuse.ch/v1/urls/recent/ | \
+  jq -r '.urls[].url' > /opt/threat-intel/urlhaus_urls.txt
 
-# abuse.ch ThreatFox (ransomware IOCs)
-curl -s https://threatfox.abuse.ch/export/csv/recent/ | \
-  grep -i "ransomware" | cut -d, -f3 > /opt/threat-intel/ransomware_iocs.txt
+# abuse.ch ThreatFox (IOCs from the last 7 days that mention ransomware)
+curl -s -H "Auth-Key: $ABUSE_CH_KEY" https://threatfox-api.abuse.ch/api/v1/ \
+  -d '{"query": "get_iocs", "days": 7}' | \
+  jq -r '.data[] | select(tostring | test("ransom"; "i")) | .ioc' > /opt/threat-intel/ransomware_iocs.txt
 
 # CISA Known Exploited Vulnerabilities (initial access vectors)
 curl -s https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json | \

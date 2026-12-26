@@ -29,7 +29,7 @@ mitre_attack:
 
 # Implementing Cloud WAF Rules
 
-> **Note from risks.dev:** We changed this guide on December 19, 2026: corrected AWS options that would be rejected.
+> **Note from risks.dev:** We changed this guide on December 26, 2026: corrected AWS options that would be rejected; corrected a search text that version 2 of the AWS CLI rejects.
 
 ## When to Use
 
@@ -119,7 +119,7 @@ aws wafv2 create-web-acl \
 
 ### Step 2: Create Custom Rate Limiting Rules
 
-Deploy rate-based rules to protect login endpoints against brute force and credential stuffing attacks.
+Deploy rate-based rules to protect login endpoints against brute force and credential stuffing attacks. `SearchString` is the path `/api/auth/login` in base64, which version 2 of the AWS CLI expects.
 
 ```bash
 # Rate limiting rule for login endpoint (100 requests per 5 minutes per IP)
@@ -143,7 +143,7 @@ aws wafv2 update-web-acl \
             "ByteMatchStatement": {
               "FieldToMatch": {"UriPath": {}},
               "PositionalConstraint": "STARTS_WITH",
-              "SearchString": "/api/auth/login",
+              "SearchString": "L2FwaS9hdXRoL2xvZ2lu",
               "TextTransformations": [{"Priority": 0, "Type": "LOWERCASE"}]
             }
           }
