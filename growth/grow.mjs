@@ -16,6 +16,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { parse } from "yaml";
 import { guideProblems, guideWarnings, splitGuide } from "../scripts/check-guide.mjs";
+import { tidyGuide } from "../scripts/tidy-headers.mjs";
 import { SOURCE } from "../src/mcp.js";
 import { tokenize } from "../src/router.js";
 import { backtest, firstPlaces } from "./backtest.mjs";
@@ -23,7 +24,7 @@ import { loadSplunk, toGuide } from "./splunk.mjs";
 
 const ROOT = new URL("../", import.meta.url);
 const OUT = new URL("dashboard/output/", ROOT);
-// Copies of other projects stay out of this folder, because it syncs to OneDrive.
+// Copies of other projects stay outside this folder, so they can't end up in a commit.
 const COPIES = join(homedir(), ".risks-dev", "sources");
 const LIBRARY = { ...SOURCE, repo: "mukul975/Anthropic-Cybersecurity-Skills", licenseSha256: "a941b58ef0ba43a31e24ae7ece1b743a585efed9e37792b9ca063e0798be1cbe" };
 const AT_ONCE = 5; // how many Splunk stories to suggest in one report
@@ -141,7 +142,7 @@ async function fromLibrary(index) {
   sameLicense(LIBRARY, await raw("HEAD/LICENSE"));
   const ours = new Set(index.skills.map((s) => s.name));
   const names = tree.map((f) => /^skills\/([a-z0-9-]+)\/SKILL\.md$/.exec(f.path)?.[1]).filter((n) => n && !ours.has(n));
-  const guides = await Promise.all(names.slice(0, 20).map(async (name) => ({ name, text: await raw(`HEAD/skills/${name}/SKILL.md`), from: "the original library" })));
+  const guides = await Promise.all(names.slice(0, 20).map(async (name) => ({ name, text: tidyGuide(await raw(`HEAD/skills/${name}/SKILL.md`)), from: "the original library" })));
   return { guides, notes: [`Original library (${sha.slice(0, 7)}): ${names.length || "no"} new guides.`] };
 }
 

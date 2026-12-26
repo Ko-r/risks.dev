@@ -1,5 +1,5 @@
 // Corrections from checking AWS and Azure values, Kubernetes files and Python samples
-// (December 19, 2026). Merged by audit-fixes.mjs, which describes the format.
+// (December 19, 2026). Merged by audit.mjs, which describes the format.
 const r = String.raw;
 const IMPORTS = "added imports that a Python sample needs to run";
 const AWS = "corrected AWS options that would be rejected";

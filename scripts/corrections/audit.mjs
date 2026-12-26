@@ -1,8 +1,8 @@
 // Corrections from the December 19, 2026 check of every guide.
-// Used by fix-guides.mjs, which describes the format.
+// Used by ../fix-guides.mjs, which describes the format.
 // A third value of true means: correct every place the text appears.
-import { SAMPLE_FIXES } from "./sample-fixes.mjs";
-import { TOOL_FIXES } from "./tool-fixes.mjs";
+import { SAMPLE_FIXES } from "./sample.mjs";
+import { TOOL_FIXES } from "./tool.mjs";
 
 export const AUDIT_DATE = "December 19, 2026";
 

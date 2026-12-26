@@ -12,15 +12,19 @@ import { DEFENSE_PATH, defenseIndex } from "../src/defense.js";
 import { buildEntries } from "./build-entries.mjs";
 import { buildWiki } from "./build-wiki.mjs";
 import { fixGuides } from "./fix-guides.mjs";
+import { tidyGuides } from "./tidy-headers.mjs";
 
 const ORIGIN = "https://risks.dev";
 const EMAIL = "support@risks.dev";
+const CODE = "https://github.com/Ko-r/risks.dev";
 const UPDATED = "2026-12-25";
 const UPDATED_TEXT = "December 25, 2026";
 
 const root = new URL("../", import.meta.url);
 const corrected = await fixGuides(root);
 if (corrected) console.log(`corrected ${corrected} guides`);
+const tidied = await tidyGuides(root); // after the corrections, which look for the original text
+if (tidied) console.log(`tidied ${tidied} guides`);
 const index = JSON.parse(await readFile(new URL("src/skills-index.json", root), "utf8"));
 const subjects = listSubdomains(index);
 const entries = await buildEntries(root, index.skills.map((s) => s.name));
@@ -77,7 +81,7 @@ ${main}
 <footer>
   <div class="wrap">
     <p>Most skill guides are from <a href="${SOURCE.url}">${SOURCE.name}</a> by ${SOURCE.author}, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. The rest are made from <a href="/support#sources">other open projects</a>. risks.dev is an independent project and isn't affiliated with Anthropic or any of them.</p>
-    <nav aria-label="Footer">${link("/support", "Support")}${link("/privacy", "Privacy")}${link("/llms.txt", "llms.txt")}</nav>
+    <nav aria-label="Footer">${link("/support", "Support")}${link("/privacy", "Privacy")}${link("/llms.txt", "llms.txt")}${link(CODE, "Source code")}</nav>
   </div>
 </footer>
 </body>
@@ -247,7 +251,7 @@ const support = page({
 <h2>Report a security problem</h2>
 <p>Email <a href="mailto:${EMAIL}">${EMAIL}</a> with "Security" in the subject. Please give us a chance to fix it before sharing it publicly.</p>
 <h2>Report a mistake in a guide</h2>
-<p>Email <a href="mailto:${EMAIL}">${EMAIL}</a> with the guide's name and what's wrong. We correct our copy and say so at the top of the guide. If the mistake is also in the <a href="${SOURCE.url}">original library</a>, you can report it there too.</p>
+<p>Email <a href="mailto:${EMAIL}">${EMAIL}</a> with the guide's name and what's wrong, or <a href="${CODE}/issues/new/choose">open an issue on GitHub</a>. We correct our copy and say so at the top of the guide. If the mistake is also in the <a href="${SOURCE.url}">original library</a>, you can report it there too.</p>
 <h2 id="sources">Where the guides come from</h2>
 <p>Most are from <a href="${SOURCE.url}">${SOURCE.name}</a> by ${SOURCE.author}, ${licenseName(SOURCE.license)}, and we've corrected some of them. We made ${others.flatMap((o) => o.guides).length} more from these projects:</p>
 <ul>
@@ -276,6 +280,7 @@ const llms = `# risks.dev
 - A2A agent card, for agent-to-agent apps: ${ORIGIN}/.well-known/agent-card.json
 - Search without MCP (returns Markdown): ${ORIGIN}/.well-known/search?q={query}
 - Index of every guide (JSON): ${ORIGIN}/.well-known/agent-skills/index.json
+- Source code: ${CODE}
 
 ## Tools
 

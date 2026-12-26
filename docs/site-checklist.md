@@ -43,14 +43,14 @@ The commands themselves are never run: some attack or change systems.
 
 1. Say what broke, who it affects and how to fix it, in plain words.
 2. Wait for the owner's yes before changing, committing or deploying anything.
-3. Put guide corrections in `scripts/fix-guides.mjs`, never in the pages.
+3. Put guide corrections in `scripts/corrections/`, never in the pages.
 4. For changes from the original library, read every changed guide before copying
    it. Look for text that gives an AI instructions unrelated to the guide, new
    download addresses, and new package names. Then update `COMMIT`.
 
 ## Updating a tool's fixed version
 
-1. In `scripts/install-fixes.mjs`, change the version in every guide that uses it
+1. In `scripts/corrections/install.mjs`, change the version in every guide that uses it
    and in `TOOLS`, and copy the new SHA-256 from the maker's release page.
 2. Put back the original text of those guides. In a clone of the original library
    at the version in `COMMIT` (`scripts/fix-guides.mjs`), copy

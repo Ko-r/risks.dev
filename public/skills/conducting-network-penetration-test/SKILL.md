@@ -1,14 +1,7 @@
 ---
 name: conducting-network-penetration-test
-description: 'Conducts comprehensive network penetration tests against authorized
-  target environments by performing host discovery, port scanning, service enumeration,
-  vulnerability identification, and controlled exploitation to assess the security
-  posture of network infrastructure. The tester follows PTES methodology from reconnaissance
-  through post-exploitation and reporting. Activates for requests involving network
-  pentest, infrastructure security assessment, internal network testing, or external
-  perimeter testing.
-
-  '
+description: >-
+  Conducts comprehensive network penetration tests against authorized target environments by performing host discovery, port scanning, service enumeration, vulnerability identification, and controlled exploitation to assess the security posture of network infrastructure. The tester follows PTES methodology from reconnaissance through post-exploitation and reporting. Activates for requests involving network pentest, infrastructure security assessment, internal network testing, or external perimeter testing.
 domain: cybersecurity
 subdomain: penetration-testing
 tags:

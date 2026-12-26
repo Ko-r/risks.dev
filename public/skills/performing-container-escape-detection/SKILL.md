@@ -1,15 +1,7 @@
 ---
 name: performing-container-escape-detection
 description: >-
-  Audits container and pod configuration for escape-enabling misconfiguration using the
-  Kubernetes Python client - privileged flags, dangerous capability grants, host path mounts,
-  shared namespaces, and CVE-2022-0492 style cgroup abuse. Use when sweeping a cluster for
-  workloads that could break out, producing a posture report, or checking configuration before
-  enforcement is switched on. Keywords: privileged, hostPath, hostPID, capabilities,
-  CVE-2022-0492, cgroup, kubernetes python client, posture audit. Do not use for runtime
-  syscall-based detection - use detecting-container-escape-attempts.
-
-  '
+  Audits container and pod configuration for escape-enabling misconfiguration using the Kubernetes Python client - privileged flags, dangerous capability grants, host path mounts, shared namespaces, and CVE-2022-0492 style cgroup abuse. Use when sweeping a cluster for workloads that could break out, producing a posture report, or checking configuration before enforcement is switched on. Keywords: privileged, hostPath, hostPID, capabilities, CVE-2022-0492, cgroup, kubernetes python client, posture audit. Do not use for runtime syscall-based detection - use detecting-container-escape-attempts.
 domain: cybersecurity
 subdomain: container-security
 tags:

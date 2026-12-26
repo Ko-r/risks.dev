@@ -1,12 +1,7 @@
 ---
 name: performing-ics-asset-discovery-with-claroty
-description: 'Performs ICS/OT asset discovery with Claroty xDome, combining passive
-  monitoring and Claroty Edge active queries to inventory PLCs, RTUs, HMIs, and network
-  infrastructure across Purdue Model levels. Use when gaining visibility into an
-  undocumented OT environment, preparing an IEC 62443 asset inventory, or onboarding
-  Claroty xDome; not for IT-only discovery.
-
-  '
+description: >-
+  Performs ICS/OT asset discovery with Claroty xDome, combining passive monitoring and Claroty Edge active queries to inventory PLCs, RTUs, HMIs, and network infrastructure across Purdue Model levels. Use when gaining visibility into an undocumented OT environment, preparing an IEC 62443 asset inventory, or onboarding Claroty xDome; not for IT-only discovery.
 domain: cybersecurity
 subdomain: ot-ics-security
 tags:

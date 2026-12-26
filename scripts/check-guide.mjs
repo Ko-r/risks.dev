@@ -1,6 +1,7 @@
 // Checks one guide's file. The tests run this on every guide we publish, and the
 // import job runs it on every candidate, so both follow the same rules.
-import { isAlias, parseDocument, visit } from "yaml";
+import { isAlias, isScalar, parseDocument, visit } from "yaml";
+import { isWrappedQuote } from "./tidy-headers.mjs";
 
 // Characters that don't show on screen. They can hide text from a reader that an
 // AI still sees, or reverse the order in which text appears.
@@ -26,9 +27,13 @@ function headerProblems(name, header) {
   const fields = doc.toJS();
   if (fields === null || typeof fields !== "object" || Array.isArray(fields)) return ["the header has no fields"];
   const bad = [];
-  let reused = false;
-  visit(doc, { Node: (_, node) => { if (isAlias(node) || node.anchor) reused = true; } });
+  let reused = false, wrapped = false;
+  visit(doc, { Node: (_, node) => {
+    if (isAlias(node) || node.anchor) reused = true;
+    if (isScalar(node) && isWrappedQuote(node, header)) wrapped = true;
+  } });
   if (reused) bad.push("the header uses YAML anchors, which apps read differently");
+  if (wrapped) bad.push("the header has text in quotes over several lines, which stops Claude from opening the guide as a skill");
   if (fields.name !== name || !NAME.test(name) || name.length > LIMIT.name) bad.push("the name must match the folder: lowercase words joined by hyphens, 64 characters at most");
   if (/claude|anthropic/.test(name)) bad.push("the name uses a word Anthropic reserves");
   for (const field of ["description", "subdomain", "author", "license"]) {
@@ -36,6 +41,7 @@ function headerProblems(name, header) {
   }
   if (fields.description?.length > LIMIT.description) bad.push(`the description is over ${LIMIT.description} characters`);
   if (/<[a-z/!][^>]*>/i.test(fields.description ?? "")) bad.push("the description has HTML or XML in it");
+  if (/^\s|\n|\s$/.test(fields.description ?? "")) bad.push("the description has line breaks in it, or spaces around it");
   if (!Array.isArray(fields.tags) || !fields.tags.length) bad.push("the header has no tags");
   if (header.length > LIMIT.header) bad.push("the header is too long");
   return bad;
@@ -49,6 +55,7 @@ export function guideProblems(name, text) {
   const read = prose(parts.body);
   const rules = [
     ["it has invisible characters", INVISIBLE.test(text.replace(EMOJI_STYLE, ""))],
+    ["it has Windows line endings", text.includes("\r\n")],
     ["it has a hidden comment", /<!--|^\[(?:\/\/|comment)\]:/im.test(read)],
     ["it has HTML outside a code block", /<\/?(?:a|audio|base|body|br|button|details|div|embed|font|form|frame|head|html|iframe|img|input|link|marquee|math|meta|object|p|script|span|style|summary|svg|table|td|template|tr|video)\b[^>]*>/i.test(read)],
     ["it loads a picture from another site", /!\[[^\]]*\]\s*[([]/.test(read)],

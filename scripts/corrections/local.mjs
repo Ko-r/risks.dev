@@ -1,6 +1,6 @@
 // Corrections from running the defensive guides' samples locally on December 20, 2026,
 // and checking plugin, field and command names against each tool's own source.
-// Used by fix-guides.mjs, which describes the format.
+// Used by ../fix-guides.mjs, which describes the format.
 export const LOCAL_DATE = "December 20, 2026";
 
 const r = String.raw;

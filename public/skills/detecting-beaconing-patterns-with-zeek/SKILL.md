@@ -1,12 +1,7 @@
 ---
 name: detecting-beaconing-patterns-with-zeek
-description: 'Performs statistical analysis of Zeek conn.log connection intervals
-  to detect C2 beaconing patterns. Uses the ZAT library to load Zeek logs into Pandas
-  DataFrames, calculates inter-arrival time standard deviation, and flags periodic
-  connections with low jitter. Use when hunting for command-and-control callbacks
-  in network data.
-
-  '
+description: >-
+  Performs statistical analysis of Zeek conn.log connection intervals to detect C2 beaconing patterns. Uses the ZAT library to load Zeek logs into Pandas DataFrames, calculates inter-arrival time standard deviation, and flags periodic connections with low jitter. Use when hunting for command-and-control callbacks in network data.
 domain: cybersecurity
 subdomain: security-operations
 tags:

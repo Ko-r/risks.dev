@@ -1,13 +1,7 @@
 ---
 name: implementing-memory-protection-with-dep-aslr
-description: 'Implements memory protection mechanisms including DEP (Data Execution
-  Prevention), ASLR (Address Space Layout Randomization), CFG (Control Flow Guard),
-  and other exploit mitigations to prevent memory corruption attacks. Use when hardening
-  endpoints against buffer overflow exploits, ROP chains, and code injection. Activates
-  for requests involving memory protection, exploit mitigation, DEP, ASLR, or CFG
-  configuration.
-
-  '
+description: >-
+  Implements memory protection mechanisms including DEP (Data Execution Prevention), ASLR (Address Space Layout Randomization), CFG (Control Flow Guard), and other exploit mitigations to prevent memory corruption attacks. Use when hardening endpoints against buffer overflow exploits, ROP chains, and code injection. Activates for requests involving memory protection, exploit mitigation, DEP, ASLR, or CFG configuration.
 domain: cybersecurity
 subdomain: endpoint-security
 tags:

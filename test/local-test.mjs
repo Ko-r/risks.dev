@@ -32,6 +32,10 @@ console.log(`index: ${index.total} skills\n`);
 // initialize
 let r = await call({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} });
 check("initialize returns serverInfo", r?.result?.serverInfo?.name === "security-skills");
+const project = (file) => readFile(join(here, "..", file), "utf8");
+const versions = await Promise.all(["package.json", "package-lock.json", "server.json"].map(async (f) => JSON.parse(await project(f)).version));
+check("every file has the same version, and the changelog describes it",
+  versions.every((v) => v === SERVER_INFO.version) && (await project("CHANGELOG.md")).includes(`\n## ${SERVER_INFO.version} (`), versions.join());
 check("initialize offers tools, resources and prompts",
   ["tools", "resources", "prompts"].every((k) => r.result.capabilities[k]) && !r.result.capabilities.extensions);
 check("instructions fit in 4,096 characters and credit the source",

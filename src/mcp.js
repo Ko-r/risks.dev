@@ -7,7 +7,7 @@ import { getSkill, listResources, listResourceTemplates, listSkills, readResourc
 import { badParams, RpcError } from "./rpc.js";
 import { callTool, TOOLS } from "./tools.js";
 
-export const SERVER_INFO = { name: "security-skills", title: "Security Skills", version: "0.3.0" };
+export const SERVER_INFO = { name: "security-skills", title: "Security Skills", version: "0.4.0" };
 
 // Attribution for the Apache-2.0 skills library this server redistributes.
 export const SOURCE = {

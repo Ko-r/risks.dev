@@ -5,10 +5,10 @@
 //
 // Each corrected guide gets a note at the top, as the Apache license asks.
 import { readFile, writeFile } from "node:fs/promises";
-import { INSTALLS, INSTALLS_DATE, INSTALLS_MORE, INSTALLS_WHAT } from "./install-fixes.mjs";
-import { AUDIT, AUDIT_DATE, AUDIT_HELPERS } from "./audit-fixes.mjs";
-import { DIRECTORY, DIRECTORY_DATE } from "./directory-fixes.mjs";
-import { LOCAL, LOCAL_DATE } from "./local-fixes.mjs";
+import { INSTALLS, INSTALLS_DATE, INSTALLS_MORE, INSTALLS_WHAT } from "./corrections/install.mjs";
+import { AUDIT, AUDIT_DATE, AUDIT_HELPERS } from "./corrections/audit.mjs";
+import { DIRECTORY, DIRECTORY_DATE } from "./corrections/directory.mjs";
+import { LOCAL, LOCAL_DATE } from "./corrections/local.mjs";
 
 const CHANGED = "December 18, 2026";
 // Guides corrected after that date.

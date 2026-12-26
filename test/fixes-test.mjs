@@ -1,7 +1,7 @@
 // Checks that every correction in scripts/fix-guides.mjs is in the published guides.
 import { readFile, readdir } from "node:fs/promises";
 import { FIXES, HELPERS, fixGuide } from "../scripts/fix-guides.mjs";
-import { INSTALLS, TOOLS } from "../scripts/install-fixes.mjs";
+import { INSTALLS, TOOLS } from "../scripts/corrections/install.mjs";
 
 const root = new URL("../", import.meta.url);
 const read = async (name) => (await readFile(new URL(`public/skills/${name}/SKILL.md`, root), "utf8")).replace(/\r\n/g, "\n");

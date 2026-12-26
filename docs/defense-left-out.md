@@ -1,14 +1,14 @@
 # Guides left out of the defensive library
 
-These 180 guides are only in the full library at `/mcp`: 178 are mainly about attacking or penetration testing, and two are held back.
+These 180 guides are only in the full library at `/mcp`: 178 are mainly about attacking or penetration testing, and two are about using another company's MCP server.
 The 178 were chosen on December 18, 2026 from names, descriptions, subjects and a search for attack commands, not by reading every guide in full.
-On December 25, 2026, attack steps were also taken out of two guides that stayed, and a guide on insider threats was rewritten so that nobody is watched in secret. See `scripts/directory-fixes.mjs`.
+On December 25, 2026, attack steps were also taken out of two guides that stayed, and a guide on insider threats was rewritten so that nobody is watched in secret. See `scripts/corrections/directory.mjs`.
 
 To add one back, put its name in `src/defense-guides.json`, then run `npm run build:pages` and `npm test`.
 
-## Held back until the directory review is over
+## Left out because they're about another company's MCP server
 
-These two are about defending, but they explain how to use another company's MCP server. Anthropic's directory rules are strict about guides that lead Claude to other tools, so a reviewer could object.
+These two are about defending, but they explain how to work with another company's MCP server. Claude's connector serves the defensive library, and Anthropic's rules say a connector mustn't push Claude to use other tools. These guides could be read that way, so they're only in the full library.
 
 - investigating-alerts-with-crowdstrike-falcon-mcp
 - triaging-and-hunting-with-google-secops-mcp

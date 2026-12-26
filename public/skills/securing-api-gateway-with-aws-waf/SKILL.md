@@ -1,12 +1,7 @@
 ---
 name: securing-api-gateway-with-aws-waf
-description: 'Secures AWS API Gateway endpoints with AWS WAF by configuring managed
-  rule groups for OWASP Top 10 protection, custom rate-limiting rules, bot control,
-  IP reputation filtering, and WAF metric monitoring. Use when deploying API Gateway
-  endpoints that need protection against common web attacks, or when implementing
-  rate limiting and throttling to prevent API abuse and DDoS.
-
-  '
+description: >-
+  Secures AWS API Gateway endpoints with AWS WAF by configuring managed rule groups for OWASP Top 10 protection, custom rate-limiting rules, bot control, IP reputation filtering, and WAF metric monitoring. Use when deploying API Gateway endpoints that need protection against common web attacks, or when implementing rate limiting and throttling to prevent API abuse and DDoS.
 domain: cybersecurity
 subdomain: cloud-security
 tags:

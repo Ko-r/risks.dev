@@ -1,5 +1,5 @@
 // Corrections from checking the guides against Anthropic's connector directory
-// rules on December 25, 2026. Used by fix-guides.mjs, which describes the format.
+// rules on December 25, 2026. Used by ../fix-guides.mjs, which describes the format.
 export const DIRECTORY_DATE = "December 25, 2026";
 
 const r = String.raw;

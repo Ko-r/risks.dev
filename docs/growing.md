@@ -26,7 +26,7 @@ These tests don't run the searches in Splunk. Splunk does that itself, and only 
 1. Read its file in `dashboard/output/candidates/` from start to end.
 2. For a Splunk story, add it under `imported` in `growth/sources.json`: its name, title, subject, tags and a description in your own words. `{count}` becomes the number of searches. For a guide from the original library, copy its folder to `public/skills/`.
 3. For Splunk, run `node growth/splunk.mjs`. If it says the copy is at another commit, see "Update a guide" first.
-4. Run `python -I scripts/build-index.py ./public`, then `npm run build:pages`, then `npm test`.
+4. Run the build and the tests, as in "Build" in [development.md](development.md).
 5. If it's about defending, add its name to `src/defense-guides.json` and run step 4 again. Claude's connector only shows those guides.
 
 To stop a story from being suggested, add its name to a `declined` list next to `imported`.

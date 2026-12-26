@@ -1,12 +1,7 @@
 ---
 name: implementing-ransomware-kill-switch-detection
-description: 'Analyzes ransomware kill switch mechanisms, including mutex-based execution
-  guards, domain-based kill switches (e.g. WannaCry-style), and registry termination
-  checks, then implements mutex vaccination and kill switch domain monitoring to stop
-  ransomware before it runs. Use when analyzing a sample''s execution guards or deploying
-  vaccination/monitoring as a defensive control.
-
-  '
+description: >-
+  Analyzes ransomware kill switch mechanisms, including mutex-based execution guards, domain-based kill switches (e.g. WannaCry-style), and registry termination checks, then implements mutex vaccination and kill switch domain monitoring to stop ransomware before it runs. Use when analyzing a sample's execution guards or deploying vaccination/monitoring as a defensive control.
 domain: cybersecurity
 subdomain: ransomware-defense
 tags:

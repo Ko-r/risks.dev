@@ -1,10 +1,7 @@
 ---
 name: implementing-aws-config-rules-for-compliance
-description: 'Implements AWS Config managed and custom rules for continuous compliance
-  monitoring of AWS resources aligned to CIS and PCI DSS, configuring automatic remediation
-  with SSM Automation and aggregating compliance data across accounts. Use when establishing
-  continuous compliance monitoring, detecting configuration drift, or building a
-  multi-account compliance dashboard via AWS Organizations.'
+description: >-
+  Implements AWS Config managed and custom rules for continuous compliance monitoring of AWS resources aligned to CIS and PCI DSS, configuring automatic remediation with SSM Automation and aggregating compliance data across accounts. Use when establishing continuous compliance monitoring, detecting configuration drift, or building a multi-account compliance dashboard via AWS Organizations.
 domain: cybersecurity
 subdomain: cloud-security
 tags:

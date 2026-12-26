@@ -1,10 +1,7 @@
 ---
 name: detecting-living-off-the-land-attacks
-description: 'Detect abuse of legitimate Windows binaries (LOLBins) used for living
-  off the land attacks. Monitors process creation, command-line arguments, and parent-child
-  relationships to identify suspicious LOLBin execution patterns.
-
-  '
+description: >-
+  Detect abuse of legitimate Windows binaries (LOLBins) used for living off the land attacks. Monitors process creation, command-line arguments, and parent-child relationships to identify suspicious LOLBin execution patterns.
 domain: cybersecurity
 subdomain: threat-detection
 tags:

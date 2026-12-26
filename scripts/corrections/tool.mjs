@@ -1,5 +1,5 @@
 // Corrections from checking Google Cloud, Docker and other tool commands against
-// each tool's own published options (December 19, 2026). Merged by audit-fixes.mjs,
+// each tool's own published options (December 19, 2026). Merged by audit.mjs,
 // which describes the format.
 const r = String.raw;
 const GCLOUD = "replaced Google Cloud commands and options that don't exist with the current ones";

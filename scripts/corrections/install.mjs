@@ -1,7 +1,7 @@
 // Installs corrected on December 19, 2026, so nothing unverified is run.
 // Each pinned version's SHA-256 was read from the maker's own release. To move to a
 // newer version, change the version and the SHA-256 together.
-// guide: [old text, new text] pairs, applied by fix-guides.mjs.
+// guide: [old text, new text] pairs, applied by ../fix-guides.mjs.
 const r = String.raw;
 export const INSTALLS_DATE = "December 19, 2026";
 export const INSTALLS_WHAT = "installs now use fixed versions and check downloads before running them";

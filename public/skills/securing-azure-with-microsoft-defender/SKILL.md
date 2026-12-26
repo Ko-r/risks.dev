@@ -1,12 +1,7 @@
 ---
 name: securing-azure-with-microsoft-defender
-description: 'Deploys and configures Microsoft Defender for Cloud as a CNAPP for
-  Azure, multi-cloud, and hybrid environments: enabling Defender plans for servers,
-  containers, storage, and databases, configuring recommendations, and managing Secure
-  Score via the unified Defender portal. Use when onboarding workloads to Defender
-  for Cloud or setting up cloud workload protection and threat monitoring.
-
-  '
+description: >-
+  Deploys and configures Microsoft Defender for Cloud as a CNAPP for Azure, multi-cloud, and hybrid environments: enabling Defender plans for servers, containers, storage, and databases, configuring recommendations, and managing Secure Score via the unified Defender portal. Use when onboarding workloads to Defender for Cloud or setting up cloud workload protection and threat monitoring.
 domain: cybersecurity
 subdomain: cloud-security
 tags:

@@ -1,12 +1,7 @@
 ---
 name: analyzing-uefi-bootkit-persistence
-description: 'Analyzes UEFI bootkit persistence (SPI flash implants, ESP modifications,
-  Secure Boot bypass, UEFI variable manipulation) using chipsec for firmware integrity
-  verification, detecting known families like BlackLotus, LoJax, and MoonBounce.
-  Use for UEFI malware analysis, firmware persistence investigation, or Secure Boot
-  bypass detection.
-
-  '
+description: >-
+  Analyzes UEFI bootkit persistence (SPI flash implants, ESP modifications, Secure Boot bypass, UEFI variable manipulation) using chipsec for firmware integrity verification, detecting known families like BlackLotus, LoJax, and MoonBounce. Use for UEFI malware analysis, firmware persistence investigation, or Secure Boot bypass detection.
 domain: cybersecurity
 subdomain: firmware-security
 tags:

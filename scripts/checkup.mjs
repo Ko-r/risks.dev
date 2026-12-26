@@ -12,7 +12,7 @@ import tls from "node:tls";
 import { collect } from "../dashboard/collect.mjs";
 import { TOOLS as MCP_TOOLS } from "../src/tools.js";
 import { FIXES, HELPERS } from "./fix-guides.mjs";
-import { INSTALLS, TOOLS } from "./install-fixes.mjs";
+import { INSTALLS, TOOLS } from "./corrections/install.mjs";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 const OUT = `${ROOT}dashboard/output/`;
