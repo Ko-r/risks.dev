@@ -26,7 +26,7 @@ mitre_attack:
 ---
 # Enumerating Cloud with CloudFox
 
-> **Note from risks.dev:** This guide mentions helper files that aren't included here. Get them from the [original library](https://github.com/mukul975/Anthropic-Cybersecurity-Skills/tree/87435c9b130524649ac81fbc06a886d074600ba5/skills/enumerating-cloud-with-cloudfox), and review any script before you run it.
+> **Note from risks.dev:** This guide mentions helper files that aren't included here.
 
 > **Legal Notice:** This skill is for authorized cloud penetration testing and assessment only. CloudFox makes read/describe API calls against the cloud account whose credentials you supply. Run it ONLY against accounts you own or are authorized to test under a signed scope. Although CloudFox is read-only by design, the enumeration it performs is reconnaissance against a live environment and must be in scope.
 

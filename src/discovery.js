@@ -4,7 +4,7 @@
 import index from "./skills-index.json" with { type: "json" };
 import { A2A_PATH, AGENT_CARD_PATH, agentCard } from "./a2a.js";
 import { DEFENSE_PATH } from "./defense.js";
-import { SERVER_INFO } from "./mcp.js";
+import { CAPABILITIES, SERVER_INFO } from "./mcp.js";
 import { MODERN_VERSION } from "./modern.js";
 
 const ORIGIN = "https://risks.dev";
@@ -26,7 +26,7 @@ const earlierCard = {
   protocolVersion: MODERN_VERSION,
   serverInfo: SERVER_INFO,
   transport: { type: "streamable-http", endpoint: "/mcp" },
-  capabilities: { tools: {} },
+  capabilities: CAPABILITIES,
   authentication: { required: false },
 };
 

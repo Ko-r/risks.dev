@@ -26,6 +26,8 @@ atlas_techniques:
 ---
 # Detecting Indirect Prompt Injection
 
+> **Note from risks.dev:** We changed this guide on December 25, 2026: wrote five invisible characters in a code sample as visible codes.
+
 > **Authorized-use-only notice:** Scripts in this skill scan untrusted content for injection payloads and run detector models. Run scanning only on data you are authorized to process, and treat any extracted payloads as live untrusted input — never paste them back into a privileged LLM context.
 
 ## Overview
@@ -112,7 +114,7 @@ Strip zero-width / Unicode-tag characters and decode common encodings so detecto
 # normalize.py
 import base64, codecs, re, unicodedata
 
-ZERO_WIDTH = dict.fromkeys(map(ord, "​‌‍⁠﻿"), None)
+ZERO_WIDTH = dict.fromkeys(map(ord, "\u200b\u200c\u200d\u2060\ufeff"), None)
 TAG_RANGE = range(0xE0000, 0xE0080)  # Unicode tag chars used to smuggle text
 
 def normalize(text: str) -> str:

@@ -21,15 +21,6 @@ tags:
 version: 1.0.0
 author: mukul975
 license: Apache-2.0
-atlas_techniques:
-- AML.T0051
-- AML.T0054
-- AML.T0056
-nist_ai_rmf:
-- MEASURE-2.7
-- MEASURE-2.5
-- GOVERN-6.1
-- MAP-5.1
 nist_csf:
 - PR.AA-01
 - PR.AA-02
@@ -42,6 +33,8 @@ mitre_attack:
 - T1110
 ---
 # Implementing Hardware Security Key Authentication
+
+> **Note from risks.dev:** We changed this guide on December 25, 2026: removed MITRE ATLAS and NIST AI RMF IDs, because this guide isn't about AI.
 
 ## When to Use
 

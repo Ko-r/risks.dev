@@ -19,22 +19,14 @@ nist_csf:
 version: '1.0'
 author: mahipal
 license: Apache-2.0
-nist_ai_rmf:
-- MEASURE-2.7
-- MAP-5.1
-- MANAGE-2.4
-- MEASURE-2.8
-- MEASURE-2.9
-atlas_techniques:
-- AML.T0070
-- AML.T0066
-- AML.T0082
 mitre_attack:
 - T1078
 - T1530
 - T1685.002
 ---
 # Implementing GDPR Data Protection Controls
+
+> **Note from risks.dev:** We changed this guide on December 25, 2026: removed MITRE ATLAS and NIST AI RMF IDs, because this guide isn't about AI.
 
 ## Overview
 The General Data Protection Regulation (EU) 2016/679 (GDPR) is the EU's comprehensive data protection law governing the collection, processing, storage, and transfer of personal data. This skill covers implementing the technical and organizational measures required by GDPR, including data protection by design and by default, Data Protection Impact Assessments (DPIAs), data subject rights management, breach notification procedures, and cross-border data transfer mechanisms.

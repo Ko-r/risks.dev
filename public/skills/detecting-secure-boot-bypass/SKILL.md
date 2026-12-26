@@ -27,7 +27,7 @@ mitre_attack:
 ---
 # Detecting Secure Boot Bypass
 
-> **Note from risks.dev:** We changed this guide on December 19, 2026: updated MITRE ATT&CK IDs that MITRE has replaced. It mentions helper files that aren't included here. Get them from the [original library](https://github.com/mukul975/Anthropic-Cybersecurity-Skills/tree/87435c9b130524649ac81fbc06a886d074600ba5/skills/detecting-secure-boot-bypass), and review any script before you run it.
+> **Note from risks.dev:** We changed this guide on December 19, 2026: updated MITRE ATT&CK IDs that MITRE has replaced. It mentions helper files that aren't included here.
 
 > **Legal Notice:** Firmware and Secure Boot assessment must only be performed on systems you own or are explicitly authorized to test. CHIPSEC's write/modify modes and EFI variable manipulation can brick hardware. Run destructive checks only in a lab. This skill is for defensive verification and authorized assessment.
 

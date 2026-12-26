@@ -14,13 +14,6 @@ tags:
 version: '1.0'
 author: mahipal
 license: Apache-2.0
-atlas_techniques:
-- AML.T0024
-- AML.T0056
-nist_ai_rmf:
-- MEASURE-2.7
-- MAP-5.1
-- MANAGE-2.4
 nist_csf:
 - PR.IR-01
 - ID.AM-08
@@ -37,7 +30,7 @@ mitre_attack:
 
 # Analyzing Cloud Storage Access Patterns
 
-> **Note from risks.dev:** This guide mentions helper files that aren't included here. Get them from the [original library](https://github.com/mukul975/Anthropic-Cybersecurity-Skills/tree/87435c9b130524649ac81fbc06a886d074600ba5/skills/analyzing-cloud-storage-access-patterns), and review any script before you run it.
+> **Note from risks.dev:** We changed this guide on December 25, 2026: removed MITRE ATLAS and NIST AI RMF IDs, because this guide isn't about AI. It mentions helper files that aren't included here.
 
 ## When to Use
 

@@ -27,7 +27,7 @@ mitre_attack:
 ---
 # Validating TPM Measured Boot and Attestation
 
-> **Note from risks.dev:** This guide mentions helper files that aren't included here. Get them from the [original library](https://github.com/mukul975/Anthropic-Cybersecurity-Skills/tree/87435c9b130524649ac81fbc06a886d074600ba5/skills/validating-tpm-measured-boot-attestation), and review any script before you run it.
+> **Note from risks.dev:** This guide mentions helper files that aren't included here.
 
 > **Legal Notice:** Perform TPM operations only on systems you own or are authorized to assess. Some operations (clearing the TPM, taking ownership, defining NV indices) are destructive or can lock the device. This skill is for defensive integrity verification and authorized assessment.
 

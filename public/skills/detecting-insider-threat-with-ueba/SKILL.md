@@ -33,10 +33,13 @@ mitre_attack:
 
 # Detecting Insider Threat with UEBA
 
+> **Note from risks.dev:** We changed this guide on December 25, 2026: added a reminder to tell employees about monitoring.
+
 ## Overview
 
 User and Entity Behavior Analytics (UEBA) moves beyond static rule-based detection to model normal behavior for users, hosts, and applications, then flag statistically significant deviations that may indicate insider threats. Using Elasticsearch as the analytics backend, this skill covers building behavioral baselines from authentication logs, file access events, and network activity, computing risk scores using statistical deviation and peer group comparison, and correlating multiple low-confidence indicators into high-confidence insider threat alerts.
 
+> **Tell people first.** This guide scores what individual people do. Before you start, have legal and HR confirm that employees have been told their work systems are monitored, limit who can see the scores, and have a person review an alert before anyone acts on it.
 
 ## When to Use
 

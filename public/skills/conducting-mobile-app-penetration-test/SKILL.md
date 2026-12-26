@@ -20,14 +20,6 @@ tags:
 version: 1.0.0
 author: mahipal
 license: Apache-2.0
-nist_ai_rmf:
-- MEASURE-2.7
-- MAP-5.1
-- MANAGE-2.4
-atlas_techniques:
-- AML.T0070
-- AML.T0066
-- AML.T0082
 nist_csf:
 - ID.RA-01
 - ID.RA-06
@@ -42,6 +34,8 @@ mitre_attack:
 - T1422
 ---
 # Conducting Mobile App Penetration Test
+
+> **Note from risks.dev:** We changed this guide on December 25, 2026: removed MITRE ATLAS and NIST AI RMF IDs, because this guide isn't about AI.
 
 ## When to Use
 

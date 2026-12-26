@@ -20,10 +20,6 @@ tags:
 version: '1.0'
 author: mahipal
 license: Apache-2.0
-atlas_techniques:
-- AML.T0024
-- AML.T0056
-- AML.T0086
 nist_csf:
 - DE.CM-01
 - DE.AE-02
@@ -35,6 +31,8 @@ mitre_attack:
 - T1567
 ---
 # Analyzing DNS Logs for Exfiltration
+
+> **Note from risks.dev:** We changed this guide on December 25, 2026: removed MITRE ATLAS and NIST AI RMF IDs, because this guide isn't about AI.
 
 ## When to Use
 

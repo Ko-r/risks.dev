@@ -3,6 +3,8 @@
 import { readFile } from "node:fs/promises";
 import { Marked } from "marked";
 import { handleMessage } from "../src/mcp.js";
+import { relatedSkills } from "../src/router.js";
+import { COMMIT, HELPERS } from "./fix-guides.mjs";
 
 const slugify = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
 const byTitle = (a, b) => a.title.localeCompare(b.title, "en", { sensitivity: "base" });
@@ -12,7 +14,7 @@ const HEADER_CELLS = new Set(["tool", "tools", "tool / resource", "tool/resource
 // plain list of links), so its links open the filtered guide list instead.
 const NO_PAGE = new Set(["ransomware-defense"]);
 
-export async function buildWiki({ root, index, subjects, approved, page, label, esc, source }) {
+export async function buildWiki({ root, index, subjects, defensive, page, label, esc, source, sourceOf }) {
   const files = {};
   const guideUrl = (name) => `/wiki/guides/${name}`;
   const subjectUrl = (slug) => (NO_PAGE.has(slug) ? `/wiki/guides?filter=${slug}` : `/wiki/subjects/${slug}`);
@@ -26,7 +28,7 @@ export async function buildWiki({ root, index, subjects, approved, page, label, 
       const body = raw.replace(/^\uFEFF/, "").replace(/\r/g, "").replace(/^---\n[^]*?\n---\n+/, "");
       const heading = body.match(/^# (.+)\n/);
       const title = heading ? heading[1].replace(/[`*]/g, "").trim() : s.name.replaceAll("-", " ");
-      return { ...s, title, body: heading ? body.replace(heading[0], "") : body, testing: !approved.has(s.name) };
+      return { ...s, title, body: heading ? body.replace(heading[0], "") : body, testing: !defensive.has(s.name), from: sourceOf(s.name) };
     }),
   );
   guides.sort(byTitle);
@@ -101,23 +103,11 @@ export async function buildWiki({ root, index, subjects, approved, page, label, 
     t.id = `t-${base}${ids.get(base) > 1 ? `-${ids.get(base)}` : ""}`;
   }
 
-  // Related guides: the ones sharing the most uncommon tags.
-  const tagUse = new Map();
-  for (const g of guides) for (const t of new Set(g.tags.map((x) => x.toLowerCase()))) tagUse.set(t, (tagUse.get(t) || 0) + 1);
-  const tagSets = new Map(guides.map((g) => [g.name, new Set(g.tags.map((x) => x.toLowerCase()))]));
-  const related = (g) =>
-    guides
-      .filter((o) => o !== g)
-      .map((o) => [o, [...tagSets.get(g.name)].reduce((sum, t) => sum + (tagSets.get(o.name).has(t) ? 1 / tagUse.get(t) : 0), 0) + (o.subdomain === g.subdomain ? 0.02 : 0)])
-      .filter(([, score]) => score > 0.02)
-      .sort((a, b) => b[1] - a[1])
-      .slice(0, 5)
-      .map(([o]) => o);
-
+  const byName = new Map(guides.map((g) => [g.name, g]));
   for (const g of guides) {
     const { html, toc } = render(g.body);
     const used = toolsOf.get(g.name);
-    const near = related(g);
+    const near = relatedSkills(index, g.name).map((o) => byName.get(o.name));
     files[`wiki/guides/${g.name}.html`] = page({
       path: guideUrl(g.name),
       title: `${g.title} | risks.dev`,
@@ -131,9 +121,9 @@ ${g.testing ? '<p class="notice"><strong>Authorized testing only.</strong> This 
 <ul>
 <li>Subject: <a href="${subjectUrl(g.subdomain)}">${esc(label(g.subdomain))}</a></li>
 <li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>${g.name}</code></li>
-${g.mitre_attack?.length ? `<li>MITRE ATT&amp;CK: ${g.mitre_attack.map(esc).join(", ")}</li>\n` : ""}${g.nist_csf?.length ? `<li>NIST CSF: ${g.nist_csf.map(esc).join(", ")}</li>\n` : ""}${used.length ? `<li>Tools: ${used.map((t) => `<a href="/wiki/security-tools#${t.id}">${esc(t.title)}</a>`).join(", ")}</li>\n` : ""}<li><a href="/skills/${g.name}/SKILL.md">Markdown file</a></li>
+${g.mitre_attack?.length ? `<li>MITRE ATT&amp;CK: ${g.mitre_attack.map(esc).join(", ")}</li>\n` : ""}${g.nist_csf?.length ? `<li>NIST CSF: ${g.nist_csf.map(esc).join(", ")}</li>\n` : ""}${used.length ? `<li>Tools: ${used.map((t) => `<a href="/wiki/security-tools#${t.id}">${esc(t.title)}</a>`).join(", ")}</li>\n` : ""}${HELPERS.includes(g.name) ? `<li>Helper files this guide mentions: <a href="${source.url}/tree/${COMMIT}/skills/${g.name}" rel="nofollow noopener">in the original library</a>. Read a script before you run it.</li>\n` : ""}<li><a href="/skills/${g.name}/SKILL.md">Markdown file</a></li>
 </ul>
-<p>From <a href="${source.url}">${esc(source.name)}</a> by ${esc(source.author)}, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<p>${g.from === source ? "From" : "Made from"} <a href="${g.from.url}">${esc(g.from.name)}</a> by ${esc(g.from.author)}, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
 ${near.length ? `<h2 id="related-guides">Related guides</h2>\n<ul>${near.map((o) => `<li><a href="${guideUrl(o.name)}">${esc(o.title)}</a>${badge(o)}</li>`).join("")}</ul>` : ""}
 </article>`,
     });
@@ -189,16 +179,21 @@ ${filterBox("by tool name")}
     search_skills: { query: "phishing triage", limit: 2 },
     get_skill: { name: "analyzing-kubernetes-audit-logs" },
     list_subdomains: {},
+    list_tags: { query: "kubernetes", limit: 5 },
+    list_techniques: { query: "T1059", limit: 5 },
+    related_skills: { name: "analyzing-kubernetes-audit-logs", limit: 2 },
   };
+  const { tools: mcpTools } = await ask("tools/list");
+  const { prompts } = await ask("prompts/list");
   const reference = [];
-  for (const tool of (await ask("tools/list")).tools) {
+  for (const tool of mcpTools) {
     const args = examples[tool.name];
     const text = (await ask("tools/call", { name: tool.name, arguments: args })).content[0].text.replace(/\r/g, "");
     const sample = text.length > 700 ? `${text.slice(0, 700).replace(/\n[^\n]*$/, "")}\n...` : text;
     const inputs = Object.entries(tool.inputSchema.properties);
     reference.push(`<h2 id="${tool.name}">${tool.name}</h2>
 <p>${esc(tool.description)}</p>
-${inputs.length ? `<div class="table" tabindex="0"><table><thead><tr><th>Input</th><th>Type</th><th>Required</th><th>What it's for</th></tr></thead><tbody>${inputs.map(([name, p]) => `<tr><td><code>${name}</code></td><td>${p.type === "integer" ? "Whole number" : "Text"}</td><td>${tool.inputSchema.required?.includes(name) ? "Yes" : "No"}</td><td>${esc(p.description)}</td></tr>`).join("")}</tbody></table></div>` : "<p>No inputs.</p>"}
+${inputs.length ? `<div class="table" tabindex="0"><table><thead><tr><th>Input</th><th>Type</th><th>Required</th><th>What it's for</th></tr></thead><tbody>${inputs.map(([name, p]) => `<tr><td><code>${name}</code></td><td>${p.type === "integer" ? "Whole number" : "Text"}</td><td>${tool.inputSchema.required?.includes(name) ? "Yes" : "No"}</td><td>${esc(p.description)}${p.enum ? ` One of: ${p.enum.map((v) => `<code>${v}</code>`).join(", ")}.` : ""}</td></tr>`).join("")}</tbody></table></div>` : "<p>No inputs.</p>"}
 <h3>Example input</h3>
 <pre tabindex="0"><code>${esc(JSON.stringify(args, null, 2))}</code></pre>
 <h3>What comes back</h3>
@@ -207,15 +202,20 @@ ${inputs.length ? `<div class="table" tabindex="0"><table><thead><tr><th>Input</
   files["wiki/mcp-tools.html"] = page({
     path: "/wiki/mcp-tools",
     title: "MCP tools reference | risks.dev",
-    description: "The three tools the risks.dev MCP server gives your AI app, with inputs and examples.",
+    description: "The tools, prompts and resources the risks.dev MCP server gives your AI app, with inputs and examples.",
     main: `<article class="wrap prose wiki">
 ${crumbs([null, "MCP tools"])}
 <h1>MCP tools</h1>
-<p>Your AI app gets these three tools when you <a href="/#connect">connect risks.dev</a>. All of them only read. The <a href="/defense">defensive library</a> has the same tools with fewer guides.</p>
+<p>Your AI app gets these tools when you <a href="/#connect">connect risks.dev</a>. All of them only read. The <a href="/defense">defensive library</a> has the same tools with fewer guides. There are also <a href="#prompts">ready-made prompts</a>, and guides can be opened <a href="#resources">by address</a>.</p>
 ${reference.join("\n")}
+<h2 id="prompts">Ready-made prompts</h2>
+<p>Pick one in an app that supports MCP prompts. In Claude Code, type <code>/</code> to see them. Each one asks you for the details in your chat, and tells the AI not to put them in a risks.dev search.</p>
+<div class="table" tabindex="0"><table><thead><tr><th>Prompt</th><th>What it does</th><th>What to fill in</th></tr></thead><tbody>${prompts.map((p) => `<tr><td><code>${p.name}</code></td><td>${esc(p.description)}</td><td>${p.arguments.map((a) => `<code>${a.name}</code>: ${esc(a.description)}`).join("<br>") || "Nothing"}</td></tr>`).join("")}</tbody></table></div>
+<h2 id="resources">Guides by address</h2>
+<p>Every guide is also an MCP resource at <code>skill://{name}/SKILL.md</code>. The server supports the <a href="https://modelcontextprotocol.io/extensions/skills/overview" rel="nofollow noopener">MCP Skills extension</a>, so an app that supports it can load a guide as a skill. Its list shows a few common guides. The rest open by address.</p>
 <h2 id="limits">Limits</h2>
 <ul>
-<li>A search can be up to 500 characters and returns 25 guides at most.</li>
+<li>A search can be up to 500 characters and returns 25 guides at most. A limit outside a tool's range gets an error.</li>
 <li>One request can carry up to 10 messages.</li>
 </ul>
 </article>`,
@@ -231,7 +231,7 @@ ${reference.join("\n")}
 <ul class="entries">
 <li><a href="/wiki/guides">All guides</a><p>${guides.length} step-by-step guides, A to Z.</p></li>
 <li><a href="/wiki/security-tools">Security tools</a><p>${toolList.length} tools, services and references, and the guides that name them.</p></li>
-<li><a href="/wiki/mcp-tools">MCP tools</a><p>What your AI app can do with risks.dev, with examples.</p></li>
+<li><a href="/wiki/mcp-tools">MCP tools and prompts</a><p>What your AI app can do with risks.dev, with examples.</p></li>
 </ul>
 <h2 id="subjects">Subjects</h2>
 <ul class="columns">${subjects.map((s) => `<li><a href="${subjectUrl(s.subdomain)}">${esc(label(s.subdomain))}</a> (${s.count})</li>`).join("\n")}</ul>

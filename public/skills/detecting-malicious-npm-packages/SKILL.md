@@ -22,7 +22,7 @@ mitre_attack:
 ---
 # Detecting Malicious npm Packages
 
-> **Note from risks.dev:** This guide mentions helper files that aren't included here. Get them from the [original library](https://github.com/mukul975/Anthropic-Cybersecurity-Skills/tree/87435c9b130524649ac81fbc06a886d074600ba5/skills/detecting-malicious-npm-packages), and review any script before you run it.
+> **Note from risks.dev:** This guide mentions helper files that aren't included here.
 
 > **Legal Notice:** Analyze packages in an isolated, disposable environment. Some malicious packages execute on install (`npm install` runs lifecycle scripts automatically) or on import. Never analyze a suspect package on a workstation with credentials, SSH keys, cloud tokens, or network access to production. This skill is for defensive analysis and authorized incident response only.
 

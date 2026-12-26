@@ -37,6 +37,8 @@ mitre_attack:
 ---
 # Implementing Continuous Security Validation with BAS
 
+> **Note from risks.dev:** We changed this guide on December 25, 2026: removed sample attack steps, because this is a guide for defenders.
+
 ## Overview
 Breach and Attack Simulation (BAS) is an automated, continuous approach to validating security control effectiveness by safely executing real-world attack techniques against production security infrastructure. Unlike traditional penetration testing (point-in-time), BAS platforms continuously simulate threats mapped to MITRE ATT&CK, testing endpoint protection, network security, email gateways, SIEM detection, and incident response capabilities. Leading platforms include SafeBreach, AttackIQ, Picus Security (2024 Gartner Customers' Choice), Cymulate, Pentera, and SCYTHE. BAS 2.0 solutions safely emulate real attacker behavior across the entire IT environment without requiring pre-deployed agents on every endpoint.
 
@@ -142,41 +144,9 @@ scenario:
     - T1021.002  # SMB/Windows Admin Shares
     - T1071.001  # Web Protocol C2
     - T1048.003  # DNS Exfiltration
-
-  phases:
-    - name: "Initial Access"
-      actions:
-        - deliver_phishing_payload:
-            type: office_macro
-            target: email_gateway
-            variants: [docm, xlsm, ppam]
-
-    - name: "Execution & Persistence"
-      actions:
-        - execute_powershell:
-            encoded: true
-            amsi_bypass: true
-        - create_scheduled_task:
-            technique: T1053.005
-
-    - name: "Credential Access"
-      actions:
-        - dump_lsass:
-            method: [procdump, comsvcs, nanodump]
-
-    - name: "Lateral Movement"
-      actions:
-        - psexec_lateral:
-            target: internal_server
-        - wmi_lateral:
-            target: file_server
-
-    - name: "Exfiltration"
-      actions:
-        - dns_exfiltration:
-            data_size: 10MB
-            encoding: base64
 ```
+
+Use your platform's own ready-made simulation for each technique instead of writing attack steps yourself. Start with a small test group, and agree with operations on how to stop a run before you begin.
 
 ### Step 3: Map Results to Security Controls
 

@@ -5,7 +5,7 @@
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
-import { handleMessage } from "../src/mcp.js";
+import { FULL_NOTE, handleMessage, instructionsFor, SERVER_INFO } from "../src/mcp.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const lib = process.argv[2] || join(here, "..", "public");
@@ -18,7 +18,7 @@ const store = async (name) => {
     return null;
   }
 };
-const ctx = { index, store };
+const ctx = { index, store, info: SERVER_INFO, instructions: instructionsFor(index.total, FULL_NOTE) };
 
 let pass = 0, fail = 0;
 function check(label, cond, detail = "") {
@@ -32,6 +32,11 @@ console.log(`index: ${index.total} skills\n`);
 // initialize
 let r = await call({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} });
 check("initialize returns serverInfo", r?.result?.serverInfo?.name === "security-skills");
+check("initialize offers tools, resources and prompts",
+  ["tools", "resources", "prompts"].every((k) => r.result.capabilities[k]) && !r.result.capabilities.extensions);
+check("instructions fit in 4,096 characters and credit the source",
+  r.result.instructions.length < 4096 && r.result.instructions.includes("mukul975") && r.result.instructions.includes("isn't affiliated with Anthropic"),
+  `${r.result.instructions.length}`);
 
 // initialized notification -> no reply
 r = await call({ jsonrpc: "2.0", method: "notifications/initialized" });
@@ -40,8 +45,8 @@ check("initialized notification has no reply", r === null);
 // tools/list
 r = await call({ jsonrpc: "2.0", id: 2, method: "tools/list" });
 const toolNames = (r?.result?.tools || []).map((t) => t.name);
-check("tools/list has the 3 tools",
-  ["search_skills", "get_skill", "list_subdomains"].every((n) => toolNames.includes(n)),
+check("tools/list has the 6 tools",
+  toolNames.join() === "search_skills,get_skill,list_subdomains,list_tags,list_techniques,related_skills",
   JSON.stringify(toolNames));
 
 // list_subdomains
@@ -54,6 +59,7 @@ async function search(query, args = {}) {
     params: { name: "search_skills", arguments: { query, ...args } } });
   return res.result.content[0].text;
 }
+const namesIn = (text) => [...text.matchAll(/^- (\S+) \[/gm)].map((m) => m[1]);
 let t = await search("decrypt windows dpapi credentials");
 check("search finds the DPAPI skill", t.includes("abusing-dpapi-for-credential-access"), t.slice(0, 120));
 const lines = t.split("\n").filter((l) => l.startsWith("- "));
@@ -68,12 +74,53 @@ check("search honors subdomain filter", !t.startsWith("No matching"), t.slice(0,
 t = await search("zzzqqq vbnmlk qwerasdf zxcvbhjk");
 check("search handles no matches", t.startsWith("No matching"), t.slice(0, 60));
 
-// search: the result cap always applies, even when the query has no usable words
-const count = (text) => text.split("\n").filter((l) => l.startsWith("- ")).length;
-check("limit is capped at 25", count(await search("windows", { limit: 9999 })) === 25);
-check("limit is capped with only stop words", count(await search("security", { limit: 9999 })) === 25);
-check("a negative limit returns 1", count(await search("security", { limit: -5 })) === 1);
-check("an invalid limit uses the default", count(await search("security", { limit: "abc" })) === 8);
+t = await search("Which guides cover MITRE technique T1555?", { limit: 5 });
+const byId = new Set(index.skills.filter((s) => JSON.stringify(s).includes("T1555")).map((s) => s.name));
+check("an ID in a question puts every guide with that ID first",
+  byId.size > 0 && byId.size < 5 && namesIn(t).slice(0, byId.size).every((n) => byId.has(n)), t.slice(0, 200));
+check("a full stop after a word doesn't hide it", namesIn(await search("harden containers."))[0] === namesIn(await search("harden containers"))[0]);
+check("search understands a plain question", namesIn(await search("How should we respond to a ransomware incident?"))[0] === "performing-ransomware-response");
+
+// input that can't work gets a message that says what to change
+const tool = async (name, args) => (await call({ jsonrpc: "2.0", id: 9, method: "tools/call", params: { name, arguments: args } })).result;
+const refused = async (label, name, args, says) => {
+  const res = await tool(name, args);
+  check(label, res?.isError === true && res.content[0].text.includes(says), JSON.stringify(res)?.slice(0, 160));
+};
+for (const limit of [0, -5, 26, 1000, 2.5, "abc", true, [3]]) await refused(`limit ${JSON.stringify(limit)} is refused`, "search_skills", { query: "windows", limit }, "from 1 to 25");
+check("limit 25 works", namesIn(await search("windows", { limit: 25 })).length === 25);
+check("no limit gives 8", namesIn(await search("windows")).length === 8);
+await refused("an unknown subject is refused", "search_skills", { query: "windows", subdomain: "nope" }, "list_subdomains");
+await refused("only general words are refused", "search_skills", { query: "find a security skill" }, "general words");
+await refused("words it can't read are refused", "search_skills", { query: "日本語" }, "in English");
+t = await search("security", { subdomain: "cloud-security", limit: 25 });
+check("general words with a subject list that subject", namesIn(t).length === 25 && /^25 of \d+ guides in cloud-security/.test(t), t.slice(0, 80));
+
+// list_tags
+t = (await tool("list_tags", {})).content[0].text;
+const counted = (text) => [...text.matchAll(/^(.+) \((\d+)\)$/gm)].map((m) => [m[1], +m[2]]);
+check("list_tags lists 50 and says there are more", counted(t).length === 50 && /^Showing 50 of [\d,]+ tags/.test(t), t.slice(0, 80));
+check("list_tags starts with the most used", counted(t).every(([, n], i, all) => !i || n <= all[i - 1][1]));
+check("list_tags counts are right", counted(t).every(([tag, n]) => index.skills.filter((s) => s.tags.some((x) => x.toLowerCase() === tag)).length === n));
+t = (await tool("list_tags", { query: "Incident Response" })).content[0].text;
+check("list_tags filters, with or without hyphens", counted(t).some(([tag]) => tag === "incident-response") && counted(t).every(([tag]) => tag.includes("incident")), t.slice(0, 120));
+check("list_tags says when nothing matches", (await tool("list_tags", { query: "zzzz" })).content[0].text.startsWith("No tags match"));
+await refused("list_tags checks its limit", "list_tags", { limit: 201 }, "from 1 to 200");
+
+// list_techniques
+t = (await tool("list_techniques", { query: "t1555" })).content[0].text;
+check("list_techniques finds an ID and its parts", counted(t).some(([id]) => id === "T1555") && counted(t).every(([id]) => id.startsWith("T1555")), t.slice(0, 120));
+for (const [framework, sample] of [["mitre-attack", /^T\d{4}/], ["mitre-atlas", /^AML\.T/], ["nist-csf", /^[A-Z]{2}\.[A-Z]{2}-\d/], ["nist-ai-rmf", /^(GOVERN|MAP|MEASURE|MANAGE)-/]]) {
+  const found = counted((await tool("list_techniques", { framework, limit: 200 })).content[0].text);
+  check(`list_techniques lists ${framework} IDs`, found.length > 5 && found.every(([id]) => sample.test(id)), JSON.stringify(found.find(([id]) => !sample.test(id))));
+}
+await refused("an unknown framework is refused", "list_techniques", { framework: "iso" }, "mitre-attack");
+
+// related_skills
+t = (await tool("related_skills", { name: "analyzing-kubernetes-audit-logs" })).content[0].text;
+check("related_skills finds similar guides", namesIn(t).length === 5 && !namesIn(t).includes("analyzing-kubernetes-audit-logs") && namesIn(t).filter((n) => /kubernetes/.test(n)).length >= 2, t.slice(0, 200));
+check("related_skills keeps to its limit", namesIn((await tool("related_skills", { name: "analyzing-kubernetes-audit-logs", limit: 2 })).content[0].text).length === 2);
+await refused("related_skills needs a real guide", "related_skills", { name: "nope" }, "search_skills");
 
 // index quality: every skill has a full, single-line description
 const bad = index.skills.filter((s) => s.description.length < 40 || s.description.includes("\n"));
@@ -94,6 +141,15 @@ check("get_skill returns full SKILL.md", full.includes("Abusing DPAPI") && full.
 r = await call({ jsonrpc: "2.0", id: 21, method: "tools/call",
   params: { name: "get_skill", arguments: { name: "no-such-skill" } } });
 check("get_skill rejects unknown name", r.result?.isError === true);
+
+// a tool that doesn't exist is a protocol error, not a tool result
+r = await call({ jsonrpc: "2.0", id: 21, method: "tools/call", params: { name: "no_such_tool", arguments: {} } });
+check("unknown tool returns -32602", r?.error?.code === -32602 && r.error.message.includes("no_such_tool"));
+r = await call({ jsonrpc: "2.0", id: 21, method: "tools/call", params: { name: "search_skills", arguments: ["x"] } });
+check("arguments must be an object", r?.error?.code === -32602);
+r = await handleMessage({ jsonrpc: "2.0", id: 21, method: "tools/call", params: { name: "get_skill", arguments: { name: index.skills[0].name } } },
+  { ...ctx, store: async () => { throw new Error("secret detail"); } });
+check("a server problem doesn't leak its details", r.result.isError === true && !JSON.stringify(r).includes("secret"));
 
 // unknown method
 r = await call({ jsonrpc: "2.0", id: 22, method: "nope/nope" });

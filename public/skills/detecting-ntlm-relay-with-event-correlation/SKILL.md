@@ -18,22 +18,12 @@ tags:
 version: '1.0'
 author: mukul975
 license: Apache-2.0
-atlas_techniques:
-- AML.T0051
-- AML.T0054
-- AML.T0056
-- AML.T0020
 d3fend_techniques:
 - Application Protocol Command Analysis
 - Network Isolation
 - Network Traffic Analysis
 - Client-server Payload Profiling
 - Network Traffic Community Deviation
-nist_ai_rmf:
-- MEASURE-2.7
-- MEASURE-2.5
-- GOVERN-6.1
-- MAP-5.1
 nist_csf:
 - DE.CM-01
 - DE.AE-02
@@ -49,9 +39,7 @@ mitre_attack:
 
 # Detecting NTLM Relay with Event Correlation
 
-> **Note from risks.dev:** We changed this guide on December 20, 2026: rewrote a Sigma rule in the current correlation format, because current Sigma tools reject the old one.
-
-> **Authorized Testing Disclaimer**: The offensive techniques and attack simulations described in this skill are intended exclusively for authorized penetration testing, red team engagements, purple team exercises, and security research conducted with explicit written permission from the system owner. Unauthorized use of these techniques against systems you do not own or have permission to test is illegal and unethical. Always operate within the scope of your engagement and comply with applicable laws and regulations.
+> **Note from risks.dev:** We changed this guide on December 25, 2026: rewrote a Sigma rule in the current correlation format, because current Sigma tools reject the old one; removed a disclaimer about attack steps this guide doesn't have; removed MITRE ATLAS and NIST AI RMF IDs, because this guide isn't about AI.
 
 ## Overview
 

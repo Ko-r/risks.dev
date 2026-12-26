@@ -4,8 +4,8 @@
 // https://developers.cloudflare.com/ai-search/how-to/search-for-agents/
 
 import index from "./skills-index.json" with { type: "json" };
-import { MAX_QUERY } from "./mcp.js";
 import { searchSkills } from "./router.js";
+import { MAX_QUERY } from "./tools.js";
 
 export const SEARCH_PATH = "/.well-known/search";
 

@@ -22,12 +22,6 @@ tags:
 version: '1.0'
 author: mahipal
 license: Apache-2.0
-nist_ai_rmf:
-- GOVERN-1.1
-- GOVERN-1.7
-- MAP-1.1
-- GOVERN-4.2
-- MAP-2.3
 nist_csf:
 - PR.AA-01
 - PR.AA-05
@@ -40,6 +34,8 @@ mitre_attack:
 ---
 
 # Implementing CISA Zero Trust Maturity Model
+
+> **Note from risks.dev:** We changed this guide on December 25, 2026: removed MITRE ATLAS and NIST AI RMF IDs, because this guide isn't about AI.
 
 ## Overview
 

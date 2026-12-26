@@ -18,8 +18,6 @@ tags:
 version: '1.0'
 author: mahipal
 license: Apache-2.0
-atlas_techniques:
-- AML.T0052
 nist_csf:
 - RS.AN-03
 - DE.AE-02
@@ -64,7 +62,7 @@ mitre_f3:
 
 # Analyzing Email Headers for Phishing Investigation
 
-> **Note from risks.dev:** We changed this guide on December 19, 2026: updated MITRE ATT&CK IDs that MITRE has replaced.
+> **Note from risks.dev:** We changed this guide on December 25, 2026: updated MITRE ATT&CK IDs that MITRE has replaced; removed MITRE ATLAS and NIST AI RMF IDs, because this guide isn't about AI.
 
 ## When to Use
 - When investigating a suspected phishing email to determine its true origin

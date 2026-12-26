@@ -64,7 +64,7 @@ mitre_f3:
 ---
 # Detecting Spearphishing with Email Gateway
 
-> **Note from risks.dev:** We changed this guide on December 19, 2026: updated MITRE ATT&CK IDs that MITRE has replaced. It mentions helper files that aren't included here. Get them from the [original library](https://github.com/mukul975/Anthropic-Cybersecurity-Skills/tree/87435c9b130524649ac81fbc06a886d074600ba5/skills/detecting-spearphishing-with-email-gateway), and review any script before you run it.
+> **Note from risks.dev:** We changed this guide on December 19, 2026: updated MITRE ATT&CK IDs that MITRE has replaced. It mentions helper files that aren't included here.
 
 ## Overview
 Spearphishing targets specific individuals using personalized, researched content that bypasses generic spam filters. Email security gateways (SEGs) like Microsoft Defender for Office 365, Proofpoint, Mimecast, and Barracuda provide advanced detection capabilities including behavioral analysis, URL detonation, attachment sandboxing, and impersonation detection. This skill covers configuring these gateways to detect and block targeted phishing attacks.

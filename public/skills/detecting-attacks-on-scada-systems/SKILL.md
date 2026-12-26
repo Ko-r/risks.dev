@@ -22,14 +22,6 @@ tags:
 version: 1.0.0
 author: mahipal
 license: Apache-2.0
-nist_ai_rmf:
-- MEASURE-2.7
-- MAP-5.1
-- MANAGE-2.4
-atlas_techniques:
-- AML.T0070
-- AML.T0066
-- AML.T0082
 nist_csf:
 - PR.IR-01
 - DE.CM-01
@@ -45,7 +37,7 @@ mitre_attack:
 
 # Detecting Attacks on SCADA Systems
 
-> **Note from risks.dev:** We changed this guide on December 20, 2026: added imports that a Python sample needs to run; replaced Snort Modbus options with the ones Suricata uses; added the line-ending backslashes that Suricata needs in rules split over several lines.
+> **Note from risks.dev:** We changed this guide on December 25, 2026: added imports that a Python sample needs to run; replaced Snort Modbus options with the ones Suricata uses; added the line-ending backslashes that Suricata needs in rules split over several lines; removed MITRE ATLAS and NIST AI RMF IDs, because this guide isn't about AI.
 
 ## When to Use
 

@@ -16,8 +16,6 @@ tags:
 version: '1.0'
 author: mahipal
 license: Apache-2.0
-atlas_techniques:
-- AML.T0052
 nist_csf:
 - PR.AT-01
 - DE.CM-09
@@ -30,7 +28,7 @@ mitre_attack:
 ---
 # Analyzing Malicious URL with URLScan
 
-> **Note from risks.dev:** This guide mentions helper files that aren't included here. Get them from the [original library](https://github.com/mukul975/Anthropic-Cybersecurity-Skills/tree/87435c9b130524649ac81fbc06a886d074600ba5/skills/analyzing-malicious-url-with-urlscan), and review any script before you run it.
+> **Note from risks.dev:** We changed this guide on December 25, 2026: removed MITRE ATLAS and NIST AI RMF IDs, because this guide isn't about AI. It mentions helper files that aren't included here.
 
 ## Overview
 URLScan.io is a free service for scanning and analyzing suspicious URLs. It captures screenshots, DOM content, HTTP transactions, JavaScript behavior, and network connections of web pages in an isolated environment. This skill covers using URLScan's web interface and API to investigate phishing URLs, credential harvesting pages, and malicious redirects without exposing the analyst's system to risk.

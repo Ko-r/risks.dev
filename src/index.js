@@ -1,17 +1,26 @@
 import index from "./skills-index.json" with { type: "json" };
 import { A2A_PATH, handleA2A } from "./a2a.js";
 import { agentSearch, searchFrontMatter, SEARCH_PATH } from "./agent-search.js";
-import { DEFENSE_INFO, DEFENSE_PATH, defenseIndex } from "./defense.js";
+import { DEFENSE, DEFENSE_PATH } from "./defense.js";
 import { DISCOVERY, HOME_LINKS } from "./discovery.js";
-import { handleMessage, SERVER_INFO, SOURCE } from "./mcp.js";
+import { FULL_NOTE, handleMessage, instructionsFor, SERVER_INFO, SOURCE } from "./mcp.js";
 import { handleModern, isModern } from "./modern.js";
-import { searchSkills } from "./router.js";
+import { relatedSkills, searchSkills } from "./router.js";
 
 const JSON_HEADERS = { "content-type": "application/json" };
 const MAX_BATCH = 10;
 
+// address -> what it offers
+const LIBRARIES = {
+  "/mcp": { index, info: SERVER_INFO, instructions: instructionsFor(index.total, FULL_NOTE) },
+  [DEFENSE_PATH]: DEFENSE,
+};
+
 // Prepare the search data while the Worker starts, not during a visitor's request.
-searchSkills(index, "warm up");
+for (const library of Object.values(LIBRARIES)) {
+  searchSkills(library.index, "warm up");
+  relatedSkills(library.index, library.index.skills[0].name);
+}
 
 const badRequest = (code, message) =>
   new Response(JSON.stringify({ jsonrpc: "2.0", id: null, error: { code, message } }), {
@@ -93,7 +102,7 @@ export default {
         { headers: { ...JSON_HEADERS, ...cors() } }
       );
     }
-    if (url.pathname === "/mcp" || url.pathname === DEFENSE_PATH || url.pathname === A2A_PATH) {
+    if (Object.hasOwn(LIBRARIES, url.pathname) || url.pathname === A2A_PATH) {
       if (!authed(request, env)) {
         return new Response(JSON.stringify({ error: "unauthorized" }), {
           status: 401,
@@ -118,18 +127,15 @@ export default {
           headers: { ...JSON_HEADERS, ...cors() },
         });
       }
-      const ctx =
-        url.pathname === DEFENSE_PATH
-          ? { index: defenseIndex, info: DEFENSE_INFO, store: makeStore(env) }
-          : { index, store: makeStore(env) };
+      const library = { ...LIBRARIES[url.pathname], store: makeStore(env) };
       if (isModern(request, payload)) {
-        const { status, body } = await handleModern(request, payload, ctx);
+        const { status, body } = await handleModern(request, payload, library);
         return new Response(body && JSON.stringify(body), { status, headers: { ...JSON_HEADERS, ...cors() } });
       }
       if (Array.isArray(payload)) {
         const out = [];
         for (const m of payload) {
-          const r = await handleMessage(m, ctx);
+          const r = await handleMessage(m, library);
           if (r) out.push(r);
         }
         return new Response(out.length ? JSON.stringify(out) : null, {
@@ -137,7 +143,7 @@ export default {
           headers: { ...JSON_HEADERS, ...cors() },
         });
       }
-      const reply = await handleMessage(payload, ctx);
+      const reply = await handleMessage(payload, library);
       return new Response(reply ? JSON.stringify(reply) : null, {
         status: reply ? 200 : 202,
         headers: { ...JSON_HEADERS, ...cors() },

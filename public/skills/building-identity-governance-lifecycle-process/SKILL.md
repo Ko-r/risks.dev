@@ -13,10 +13,6 @@ tags:
 version: '1.0'
 author: mahipal
 license: Apache-2.0
-nist_ai_rmf:
-- GOVERN-1.1
-- GOVERN-1.7
-- MAP-1.1
 nist_csf:
 - PR.AA-01
 - PR.AA-02
@@ -58,6 +54,8 @@ mitre_f3:
 ---
 
 # Building Identity Governance Lifecycle Process
+
+> **Note from risks.dev:** We changed this guide on December 25, 2026: removed MITRE ATLAS and NIST AI RMF IDs, because this guide isn't about AI.
 
 ## When to Use
 

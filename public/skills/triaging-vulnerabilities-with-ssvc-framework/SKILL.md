@@ -33,7 +33,7 @@ mitre_attack:
 
 # Triaging Vulnerabilities with SSVC Framework
 
-> **Note from risks.dev:** This guide mentions helper files that aren't included here. Get them from the [original library](https://github.com/mukul975/Anthropic-Cybersecurity-Skills/tree/87435c9b130524649ac81fbc06a886d074600ba5/skills/triaging-vulnerabilities-with-ssvc-framework), and review any script before you run it. Those files still cite BOD 22-01, a US government patching rule that was cancelled on June 10, 2026. Use [BOD 26-04](https://www.cisa.gov/news-events/directives/bod-26-04-prioritizing-security-updates-based-risk) instead.
+> **Note from risks.dev:** This guide mentions helper files that aren't included here. Copies of those files still cite BOD 22-01, a US government patching rule that was cancelled on June 10, 2026. Use [BOD 26-04](https://www.cisa.gov/news-events/directives/bod-26-04-prioritizing-security-updates-based-risk) instead.
 
 ## Overview
 

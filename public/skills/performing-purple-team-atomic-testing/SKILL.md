@@ -18,14 +18,6 @@ tags:
 version: 1.0.0
 author: mukul975
 license: Apache-2.0
-nist_ai_rmf:
-- MEASURE-2.7
-- MAP-5.1
-- MANAGE-2.4
-atlas_techniques:
-- AML.T0070
-- AML.T0066
-- AML.T0082
 d3fend_techniques:
 - Executable Denylisting
 - Execution Isolation
@@ -44,7 +36,7 @@ mitre_attack:
 
 # Performing Purple Team Atomic Testing
 
-> **Note from risks.dev:** We changed this guide on December 19, 2026: updated MITRE ATT&CK IDs that MITRE has replaced.
+> **Note from risks.dev:** We changed this guide on December 25, 2026: updated MITRE ATT&CK IDs that MITRE has replaced; removed MITRE ATLAS and NIST AI RMF IDs, because this guide isn't about AI.
 
 ## When to Use
 

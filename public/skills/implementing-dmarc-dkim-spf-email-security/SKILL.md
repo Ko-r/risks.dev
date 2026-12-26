@@ -28,7 +28,7 @@ mitre_attack:
 ---
 # Implementing DMARC, DKIM, and SPF Email Security
 
-> **Note from risks.dev:** This guide mentions helper files that aren't included here. Get them from the [original library](https://github.com/mukul975/Anthropic-Cybersecurity-Skills/tree/87435c9b130524649ac81fbc06a886d074600ba5/skills/implementing-dmarc-dkim-spf-email-security), and review any script before you run it.
+> **Note from risks.dev:** This guide mentions helper files that aren't included here.
 
 ## Overview
 SPF, DKIM, and DMARC form the three pillars of email authentication. Together they prevent domain spoofing, validate message integrity, and define policies for handling unauthenticated mail. Proper implementation drastically reduces phishing attacks that impersonate your organization's domain.

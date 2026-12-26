@@ -1,18 +1,40 @@
 // Skill routing — pure logic, no Worker or network dependencies.
 // Given the enriched index, pick the few skills that fit a query so the
-// customer's AI never has to sift through all 818.
+// customer's AI never has to sift through all of them.
 
-const STOP = new Set([
-  "the", "a", "an", "and", "or", "for", "to", "of", "in", "on", "with",
-  "how", "do", "i", "my", "is", "are", "find", "use", "using", "get",
-  "security", "skill", "skills",
-]);
+// Words too general to pick a guide by. Short ones would also match inside other
+// words, such as "our" in "source".
+const STOP = new Set(`
+  a an the and or for to of in on at by from into with without as if it its be is are was were has have had
+  i me my we us our you your they their this that these those some any all no not
+  how what which when where who why do does did can could should would will may
+  find search show give tell list read get need want help make please about using use
+  walk through explain learn know look looking best way cover covers covering step steps
+  guide guides security skill skills
+`.trim().split(/\s+/));
 
 export function tokenize(text) {
-  return (text || "")
+  const words = (text || "")
     .toLowerCase()
     .split(/[^a-z0-9.+_-]+/)
-    .filter((t) => t.length > 1 && !STOP.has(t));
+    .map((t) => t.replace(/^[._-]+|[._-]+$/g, "")); // the full stop after a sentence isn't part of the word
+  return [...new Set(words)].filter((t) => t.length > 1 && !STOP.has(t));
+}
+
+// MITRE ATT&CK and ATLAS techniques, NIST CSF and NIST AI RMF, such as T1555.003,
+// AML.T0051, DE.CM-01 and MEASURE-2.7.
+const ID = /^(?:(?:aml\.)?t\d{4}(?:\.\d{3})?|(?:gv|id|pr|de|rs|rc)\.[a-z]{2}-\d{1,2}|(?:govern|map|measure|manage)-\d\.\d{1,2})$/;
+
+// The forms a search word can take in a guide: "secure" is "securing" in a name,
+// and "containers" is "container". Every form starts with the stem, so a guide
+// without the stem can be skipped after one check.
+function forms(word) {
+  if (ID.test(word)) return { stem: word, exact: word, isId: true };
+  if (word.startsWith("respond")) return { stem: "respon", exact: word, other: "response" };
+  const stem = word.slice(0, -1);
+  if (word.length > 4 && word.endsWith("e")) return { stem, exact: word, other: `${stem}ing` };
+  if (word.length > 4 && /[^s]s$/.test(word)) return { stem, exact: word, other: stem };
+  return { stem: word, exact: word };
 }
 
 // Lowercased, pre-split fields for each skill, worked out once and reused.
@@ -47,32 +69,47 @@ function prepare(skill) {
   return p;
 }
 
-// Score one skill against the query tokens.
-function scoreSkill(skill, tokens, phrase) {
+// How well one form of a word fits a guide.
+function scoreForm(p, word) {
+  let score = 0;
+  if (p.nameWords.has(word)) score += 10;
+  else if (p.name.includes(word)) score += 6;
+  if (p.tags.has(word)) score += 6;
+  else if (p.tagText.includes(word)) score += 3;
+  if (p.subWords.has(word)) score += 5;
+  else if (p.sub.includes(word)) score += 2;
+  if (p.mitreText.includes(word)) score += 6;
+  if (p.nistText.includes(word)) score += 4;
+  if (p.atlasText.includes(word)) score += 6;
+  if (p.aiRmfText.includes(word)) score += 4;
+  if (p.desc.includes(word)) score += 2;
+  return score;
+}
+
+function scoreWord(p, { stem, exact, other, isId }) {
+  if (!p.all.includes(stem)) return 0;
+  const score = scoreForm(p, exact);
+  // Someone who gives an ID wants the guides that carry it, whatever else they say.
+  if (isId) return score + 50;
+  // The word as typed counts a little more than another form of it.
+  return other ? Math.max(score, 0.9 * scoreForm(p, other)) : score;
+}
+
+// Score one skill against the query. words: what forms() made of each query word.
+function scoreSkill(skill, words, phrase) {
   const p = prepare(skill);
   let score = 0;
-  for (const tok of tokens) {
-    if (!p.all.includes(tok)) continue;
-    if (p.nameWords.has(tok)) score += 10;
-    else if (p.name.includes(tok)) score += 6;
-    if (p.tags.has(tok)) score += 6;
-    else if (p.tagText.includes(tok)) score += 3;
-    if (p.subWords.has(tok)) score += 5;
-    else if (p.sub.includes(tok)) score += 2;
-    if (p.mitreText.includes(tok)) score += 6;
-    if (p.nistText.includes(tok)) score += 4;
-    if (p.atlasText.includes(tok)) score += 6;
-    if (p.aiRmfText.includes(tok)) score += 4;
-    if (p.desc.includes(tok)) score += 2;
-  }
+  for (const word of words) score += scoreWord(p, word);
   // Whole-phrase bonus: the query, verbatim, inside the description or name.
   // (If it is, its words matched above, so a zero score can skip this slow check.)
   if (score && phrase.length > 3 && (p.desc.includes(phrase) || p.name.includes(phrase))) score += 8;
   return score;
 }
 
-const DEFAULT_LIMIT = 8;
-const MAX_LIMIT = 25;
+export const DEFAULT_LIMIT = 8;
+export const MAX_LIMIT = 25;
+// Each word adds to the time a search takes, and Cloudflare's free plan allows 10 ms.
+const MAX_WORDS = 20;
 
 function clampLimit(limit) {
   const n = Math.trunc(Number(limit ?? DEFAULT_LIMIT));
@@ -92,8 +129,9 @@ export function searchSkills(index, query, { limit, subdomain } = {}) {
     // No usable query: return the pool head (useful with a subdomain filter).
     return pool.slice(0, max).map((sk) => ({ ...sk, score: 0 }));
   }
+  const words = tokens.slice(0, MAX_WORDS).map(forms);
   const scored = pool
-    .map((sk) => ({ sk, score: scoreSkill(sk, tokens, phrase) }))
+    .map((sk) => ({ sk, score: scoreSkill(sk, words, phrase) }))
     .filter((x) => x.score > 0)
     .sort((a, b) => b.score - a.score)
     .slice(0, max);
@@ -119,4 +157,52 @@ export function listSubdomains(index) {
 
 export function getSkillMeta(index, name) {
   return index.skills.find((sk) => sk.name === name) || null;
+}
+
+// How many guides carry each value of a list, such as a tag. Most used first.
+export function countValues(index, valuesOf) {
+  const counts = new Map();
+  for (const skill of index.skills) {
+    for (const value of new Set(valuesOf(skill))) counts.set(value, (counts.get(value) || 0) + 1);
+  }
+  return [...counts]
+    .map(([value, count]) => ({ value, count }))
+    .sort((a, b) => b.count - a.count || (a.value < b.value ? -1 : 1));
+}
+
+// Every guide's tags and name words, and how many guides use each. Worked out
+// once for each library.
+const shared = new WeakMap();
+function sharedWords(index) {
+  let s = shared.get(index);
+  if (!s) {
+    const words = new Map(
+      index.skills.map((skill) => {
+        const { tags, nameWords } = prepare(skill);
+        const name = [...nameWords].filter((w) => !STOP.has(w));
+        return [skill, new Set([...[...tags].map((t) => `tag ${t}`), ...name.map((w) => `name ${w}`)])];
+      })
+    );
+    const uses = new Map(countValues(index, (skill) => words.get(skill)).map(({ value, count }) => [value, count]));
+    shared.set(index, (s = { words, uses }));
+  }
+  return s;
+}
+
+// The guides most like this one: those sharing its tags and name words. The
+// fewer guides use a word, the more it counts.
+export function relatedSkills(index, name, limit = 5) {
+  const skill = getSkillMeta(index, name);
+  if (!skill) return [];
+  const { words, uses } = sharedWords(index);
+  const own = [...words.get(skill)];
+  return index.skills
+    .filter((other) => other !== skill)
+    .map((other) => ({ other, score: own.reduce((sum, w) => sum + (words.get(other).has(w) ? 1 / uses.get(w) : 0), 0) }))
+    .filter((x) => x.score > 0)
+    // Between equals, one on the same subject comes first.
+    .map((x) => ({ ...x, score: x.score + (x.other.subdomain === skill.subdomain ? 0.02 : 0) }))
+    .sort((a, b) => b.score - a.score)
+    .slice(0, limit)
+    .map((x) => x.other);
 }

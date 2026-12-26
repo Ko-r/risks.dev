@@ -22,7 +22,7 @@ mitre_attack:
 ---
 # Detecting Typosquatting Packages
 
-> **Note from risks.dev:** We changed this guide on December 19, 2026: corrected the typomania example. It mentions helper files that aren't included here. Get them from the [original library](https://github.com/mukul975/Anthropic-Cybersecurity-Skills/tree/87435c9b130524649ac81fbc06a886d074600ba5/skills/detecting-typosquatting-packages), and review any script before you run it.
+> **Note from risks.dev:** We changed this guide on December 19, 2026: corrected the typomania example. It mentions helper files that aren't included here.
 
 > **Authorized Use Only:** This skill is for defensive software-supply-chain security, package screening, and authorized research. Use the corpus-matching and registry-query techniques here only against registries you are permitted to query at scale and packages you intend to evaluate for your own organization. Mass automated registry scraping may violate registry terms of service.
 

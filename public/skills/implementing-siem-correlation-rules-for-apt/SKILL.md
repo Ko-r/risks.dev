@@ -34,7 +34,7 @@ mitre_attack:
 
 # Implementing SIEM Correlation Rules for APT
 
-> **Note from risks.dev:** We changed this guide on December 20, 2026: added approval warnings to steps that can disrupt real systems or alert people; rewrote a Sigma rule in the current correlation format, because current Sigma tools reject the old one. It mentions helper files that aren't included here. Get them from the [original library](https://github.com/mukul975/Anthropic-Cybersecurity-Skills/tree/87435c9b130524649ac81fbc06a886d074600ba5/skills/implementing-siem-correlation-rules-for-apt), and review any script before you run it.
+> **Note from risks.dev:** We changed this guide on December 20, 2026: added approval warnings to steps that can disrupt real systems or alert people; rewrote a Sigma rule in the current correlation format, because current Sigma tools reject the old one. It mentions helper files that aren't included here.
 
 ## When to Use
 

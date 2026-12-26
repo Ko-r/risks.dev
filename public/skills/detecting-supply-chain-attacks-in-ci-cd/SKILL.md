@@ -18,12 +18,6 @@ tags:
 version: '1.0'
 author: mahipal
 license: Apache-2.0
-atlas_techniques:
-- AML.T0010
-nist_ai_rmf:
-- GOVERN-5.2
-- MAP-1.6
-- MANAGE-2.2
 nist_csf:
 - DE.CM-01
 - RS.MA-01
@@ -38,6 +32,7 @@ mitre_attack:
 
 # Detecting Supply Chain Attacks in CI/CD
 
+> **Note from risks.dev:** We changed this guide on December 25, 2026: removed MITRE ATLAS and NIST AI RMF IDs, because this guide isn't about AI.
 
 ## When to Use
 

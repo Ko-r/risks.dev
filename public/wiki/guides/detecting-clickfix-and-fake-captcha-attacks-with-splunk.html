@@ -1,0 +1,453 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Detecting ClickFix and Fake CAPTCHA Attacks with Splunk | risks.dev</title>
+<meta name="description" content="Detect ClickFix and fake CAPTCHA attacks, where a web page gets someone to paste and run a command on Windows, with 11 Splunk searches that cover...">
+<link rel="canonical" href="https://risks.dev/wiki/guides/detecting-clickfix-and-fake-captcha-attacks-with-splunk">
+<meta property="og:title" content="Detecting ClickFix and Fake CAPTCHA Attacks with Splunk | risks.dev">
+<meta property="og:description" content="Detect ClickFix and fake CAPTCHA attacks, where a web page gets someone to paste and run a command on Windows, with 11 Splunk searches that cover...">
+<meta property="og:url" content="https://risks.dev/wiki/guides/detecting-clickfix-and-fake-captcha-attacks-with-splunk">
+<meta property="og:type" content="website">
+<meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
+<meta name="agent:endpoint" content="https://risks.dev/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script src="/webmcp.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">risks.dev</a>
+  <nav aria-label="Main"><a href="/#connect">Connect</a><a href="/wiki">Wiki</a><a href="/support">Support</a></nav>
+</header>
+<main id="main">
+<article class="wrap prose wiki">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/phishing-defense">Phishing defense</a></nav>
+<h1>Detecting ClickFix and Fake CAPTCHA Attacks with Splunk</h1>
+<p class="lead">Detect ClickFix and fake CAPTCHA attacks, where a web page gets someone to paste and run a command on Windows, with 11 Splunk searches that cover commands copied from a browser, the Run dialog history (RunMRU), hidden PowerShell, finger.exe, encoded or disguised commands, Node.js scripts in odd folders, and programs that add themselves to a Run key. Use when hunting for ClickFix in Splunk or building alerts for it.</p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-searches">Searches</a></li><li><a href="#s-left-out">Left Out</a></li><li><a href="#s-verification">Verification</a></li><li><a href="#s-references">References</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> This guide was made from the &quot;Fake CAPTCHA Campaigns&quot; story in <a href="https://github.com/splunk/security_content" rel="nofollow noopener">Splunk Security Content</a>, version 6.13.0 (Copyright 2026 Splunk Inc., Apache License 2.0). We put its searches in one guide, wrote out Splunk&#39;s macros and added the steps around them. What each search looks for is unchanged.</p>
+</blockquote>
+<h2 id="s-when-to-use">When to Use</h2>
+<p>This analytic story addresses the emerging threat of Fake CAPTCHA and ClickFix campaigns that exploit users&#39; familiarity with verification systems to deliver malware through clipboard manipulation techniques. First observed in early 2024 and increasing through 2025, these campaigns use deceptive interfaces that mimic legitimate CAPTCHA systems to trick users into executing malicious commands.</p>
+<p>Fake CAPTCHA campaigns represent a sophisticated evolution in social engineering attacks that rely entirely on manipulating user behavior rather than exploiting technical vulnerabilities. These attacks begin with victims landing on malicious websites through phishing emails, malvertising, or compromised legitimate sites. The site presents what appears to be a standard CAPTCHA verification interface with familiar branding from Google reCAPTCHA or Cloudflare. When users interact with the fake CAPTCHA, malicious JavaScript silently copies commands to their clipboard. Users are then instructed to perform additional verification steps such as pressing Windows+R followed by Ctrl+V, unknowingly pasting and executing malicious commands. These commands typically download and run additional malware using PowerShell scripts that operate in hidden windows. Common payloads include information stealers (Lumma, Redline, Vidar, PureLog), Remote Access Trojans (NetSupport, XWorm, AsyncRAT, Quasar), and multi-stage payloads that can deploy multiple malware families from a single infection.</p>
+<p>Use it to look back through your logs for this activity, or to build alerts for it.</p>
+<h2 id="s-prerequisites">Prerequisites</h2>
+<ul>
+<li>Splunk Enterprise, Splunk Cloud or Splunk Enterprise Security, and permission to search these logs</li>
+<li>Logs the searches can use: Sysmon EventID 1; Windows Event Log Security 4688; CrowdStrike ProcessRollup2; Cisco Endpoint Visibility Module Process Activity; Sysmon EventID 13 AND Sysmon EventID 24; Cisco Network Visibility Module Flow Data; Sysmon EventID 13</li>
+<li>The detection is based on data that originates from Endpoint Detection and Response (EDR) agents. These agents are designed to provide security-related telemetry from the endpoints where the agent is installed. To implement this search, you must ingest logs that contain the process GUID, process name, and parent process. Additionally, you must ingest complete command-line executions. These logs must be processed using the appropriate Splunk Technology Add-ons that are specific to the EDR product. The logs must also be mapped to the <code>Processes</code> node of the <code>Endpoint</code> data model. Use the Splunk Common Information Model (CIM) to normalize the field names and speed up the data modeling process.</li>
+<li>This detection requires Sysmon event logs. Configure your environment to ingest Sysmon registry modification (Event ID 13) and clipboard change (Event ID 24) events. Ensure that registry modification events are collected for the RunMRU registry key and clipboard change events are collected from common browser processes. Ingest the data through the appropriate Splunk technology add-on and normalize field names using the Splunk Common Information Model (CIM).</li>
+<li>To successfully implement this search, you need to be ingesting logs with the process name, process path, and command-line executions from your endpoints. If you are using Sysmon, you must have at least Sysmon version 6.0.4 with EventID 1 configured. The full command line arguments are necessary for proper detection.</li>
+<li>This search requires Sysmon logs with a Sysmon configuration that includes EventID 13 (Registry value set) for the CurrentVersion Run keys. If you are using Sysmon, you must have at least version 2.0 of the official Sysmon TA. We strongly recommend that you specify your environment-specific configurations (index, source, sourcetype, etc.) for Windows Sysmon logs. Update the process name exclusion list with software in your environment that legitimately registers itself in the Run key.</li>
+</ul>
+<h2 id="s-workflow">Workflow</h2>
+<h3 id="s-step-1-check-that-the-logs-are-there">Step 1: Check that the logs are there</h3>
+<pre tabindex="0"><code>(source=WinEventLog:Microsoft-Windows-Sysmon/Operational OR source=XmlWinEventLog:Microsoft-Windows-Sysmon/Operational)
+| stats count by sourcetype, host</code></pre>
+<pre tabindex="0"><code>| tstats count from datamodel=Endpoint.Processes by sourcetype</code></pre>
+<pre tabindex="0"><code>| tstats count from datamodel=Endpoint.Registry by sourcetype</code></pre>
+<p>If nothing comes back, fix the log collection first. Without the logs, an empty result below doesn&#39;t mean you&#39;re safe. Your source types can have other names, so change them here and in the searches if needed.</p>
+<h3 id="s-step-2-run-the-searches">Step 2: Run the searches</h3>
+<p>Start with the last 30 days, or less where a search says so. The 11 searches are under Searches, strongest first. Each is marked:</p>
+<ul>
+<li><strong>Strong sign</strong>: a known attacker method. Look into every result.</li>
+<li><strong>Unusual</strong>: can be normal. Compare it with what&#39;s usual for you.</li>
+</ul>
+<h3 id="s-step-3-look-into-each-result">Step 3: Look into each result</h3>
+<ol>
+<li>Write down the time, the system, the account and the command or event.</li>
+<li>Ask the person responsible whether it was planned work.</li>
+<li>Run the other searches for the same system and account. Several results together say much more than one.</li>
+<li>If it looks like an attack, start your incident response plan before you change anything, so evidence isn&#39;t lost.</li>
+</ol>
+<h3 id="s-step-4-turn-the-useful-searches-into-alerts">Step 4: Turn the useful searches into alerts</h3>
+<ol>
+<li>Load Splunk&#39;s sample log for the search into a test index. &quot;Source and test&quot; links to it, under <code>tests</code>. Check that the search finds it.</li>
+<li>Save the search as an alert. Splunk&#39;s own default is every hour, over the last hour.</li>
+<li>Leave out normal activity one case at a time, and write down why.</li>
+<li>Repeat the test after every change to the search or the logs.</li>
+</ol>
+<h2 id="s-searches">Searches</h2>
+<h3 id="s-windows-cmd-command-line-with-encoded-character-sequences">Windows Cmd Command Line With Encoded Character Sequences</h3>
+<p><strong>Strong sign.</strong> T1027.010, T1140, T1059.003. <a href="https://github.com/splunk/security_content/blob/1d523b347980a00e43745917f99547c0a5b14911/detections/endpoint/windows_cmd_command_line_with_encoded_character_sequences.yml" rel="nofollow noopener">Source and test</a></p>
+<p>The following analytic detects cmd.exe command lines that contain long sequences of encoded characters, such as decimal values (12;70;18;...), hexadecimal values (0x41,0x42,...), HTML entities, or Unicode and octal escapes. This activity is significant because loaders, including ClickFix payloads that retrieve commands through finger, hide their next stage as an index list that cmd.exe decodes at runtime using delayed variable expansion before launching PowerShell. If confirmed malicious, this could lead to execution of a hidden payload, such as a download cradle with an AMSI bypass.</p>
+<pre tabindex="0"><code>| tstats summariesonly=false allow_old_summaries=true fillnull_value=null
+  count min(_time) as firstTime
+        max(_time) as lastTime
+FROM datamodel=Endpoint.Processes WHERE
+(
+    Processes.process_name=cmd.exe
+    OR
+    Processes.original_file_name=Cmd.Exe
+)
+NOT Processes.process = &quot;*nmap*&quot;
+NOT Processes.process = &quot;* tsx *&quot;
+by Processes.action Processes.dest Processes.original_file_name
+   Processes.parent_process Processes.parent_process_exec Processes.parent_process_guid
+   Processes.parent_process_id Processes.parent_process_name Processes.parent_process_path
+   Processes.process Processes.process_exec Processes.process_guid Processes.process_hash
+   Processes.process_id Processes.process_integrity_level Processes.process_name Processes.process_path
+   Processes.user Processes.user_id Processes.vendor_product
+| rename &quot;Processes.*&quot; as &quot;*&quot;
+| regex process=&quot;(?i)(?:\\d{1,3}[;\\s,]){12,}|(?:0x[A-Fa-f0-9]{2}[;\\s,]?){12,}|(?:&amp;#x?[A-Za-z0-9]{2,3}[;\\s,]?){12,}|(?:\\\\u[A-Fa-f0-9]{4}[;\\s,]?){12,}|(?:\\\\u\\{[A-Fa-f0-9]+\\}[;\\s,]?){12,}|(?:\\\\\\d{3}[;\\s,]?){12,}&quot;
+| convert timeformat=&quot;%Y-%m-%dT%H:%M:%S&quot; ctime(firstTime)
+| convert timeformat=&quot;%Y-%m-%dT%H:%M:%S&quot; ctime(lastTime)</code></pre>
+<p><strong>False alarms:</strong> Scripts that legitimately pass long lists of numbers, byte values or escaped characters to cmd.exe (for example network scanners, build tooling or data processing batch files) may be returned. Filter by parent process or command line as needed.</p>
+<h3 id="s-windows-command-line-obfuscation-via-superscript-characters">Windows Command Line Obfuscation Via Superscript Characters</h3>
+<p><strong>Strong sign.</strong> T1027.010, T1218. <a href="https://github.com/splunk/security_content/blob/1d523b347980a00e43745917f99547c0a5b14911/detections/endpoint/windows_command_line_obfuscation_via_superscript_characters.yml" rel="nofollow noopener">Source and test</a></p>
+<p>The following analytic detects Windows system binaries executed with command line arguments that contain superscript or modifier letter characters (for example the Unicode characters used in &quot;/ᵖᵃckᵃge&quot;) in place of regular ASCII letters. Windows command line parsers such as msiexec.exe normalize these look-alike characters, so the argument still works while evading string-based detections. This technique has been observed in ClickFix-style campaigns where victims paste a command into the Run dialog that silently installs a remote MSI package with msiexec.exe.</p>
+<pre tabindex="0"><code>| tstats summariesonly=false allow_old_summaries=true fillnull_value=null
+  count min(_time) as firstTime
+        max(_time) as lastTime
+FROM datamodel=Endpoint.Processes WHERE
+Processes.process_path = &quot;*:\\Windows\\*&quot;
+NOT Processes.process_name IN (
+        &quot;backgroundTaskHost.exe&quot;,
+        &quot;csrss.exe&quot;,
+        &quot;csrss.exe&quot;,
+        &quot;dllhost.exe&quot;,
+        &quot;lsass.exe&quot;,
+        &quot;msedgewebview2.exe&quot;,
+        &quot;RuntimeBroker.exe&quot;,
+        &quot;SensorRuntimeBroker.exe&quot;,
+        &quot;services.exe&quot;,
+        &quot;sihost.exe&quot;,
+        &quot;smss.exe&quot;,
+        &quot;svchost.exe&quot;,
+        &quot;taskhostw.exe&quot;,
+        &quot;wininit.exe&quot;,
+        &quot;winlogon.exe&quot;,
+        &quot;WmiPrvSE.exe&quot;,
+        &quot;WUDFHost.exe&quot;
+    )
+by Processes.action Processes.dest Processes.original_file_name
+   Processes.parent_process Processes.parent_process_exec Processes.parent_process_guid
+   Processes.parent_process_id Processes.parent_process_name Processes.parent_process_path
+   Processes.process Processes.process_exec Processes.process_guid Processes.process_hash
+   Processes.process_id Processes.process_integrity_level Processes.process_name Processes.process_path
+   Processes.user Processes.user_id Processes.vendor_product
+| rename &quot;Processes.*&quot; as &quot;*&quot;
+| regex process=&quot;(?:\\-\\-|/)(?:[a-zA-Z0-9]+)?[\\x{1D00}-\\x{1D7F}\\x{02B0}-\\x{02FF}\\x{1D80}-\\x{1DBF}\\x{2070}-\\x{209F}\\x{FF00}-\\x{FFEF}]+(?:[a-zA-Z0-9]+)?&quot;
+| convert timeformat=&quot;%Y-%m-%dT%H:%M:%S&quot; ctime(firstTime)
+| convert timeformat=&quot;%Y-%m-%dT%H:%M:%S&quot; ctime(lastTime)</code></pre>
+<p><strong>False alarms:</strong> Legitimate use of superscript or modifier characters in arguments to Windows binaries is very rare. Locales or applications that pass fullwidth characters (for example East Asian input methods) in command line switches may generate false positives. Filter by process or parent process as needed.</p>
+<h3 id="s-windows-content-copied-from-browser-was-executed">Windows Content Copied from Browser was Executed</h3>
+<p><strong>Strong sign.</strong> T1202, T1059.001, T1059.003. <a href="https://github.com/splunk/security_content/blob/1d523b347980a00e43745917f99547c0a5b14911/detections/endpoint/windows_content_copied_from_browser_was_executed.yml" rel="nofollow noopener">Source and test</a></p>
+<p>The following analytic correlates modifications to the Windows RunMRU registry key with clipboard content changes initiated by browsers. It aims to detect ClickFix scenarios in which commands copied from a browser are subsequently executed on the Windows system through the Run dialog box.</p>
+<pre tabindex="0"><code>(source=WinEventLog:Microsoft-Windows-Sysmon/Operational OR source=XmlWinEventLog:Microsoft-Windows-Sysmon/Operational)
+EventID IN (13, 24)
+(
+    registry_key_name=*RunMRU*
+    OR
+    process_name IN (
+    &quot;360se.exe&quot;, &quot;arc.exe&quot;, &quot;atlas.exe&quot;, &quot;avastbrowser.exe&quot;, &quot;avgbrowser.exe&quot;, &quot;blpbrowser.exe&quot;, &quot;brave.exe&quot;, &quot;braveupdate.exe&quot;,
+    &quot;chrome.exe&quot;, &quot;chromium.exe&quot;, &quot;coccoc.exe&quot;, &quot;dragon.exe&quot;, &quot;duckduckgo.exe&quot;, &quot;epic.exe&quot;, &quot;firefox.exe&quot;, &quot;ghost.exe&quot;,
+    &quot;iexplore.exe&quot;, &quot;iridium.exe&quot;, &quot;iron.exe&quot;, &quot;maxthon.exe&quot;, &quot;microsoftedge.exe&quot;, &quot;microsoftedgeupdate.exe&quot;, &quot;msedge.exe&quot;,
+    &quot;msedgewebview2.exe&quot;, &quot;opera.exe&quot;, &quot;opera_autoupdate.exe&quot;, &quot;perplexity.exe&quot;, &quot;rave.exe&quot;, &quot;safari.exe&quot;, &quot;shift.exe&quot;,
+    &quot;sidekick.exe&quot;, &quot;thorium.exe&quot;, &quot;torch.exe&quot;, &quot;vivaldi.exe&quot;, &quot;wavebrowser.exe&quot;, &quot;whale.exe&quot;, &quot;zen.exe&quot;
+    )
+)
+| eval trimmed_command = rtrim(registry_value_data, &quot;\1&quot;)
+| eval utf16le_command = urldecode(replace(trimmed_command, &quot;(.)&quot;, &quot;\1%00&quot;))
+| eval sha256_process=upper(sha256(utf16le_command))
+| eval hash_command=coalesce(SHA256,sha256_process)
+| stats min(_time) as firstTime max(_time) as lastTime values(process_name) as process_name
+    values(trimmed_command) as process values(EventID) as EventID dc(EventID) as dc_EventID count
+    by hash_command dest user
+| search dc_EventID&gt;1
+| eval process_name = mvfilter(
+    process_name IN (
+    &quot;360se.exe&quot;, &quot;arc.exe&quot;, &quot;atlas.exe&quot;, &quot;avastbrowser.exe&quot;, &quot;avgbrowser.exe&quot;, &quot;blpbrowser.exe&quot;, &quot;brave.exe&quot;, &quot;braveupdate.exe&quot;,
+    &quot;chrome.exe&quot;, &quot;chromium.exe&quot;, &quot;coccoc.exe&quot;, &quot;dragon.exe&quot;, &quot;duckduckgo.exe&quot;, &quot;epic.exe&quot;, &quot;firefox.exe&quot;, &quot;ghost.exe&quot;,
+    &quot;iexplore.exe&quot;, &quot;iridium.exe&quot;, &quot;iron.exe&quot;, &quot;maxthon.exe&quot;, &quot;microsoftedge.exe&quot;, &quot;microsoftedgeupdate.exe&quot;, &quot;msedge.exe&quot;,
+    &quot;msedgewebview2.exe&quot;, &quot;opera.exe&quot;, &quot;opera_autoupdate.exe&quot;, &quot;perplexity.exe&quot;, &quot;rave.exe&quot;, &quot;safari.exe&quot;, &quot;shift.exe&quot;,
+    &quot;sidekick.exe&quot;, &quot;thorium.exe&quot;, &quot;torch.exe&quot;, &quot;vivaldi.exe&quot;, &quot;wavebrowser.exe&quot;, &quot;whale.exe&quot;, &quot;zen.exe&quot;
+    )
+  )
+| convert timeformat=&quot;%Y-%m-%dT%H:%M:%S&quot; ctime(firstTime)
+| convert timeformat=&quot;%Y-%m-%dT%H:%M:%S&quot; ctime(lastTime)</code></pre>
+<p><strong>Time range:</strong> a day or less at a time. This search counts over the whole range, so a longer one also catches normal use.</p>
+<h3 id="s-windows-finger-exe-connecting-to-a-remote-host">Windows Finger.exe Connecting to a Remote Host</h3>
+<p><strong>Strong sign.</strong> T1071. <a href="https://github.com/splunk/security_content/blob/1d523b347980a00e43745917f99547c0a5b14911/detections/endpoint/windows_finger_exe_connecting_to_a_remote_host.yml" rel="nofollow noopener">Source and test</a></p>
+<p>The following analytic identifies the <code>finger.exe</code> utility being spawned with a command line containing an <code>@</code> character, indicating a remote host/server was specified. The Finger protocol utility is largely obsolete in modern environments and has been abused by adversaries as a living-off-the-land binary (LOLBIN) to retrieve encoded payloads or establish covert command-and-control communication with an attacker-controlled finger server. This behavior is uncommon in legitimate enterprise usage and warrants investigation.</p>
+<pre tabindex="0"><code>| tstats summariesonly=false allow_old_summaries=true fillnull_value=null
+  count min(_time) as firstTime
+        max(_time) as lastTime
+FROM datamodel=Endpoint.Processes WHERE
+(
+    Processes.process_name=&quot;finger.exe&quot;
+    OR
+    Processes.original_file_name=&quot;finger.exe&quot;
+)
+Processes.process=&quot;*@*&quot;
+by Processes.action Processes.dest Processes.original_file_name
+   Processes.parent_process Processes.parent_process_exec
+   Processes.parent_process_guid Processes.parent_process_id
+   Processes.parent_process_name Processes.parent_process_path
+   Processes.process Processes.process_exec Processes.process_guid
+   Processes.process_hash Processes.process_id
+   Processes.process_integrity_level Processes.process_name
+   Processes.process_path Processes.user Processes.user_id
+   Processes.vendor_product
+| rename &quot;Processes.*&quot; as &quot;*&quot;
+| convert timeformat=&quot;%Y-%m-%dT%H:%M:%S&quot; ctime(firstTime)
+| convert timeformat=&quot;%Y-%m-%dT%H:%M:%S&quot; ctime(lastTime)</code></pre>
+<h3 id="s-windows-node-exe-executing-js-script-in-immediate-folder">Windows Node.exe Executing JS Script In Immediate Folder</h3>
+<p><strong>Strong sign.</strong> T1059.007. <a href="https://github.com/splunk/security_content/blob/1d523b347980a00e43745917f99547c0a5b14911/detections/endpoint/windows_node_exe_executing_js_script_in_immediate_folder.yml" rel="nofollow noopener">Source and test</a></p>
+<p>The following analytic identifies <code>node.exe</code> directly executing a single <code>.js</code> script located in the same directory it was launched from, where that directory is an unusual location such as a user profile, PerfLogs, ProgramData, or Temp folder. Legitimate Node.js application, module, and package manager directories are excluded. This pattern is commonly associated with malware loaders and second-stage payloads that leverage the Node.js runtime to execute JavaScript outside of a typical development or application context.</p>
+<pre tabindex="0"><code>| tstats summariesonly=false allow_old_summaries=true fillnull_value=null
+  count min(_time) as firstTime
+        max(_time) as lastTime
+FROM datamodel=Endpoint.Processes WHERE
+(
+    Processes.process_name=&quot;node.exe&quot;
+    OR
+    Processes.original_file_name=&quot;node.exe&quot;
+)
+Processes.process=&quot;*js&quot;
+Processes.process_path IN (
+    &quot;*:\\PerfLogs\\*&quot;,
+    &quot;*:\\ProgramData\\*&quot;,
+    &quot;*:\\Temp\\*&quot;,
+    &quot;*:\\Users\\*&quot;
+)
+(
+    NOT Processes.process_path IN (
+        &quot;*\\AppData\\Roaming\\*&quot;,
+        &quot;*\\node\\*&quot;,
+        &quot;*\\nodejs\\*&quot;,
+        &quot;*\\nvm\\*&quot;
+    )
+    AND
+    (
+        NOT Processes.process_path = &quot;*\\AppData\\Local\\*&quot;
+        OR
+        Processes.process_path = &quot;*\\AppData\\Local\\Temp\\*&quot;
+    )
+)
+by Processes.action Processes.dest Processes.original_file_name
+   Processes.parent_process Processes.parent_process_exec
+   Processes.parent_process_guid Processes.parent_process_id
+   Processes.parent_process_name Processes.parent_process_path
+   Processes.process Processes.process_exec Processes.process_guid
+   Processes.process_hash Processes.process_id
+   Processes.process_integrity_level Processes.process_name
+   Processes.process_path Processes.user Processes.user_id
+   Processes.process_current_directory Processes.vendor_product
+| rename &quot;Processes.*&quot; as &quot;*&quot;
+| eval process_args=split(process, &quot; &quot;)
+| eval script_name=mvindex(process_args, 1)
+| eval process_args_count=mvcount(process_args)
+| regex script_name=&quot;(?i)^[^\\\/]+\.js$&quot;
+| where like(process_path, process_current_directory.process_name) AND process_args_count=2
+| convert timeformat=&quot;%Y-%m-%dT%H:%M:%S&quot; ctime(firstTime)
+| convert timeformat=&quot;%Y-%m-%dT%H:%M:%S&quot; ctime(lastTime)</code></pre>
+<p><strong>False alarms:</strong> Legitimate custom Node.js tooling or utility scripts that are intentionally placed and executed from a user profile, PerfLogs, ProgramData, or Temp directory may trigger this analytic.</p>
+<h3 id="s-windows-powershell-fakecaptcha-clipboard-execution">Windows PowerShell FakeCAPTCHA Clipboard Execution</h3>
+<p><strong>Strong sign.</strong> T1059.001, T1204.001, T1059.003. <a href="https://github.com/splunk/security_content/blob/1d523b347980a00e43745917f99547c0a5b14911/detections/endpoint/windows_powershell_fakecaptcha_clipboard_execution.yml" rel="nofollow noopener">Source and test</a></p>
+<p>This detection identifies potential FakeCAPTCHA/ClickFix clipboard hijacking campaigns by looking for PowerShell execution with hidden window parameters and distinctive strings related to fake CAPTCHA verification. These campaigns use social engineering to trick users into pasting malicious PowerShell commands from their clipboard, typically delivering information stealers or remote access trojans.</p>
+<pre tabindex="0"><code>| tstats summariesonly=false allow_old_summaries=true fillnull_value=null count min(_time) as firstTime max(_time) as lastTime FROM datamodel=Endpoint.Processes
+  WHERE (Processes.process_name=pwsh.exe OR Processes.process_name=powershell.exe OR Processes.original_file_name=pwsh.dll OR Processes.original_file_name=PowerShell.EXE OR Processes.original_file_name=powershell_ise.EXE OR Processes.process_name=powershell_ise.exe)
+    AND
+    Processes.process=&quot;*-w*h*&quot;
+    AND
+    ( (Processes.process IN (&quot;*robot*&quot;, &quot;*captcha*&quot;, &quot;*verify*&quot;, &quot;*security check*&quot;, &quot;*complete verification*&quot;))
+    OR
+    ( (Processes.process IN (&quot;*iwr *&quot;, &quot;*Invoke-WebRequest*&quot;, &quot;*wget *&quot;, &quot;*curl *&quot;, &quot;*Net.WebClient*&quot;, &quot;*DownloadString*&quot;, &quot;*[Convert]::FromBase64String*&quot;))
+    AND
+    (Processes.process IN (&quot;*iex*&quot;, &quot;*Invoke-Expression*&quot;))
+    AND
+    (Processes.process IN (&quot;*click*&quot;, &quot;*verify*&quot;, &quot;*check*&quot;, &quot;*human*&quot;, &quot;*bot*&quot;, &quot;*token*&quot;, &quot;*challenge*&quot;)) )
+    OR
+    ( Processes.process=&quot;*clipboard*&quot;
+    AND
+    Processes.process=&quot;*iex*&quot;
+    AND
+    (Processes.process=&quot;*FromBase64String*&quot;
+    OR
+    Processes.process=&quot;*decode*&quot;) ) )
+  BY Processes.action Processes.dest Processes.original_file_name
+     Processes.parent_process Processes.parent_process_exec Processes.parent_process_guid
+     Processes.parent_process_id Processes.parent_process_name Processes.parent_process_path
+     Processes.process Processes.process_exec Processes.process_guid
+     Processes.process_hash Processes.process_id Processes.process_integrity_level
+     Processes.process_name Processes.process_path Processes.user
+     Processes.user_id Processes.vendor_product
+| rename &quot;Processes.*&quot; as &quot;*&quot;
+| convert timeformat=&quot;%Y-%m-%dT%H:%M:%S&quot; ctime(firstTime)
+| convert timeformat=&quot;%Y-%m-%dT%H:%M:%S&quot; ctime(lastTime)</code></pre>
+<p><strong>False alarms:</strong> Legitimate PowerShell commands that use hidden windows for automation tasks may trigger this detection. The search specifically looks for patterns typical of FakeCAPTCHA campaigns.</p>
+<h3 id="s-windows-run-key-self-registration-from-user-writable-path">Windows Run Key Self Registration From User Writable Path</h3>
+<p><strong>Strong sign.</strong> T1547.001. <a href="https://github.com/splunk/security_content/blob/1d523b347980a00e43745917f99547c0a5b14911/detections/endpoint/windows_run_key_self_registration_from_user_writable_path.yml" rel="nofollow noopener">Source and test</a></p>
+<p>The following analytic detects a binary located in a user-writable directory (C:\Users, C:\ProgramData or C:\PerfLogs) that registers itself for persistence by writing its own path into a CurrentVersion Run registry key. This activity is significant because malware delivered through ClickFix-style remote MSI installations (such as NodeJS based loaders or DeElevate64.exe) commonly drops its payload into the user profile and then adds itself to the Run key to survive reboots. If confirmed malicious, this could allow an attacker to maintain persistent access to the endpoint every time the user logs in.</p>
+<pre tabindex="0"><code>(source=WinEventLog:Microsoft-Windows-Sysmon/Operational OR source=XmlWinEventLog:Microsoft-Windows-Sysmon/Operational)
+EventCode=13
+registry_path = &quot;*\\Microsoft\\Windows\\CurrentVersion\\Run*&quot;
+process_path IN (&quot;*:\\Users\\*&quot;, &quot;*:\\ProgramData\\*&quot;, &quot;*:\\PerfLogs\\*&quot;)
+NOT process_name IN (
+        &quot;Amazon WorkDocs Companion.exe&quot;,
+        &quot;Balto.exe&quot;,
+        &quot;GoToForTeams.exe&quot;,
+        &quot;IWDesktop.exe&quot;,
+        &quot;JTTray.exe&quot;,
+        &quot;Microsoft.SharePoint.exe&quot;,
+        &quot;OfficeAtHandForTeams.exe&quot;,
+        &quot;OneDrive.Sync.Service.exe&quot;,
+        &quot;opera.exe&quot;,
+        &quot;Print to Fax.exe&quot;,
+        &quot;QSHelper.exe&quot;,
+        &quot;RingCentralForTeams.exe&quot;,
+        &quot;UniKeyNT.exe&quot;
+    )
+| where lower(process_path)=lower(replace(registry_value_data,&quot;[\x22\x27]&quot;,&quot;&quot;))
+| stats count min(_time) as firstTime
+              max(_time) as lastTime
+  by dest user process_guid process_id process_name process_path
+     registry_path registry_value_name registry_value_data
+     vendor_product
+| convert timeformat=&quot;%Y-%m-%dT%H:%M:%S&quot; ctime(firstTime)
+| convert timeformat=&quot;%Y-%m-%dT%H:%M:%S&quot; ctime(lastTime)</code></pre>
+<p><strong>False alarms:</strong> Per-user installed software (for example collaboration clients, browsers, VPN clients and updaters) commonly installs into the user profile and registers itself in the Run key. Such software will be returned by this analytic and should be added to the process name exclusion list after validation.</p>
+<h3 id="s-windows-cmd-evasive-patterns-through-native-commands">Windows CMD Evasive Patterns Through Native Commands</h3>
+<p><strong>Unusual.</strong> T1027.010, T1070.004, T1059.003. <a href="https://github.com/splunk/security_content/blob/1d523b347980a00e43745917f99547c0a5b14911/detections/endpoint/windows_cmd_evasive_patterns_through_native_commands.yml" rel="nofollow noopener">Source and test</a></p>
+<p>The following analytic detects cmd.exe being used to evade defenses with nothing but built-in commands, a pattern frequently seen in ClickFix-style social engineering and malware loader activity. Adversaries abuse native cmd.exe features such as call combined with variable assignment to assemble commands piece by piece, hiding the real payload from static inspection and string-based detections. They also chain native utilities such as timeout and del to erase the dropped executable shortly after it has run, which removes evidence and complicates forensic analysis. Because these techniques need no additional tooling, they let attackers blend into routine command shell activity. If confirmed malicious, this could indicate a staged loader concealing its intent or cleaning up after execution.</p>
+<pre tabindex="0"><code>| tstats summariesonly=false allow_old_summaries=true fillnull_value=null
+  count min(_time) as firstTime
+        max(_time) as lastTime
+FROM datamodel=Endpoint.Processes WHERE
+(
+    Processes.process_name=cmd.exe
+    OR
+    Processes.original_file_name=Cmd.Exe
+)
+Processes.process IN (&quot;*call *&quot;, &quot;*timeout *&quot;)
+NOT Processes.user IN (&quot;SYSTEM&quot;, &quot;*\\SYSTEM&quot;)
+by Processes.action Processes.dest Processes.original_file_name
+   Processes.parent_process Processes.parent_process_exec Processes.parent_process_guid
+   Processes.parent_process_id Processes.parent_process_name Processes.parent_process_path
+   Processes.process Processes.process_exec Processes.process_guid Processes.process_hash
+   Processes.process_id Processes.process_integrity_level Processes.process_name Processes.process_path
+   Processes.user Processes.user_id Processes.vendor_product
+| rename &quot;Processes.*&quot; as &quot;*&quot;
+| eval process_lower=lower(process)
+| eval call_set_obfuscation=if(
+    like(process_lower, &quot;%call %&quot;)
+    AND match(process, &quot;(?i)set\\s+[\\x22\\x27]?[\\w\\-\\_]+\\s?\\=&quot;), 1, 0)
+| eval timeout_self_deletion=if(
+    like(process_lower, &quot;%timeout %&quot;)
+    AND like(process_lower, &quot;%del %&quot;)
+    AND (like(process_lower, &quot;% /f%&quot;) OR like(process_lower, &quot;% /q%&quot;))
+    AND like(process_lower, &quot;% exit%&quot;), 1, 0)
+| where call_set_obfuscation=1 OR timeout_self_deletion=1
+| fields - process_lower
+| convert timeformat=&quot;%Y-%m-%dT%H:%M:%S&quot; ctime(firstTime)
+| convert timeformat=&quot;%Y-%m-%dT%H:%M:%S&quot; ctime(lastTime)</code></pre>
+<p><strong>False alarms:</strong> Legitimate batch scripts and installers may use call with variable assignment, or may delete themselves after a delay using timeout and del. Filter by parent process, user or script path as needed.</p>
+<h3 id="s-windows-for-loop-usage-within-cmd-exe-to-execute-commands">Windows For Loop Usage Within Cmd.exe To Execute Commands</h3>
+<p><strong>Unusual.</strong> T1059.003. <a href="https://github.com/splunk/security_content/blob/1d523b347980a00e43745917f99547c0a5b14911/detections/endpoint/windows_for_loop_usage_within_cmd_exe_to_execute_commands.yml" rel="nofollow noopener">Source and test</a></p>
+<p>The following analytic identifies the use of a <code>for /f</code> loop with the <code>delims=</code> option within <code>cmd.exe</code>, a technique commonly used to parse and extract data from the output of other commands. Adversaries and malicious scripts leverage this pattern to programmatically process command output for discovery, data extraction, or execution purposes while evading simpler detection logic.</p>
+<pre tabindex="0"><code>| tstats summariesonly=false allow_old_summaries=true fillnull_value=null
+  count min(_time) as firstTime
+        max(_time) as lastTime
+FROM datamodel=Endpoint.Processes WHERE
+Processes.parent_process=&quot;*for /f*&quot;
+Processes.parent_process=&quot;*delims=*&quot;
+NOT Processes.user=&quot;SYSTEM&quot;
+NOT Processes.user=&quot;*$&quot;
+NOT Processes.parent_process IN (
+    &quot;*__VIARelease*&quot;,
+    &quot;*:\\Program Files\\Microsoft SQL Server\\*&quot;,
+    &quot;*^| findstr *&quot;
+)
+by Processes.action Processes.dest Processes.original_file_name
+   Processes.parent_process Processes.parent_process_exec
+   Processes.parent_process_guid Processes.parent_process_id
+   Processes.parent_process_name Processes.parent_process_path
+   Processes.process Processes.process_exec Processes.process_guid
+   Processes.process_hash Processes.process_id
+   Processes.process_integrity_level Processes.process_name
+   Processes.process_path Processes.user Processes.user_id
+   Processes.vendor_product
+| rename &quot;Processes.*&quot; as &quot;*&quot;
+| convert timeformat=&quot;%Y-%m-%dT%H:%M:%S&quot; ctime(firstTime)
+| convert timeformat=&quot;%Y-%m-%dT%H:%M:%S&quot; ctime(lastTime)</code></pre>
+<p><strong>False alarms:</strong> Administrators or power users may use <code>for /f</code> loops with <code>delims=</code> in legitimate scripts for automation or troubleshooting purposes.</p>
+<h3 id="s-windows-process-accessing-ironlanguages-repository-on-github">Windows Process Accessing IronLanguages Repository On GitHub</h3>
+<p><strong>Unusual.</strong> T1059, T1105. <a href="https://github.com/splunk/security_content/blob/1d523b347980a00e43745917f99547c0a5b14911/detections/endpoint/windows_process_accessing_ironlanguages_repository_on_github.yml" rel="nofollow noopener">Source and test</a></p>
+<p>The following analytic identifies a process command line referencing the IronLanguages GitHub repository, which hosts .NET implementation of popular scripting engines. Adversaries have downloaded these .NET implementations to avoid getting detected by security controls while executing their payloads. This activity is uncommon in typical enterprise environments outside of software development contexts.</p>
+<pre tabindex="0"><code>| tstats summariesonly=false allow_old_summaries=true fillnull_value=null
+  count min(_time) as firstTime
+        max(_time) as lastTime
+FROM datamodel=Endpoint.Processes WHERE
+Processes.process=&quot;*/ironlanguages/*&quot;
+Processes.process=&quot;*github.com*&quot;
+by Processes.action Processes.dest Processes.original_file_name
+   Processes.parent_process Processes.parent_process_exec
+   Processes.parent_process_guid Processes.parent_process_id
+   Processes.parent_process_name Processes.parent_process_path
+   Processes.process Processes.process_exec Processes.process_guid
+   Processes.process_hash Processes.process_id
+   Processes.process_integrity_level Processes.process_name
+   Processes.process_path Processes.user Processes.user_id
+   Processes.vendor_product
+| rename &quot;Processes.*&quot; as &quot;*&quot;
+| convert timeformat=&quot;%Y-%m-%dT%H:%M:%S&quot; ctime(firstTime)
+| convert timeformat=&quot;%Y-%m-%dT%H:%M:%S&quot; ctime(lastTime)</code></pre>
+<p><strong>False alarms:</strong> Software developers or DevOps personnel may legitimately clone or download the IronPython repository from GitHub for development purposes. Filter as needed based on known developer hosts or users in your environment.</p>
+<h3 id="s-windows-runmru-command-execution">Windows RunMRU Command Execution</h3>
+<p><strong>Unusual.</strong> T1202. <a href="https://github.com/splunk/security_content/blob/1d523b347980a00e43745917f99547c0a5b14911/detections/endpoint/windows_runmru_command_execution.yml" rel="nofollow noopener">Source and test</a></p>
+<p>The following analytic detects modifications to the Windows RunMRU registry key, which stores a history of commands executed through the Run dialog box (Windows+R). It leverages Endpoint Detection and Response (EDR) telemetry to monitor registry events targeting this key. This activity is significant as malware often uses the Run dialog to execute malicious commands while attempting to appear legitimate. If confirmed malicious, this could indicate an attacker using indirect command execution techniques for defense evasion or persistence. The detection excludes MRUList value changes to focus on actual command entries.</p>
+<pre tabindex="0"><code>| tstats summariesonly=false allow_old_summaries=true fillnull_value=null count min(_time) as firstTime max(_time) as lastTime from datamodel=Endpoint.Registry where Registry.registry_path=&quot;*\\Microsoft\\Windows\\CurrentVersion\\Explorer\\RunMRU*&quot; NOT Registry.registry_value_name=&quot;MRUList&quot; NOT Registry.registry_value_data=&quot;unknown&quot; by Registry.dest Registry.registry_value_data Registry.action Registry.process_guid Registry.process_id Registry.registry_key_name Registry.user Registry.registry_path Registry.registry_hive Registry.registry_value_name Registry.status Registry.vendor_product
+| rename &quot;Registry.*&quot; as &quot;*&quot;
+| convert timeformat=&quot;%Y-%m-%dT%H:%M:%S&quot; ctime(firstTime)
+| convert timeformat=&quot;%Y-%m-%dT%H:%M:%S&quot; ctime(lastTime)</code></pre>
+<p><strong>False alarms:</strong> This detection may generate a few false positives, such as legitimate software updates or legitimate system maintenance activities that modify the RunMRU key. However, the exclusion of MRUList value changes helps reduce the number of false positives by focusing only on actual command entries.</p>
+<h2 id="s-left-out">Left Out</h2>
+<p>These searches belong to the same story but aren&#39;t here:</p>
+<ul>
+<li><a href="https://github.com/splunk/security_content/blob/1d523b347980a00e43745917f99547c0a5b14911/detections/endpoint/lolbas_network_connection_on_uncommon_port.yml" rel="nofollow noopener">LOLBAS Network Connection On Uncommon Port</a>: to keep this guide short</li>
+<li><a href="https://github.com/splunk/security_content/blob/1d523b347980a00e43745917f99547c0a5b14911/detections/endpoint/lolbas_rare_network_connection.yml" rel="nofollow noopener">LOLBAS Rare Network Connection</a>: to keep this guide short</li>
+</ul>
+<h2 id="s-verification">Verification</h2>
+<ul>
+<li><input disabled="" type="checkbox"> Step 1 returns recent logs from every system you expect</li>
+<li><input disabled="" type="checkbox"> Every search you use as an alert finds Splunk&#39;s sample log</li>
+<li><input disabled="" type="checkbox"> Every result has been explained or passed to incident response</li>
+<li><input disabled="" type="checkbox"> Every exclusion has a reason and an owner</li>
+</ul>
+<h2 id="s-references">References</h2>
+<ul>
+<li><a href="https://github.com/splunk/security_content/blob/1d523b347980a00e43745917f99547c0a5b14911/stories/fake_captcha_campaigns.yml" rel="nofollow noopener">Splunk Security Content: Fake CAPTCHA Campaigns</a></li>
+<li><a href="https://urlhaus.abuse.ch/" rel="nofollow noopener">https://urlhaus.abuse.ch/</a></li>
+<li><a href="https://www.proofpoint.com/us/blog/threat-insight/security-brief-clickfix-social-engineering-technique-floods-threat-landscape" rel="nofollow noopener">https://www.proofpoint.com/us/blog/threat-insight/security-brief-clickfix-social-engineering-technique-floods-threat-landscape</a></li>
+<li><a href="https://reliaquest.com/blog/using-captcha-for-compromise/" rel="nofollow noopener">https://reliaquest.com/blog/using-captcha-for-compromise/</a></li>
+<li><a href="https://attack.mitre.org/techniques/T1204/001/" rel="nofollow noopener">https://attack.mitre.org/techniques/T1204/001/</a></li>
+<li><a href="https://github.com/MHaggis/ClickGrab" rel="nofollow noopener">https://github.com/MHaggis/ClickGrab</a></li>
+</ul>
+
+<h2 id="about-this-guide">About this guide</h2>
+<ul>
+<li>Subject: <a href="/wiki/subjects/phishing-defense">Phishing defense</a></li>
+<li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>detecting-clickfix-and-fake-captcha-attacks-with-splunk</code></li>
+<li>MITRE ATT&amp;CK: T1027.010, T1059, T1059.001, T1059.003, T1059.007, T1070.004, T1071, T1105, T1140, T1202, T1204.001, T1218, T1547.001</li>
+<li><a href="/skills/detecting-clickfix-and-fake-captcha-attacks-with-splunk/SKILL.md">Markdown file</a></li>
+</ul>
+<p>Made from <a href="https://github.com/splunk/security_content">Splunk Security Content</a> by Splunk Inc., <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>
+<h2 id="related-guides">Related guides</h2>
+<ul><li><a href="/wiki/guides/detecting-okta-account-takeover-with-splunk">Detecting Okta Account Takeover with Splunk</a></li><li><a href="/wiki/guides/detecting-vmware-esxi-compromise-with-splunk">Detecting VMware ESXi Compromise with Splunk</a></li><li><a href="/wiki/guides/analyzing-security-logs-with-splunk">Analyzing Security Logs with Splunk</a></li><li><a href="/wiki/guides/building-detection-rule-with-splunk-spl">Building Detection Rules with Splunk SPL</a></li><li><a href="/wiki/guides/analyzing-windows-event-logs-in-splunk">Analyzing Windows Event Logs in Splunk</a></li></ul>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Skill guides: <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975 and <a href="https://github.com/splunk/security_content">Splunk Security Content</a> by Splunk Inc., used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic or Splunk.</p>
+    <nav aria-label="Footer"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/llms.txt">llms.txt</a></nav>
+  </div>
+</footer>
+</body>
+</html>

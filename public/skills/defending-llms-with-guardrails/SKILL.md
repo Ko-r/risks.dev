@@ -22,7 +22,7 @@ atlas_techniques:
 ---
 # Defending LLMs with Guardrails
 
-> **Note from risks.dev:** We changed this guide on December 19, 2026: replaced a reference link that no longer works. It mentions helper files that aren't included here. Get them from the [original library](https://github.com/mukul975/Anthropic-Cybersecurity-Skills/tree/87435c9b130524649ac81fbc06a886d074600ba5/skills/defending-llms-with-guardrails), and review any script before you run it.
+> **Note from risks.dev:** We changed this guide on December 19, 2026: replaced a reference link that no longer works. It mentions helper files that aren't included here.
 
 > **Defensive scope:** This skill describes runtime defenses for production LLM applications. The example jailbreak/injection payloads exist only to validate that guardrails block them. Test against systems you own or are authorized to assess.
 

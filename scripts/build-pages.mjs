@@ -7,21 +7,33 @@ import { createHash } from "node:crypto";
 import { readFile, writeFile, mkdir, rm } from "node:fs/promises";
 import { SEARCH_HINTS } from "../src/agent-search.js";
 import { listSubdomains } from "../src/router.js";
-import { SOURCE } from "../src/mcp.js";
+import { handleMessage, SOURCE } from "../src/mcp.js";
 import { DEFENSE_PATH, defenseIndex } from "../src/defense.js";
+import { buildEntries } from "./build-entries.mjs";
 import { buildWiki } from "./build-wiki.mjs";
 import { fixGuides } from "./fix-guides.mjs";
 
 const ORIGIN = "https://risks.dev";
 const EMAIL = "support@risks.dev";
-const UPDATED = "2026-12-18";
-const UPDATED_TEXT = "December 18, 2026";
+const UPDATED = "2026-12-25";
+const UPDATED_TEXT = "December 25, 2026";
 
 const root = new URL("../", import.meta.url);
 const corrected = await fixGuides(root);
 if (corrected) console.log(`corrected ${corrected} guides`);
 const index = JSON.parse(await readFile(new URL("src/skills-index.json", root), "utf8"));
 const subjects = listSubdomains(index);
+const entries = await buildEntries(root, index.skills.map((s) => s.name));
+
+// Other projects we made guides from. All other guides are from SOURCE.
+const growth = Object.values(JSON.parse(await readFile(new URL("growth/sources.json", root), "utf8")));
+const others = growth.map(({ name, author, url, license, imported }) => ({ name, author, url, license, guides: Object.values(imported).map((g) => g.name) }));
+const sourceOf = (guide) => others.find((o) => o.guides.includes(guide)) ?? SOURCE;
+
+// Taken from the server, so a new tool or prompt can't be left out of the pages.
+const ask = async (method) => (await handleMessage({ jsonrpc: "2.0", id: 1, method }, { index })).result;
+const { tools } = await ask("tools/list");
+const { prompts } = await ask("prompts/list");
 
 const ACRONYMS = { ai: "AI", api: "API", ot: "OT", ics: "ICS", soc: "SOC", devsecops: "DevSecOps" };
 const LABELS = { "ot-ics-security": "OT and ICS security" };
@@ -62,7 +74,7 @@ ${main}
 </main>
 <footer>
   <div class="wrap">
-    <p>Skill guides: <a href="${SOURCE.url}">${SOURCE.name}</a> by ${SOURCE.author}, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic.</p>
+    <p>Skill guides: ${[SOURCE, ...others].map((s) => `<a href="${s.url}">${s.name}</a> by ${s.author}`).join(" and ")}, used under the <a href="/LICENSE.txt">Apache 2.0 license</a>. risks.dev is an independent project and isn't affiliated with Anthropic or Splunk.</p>
     <nav aria-label="Footer">${link("/support", "Support")}${link("/privacy", "Privacy")}${link("/llms.txt", "llms.txt")}</nav>
   </div>
 </footer>
@@ -142,7 +154,7 @@ const home = page({
   <dl>
     <div><dt>It only hands out guides</dt><dd>risks.dev never scans or connects to your systems. Your AI app reads a guide, and you decide what to run.</dd></div>
     <div><dt>Use it only where you have permission</dt><dd>Some guides cover attack techniques, for testing and defense. Use them on systems you own or have written permission to test.</dd></div>
-    <div><dt>Check before you act</dt><dd>The guides come from an open-source library and can be wrong or out of date. Review commands before running them.</dd></div>
+    <div><dt>Check before you act</dt><dd>The guides come from open-source projects and can be wrong or out of date. Review commands before running them.</dd></div>
   </dl>
 </section>`,
 });
@@ -153,17 +165,17 @@ const privacy = page({
   description: "What risks.dev collects, why, and how long it's kept.",
   main: `<article class="wrap prose">
 <h1>Privacy</h1>
-<p>Last updated ${UPDATED_TEXT}. This covers the risks.dev website and the MCP servers at <code>${ORIGIN}/mcp</code> and <code>${ORIGIN}${DEFENSE_PATH}</code>.</p>
+<p>Last updated ${UPDATED_TEXT}. This covers the risks.dev website, the MCP servers at <code>${ORIGIN}/mcp</code> and <code>${ORIGIN}${DEFENSE_PATH}</code>, and the address for AI agents at <code>${ORIGIN}/a2a</code>.</p>
 <h2>The short version</h2>
 <p>There are no accounts, ads or trackers. Searches from this website or a connected app are used to find guides and aren't saved. Searches sent to our public search address can appear in Cloudflare's request records.</p>
 <h2>What we receive</h2>
 <ul>
-<li><strong>Searches and guide names.</strong> When you or your AI app search or open a guide, that text is sent to our server to answer the request. Our code doesn't store it or write it to logs. Please don't include passwords, customer data or other secrets in a search.</li>
+<li><strong>Searches, guide names and prompt topics.</strong> When you or your AI app search, open a guide or fill in a ready-made prompt, that text is sent to our server to answer the request. Our code doesn't store it or write it to logs. Please don't include passwords, customer data or other secrets.</li>
 <li><strong>Searches in a web address.</strong> AI apps can also search at <code>${ORIGIN}/.well-known/search?q=...</code>. Those search words are part of the address requested, so they're included in the technical details below. Opening a guide's own address works the same way.</li>
 <li><strong>Technical request details.</strong> Our hosting provider, Cloudflare, records details such as the time, the address requested, your IP address, approximate location and browser or app type.</li>
 </ul>
 <h2>Why, and for how long</h2>
-<p>We use technical details to keep the service running, fix problems and stop abuse. Our server's logs are kept for up to 7 days. Cloudflare's own request records, which can include IP addresses and the addresses requested, are kept for at least 31 days. We also keep daily traffic totals, which don't identify anyone.</p>
+<p>We use technical details to keep the service running, fix problems and stop abuse. Our server's logs are kept for up to 7 days. Cloudflare keeps its own request records, which can include IP addresses and the addresses requested, for at least 31 days. Cloudflare decides when to delete those, and we don't keep a copy. We do keep daily traffic totals, which don't identify anyone.</p>
 <h2>Who else is involved</h2>
 <p>Cloudflare hosts the service and processes this data for us under its <a href="https://www.cloudflare.com/privacypolicy/">privacy policy</a>. We don't sell data or share it for advertising. We may disclose it if the law requires.</p>
 <p>The AI app you connect has its own privacy policy, which covers your conversations with it.</p>
@@ -195,14 +207,15 @@ ${code(`claude mcp add --transport http security-guides-defense ${ORIGIN}${DEFEN
 </ul>
 <h2>What it can do</h2>
 <ul>
-<li><strong>Search security skills</strong> finds guides that match a task.</li>
-<li><strong>Read a security skill</strong> returns one guide in full.</li>
-<li><strong>List security subdomains</strong> shows the subjects and how many guides each has.</li>
+<li><strong>Find guides</strong> by task, tool, topic or MITRE technique, or find ones like a guide you have.</li>
+<li><strong>Read a guide</strong> in full.</li>
+<li><strong>See what's covered</strong>, by subject, tag or technique.</li>
+<li><strong>Start from a ready-made prompt</strong>, such as "${prompts[0].title}", in apps that support them.</li>
 </ul>
-<p>It only returns text. It never scans, connects to or changes your systems.</p>
+<p>It only returns text. It never scans, connects to or changes your systems. The <a href="/wiki/mcp-tools">tools and prompts</a> page has every one, with examples.</p>
 <h2>What's left out</h2>
-<p>This version leaves out the guides in the <a href="/">full risks.dev library</a> that teach attack or penetration testing techniques. Guides here may still describe how an attack works, so you can recognize and stop it.</p>
-<p>The guides come from an open-source library and can be wrong or out of date. Review commands before running them.</p>
+<p>Guides that are mainly about attacking or penetration testing are left out. They're only in the <a href="/">full risks.dev library</a>. Guides here may still describe how an attack works, so you can recognize and stop it, and some include a test to run on your own systems.</p>
+<p>The guides come from open-source projects and can be wrong or out of date. Review commands before running them.</p>
 <h2>Help</h2>
 <p>See <a href="/support">Support</a> for common problems, or email <a href="mailto:${EMAIL}">${EMAIL}</a>. Our <a href="/privacy">privacy page</a> explains what we receive.</p>
 </article>`,
@@ -217,17 +230,22 @@ const support = page({
 <p>Email <a href="mailto:${EMAIL}">${EMAIL}</a>. Include the app you're using and any error message, but no passwords or private data.</p>
 <h2>Common problems</h2>
 <h3>Opening the server address in a browser shows an error</h3>
-<p>That's expected. <code>${ORIGIN}/mcp</code> is for AI apps, not browsers. Add it to your app using the <a href="/#connect">connection steps</a>.</p>
+<p>That's expected. The address is for AI apps, not browsers. Add it to your app using the steps for the <a href="/defense">defensive library</a> or the <a href="/#connect">full library</a>.</p>
 <h3>My app can't connect</h3>
-<p>Check that the address is exactly <code>${ORIGIN}/mcp</code>, or <code>${ORIGIN}${DEFENSE_PATH}</code> for the <a href="/defense">defensive library</a>, starting with <code>https</code>. If your app asks for a connection type, choose HTTP or Streamable HTTP, not SSE or stdio. No sign-in or key is needed.</p>
+<p>Check that the address is exactly right, starting with <code>https</code>:</p>
+<ul>
+<li><code>${ORIGIN}${DEFENSE_PATH}</code> for the <a href="/defense">defensive library</a>, which the Claude connector uses</li>
+<li><code>${ORIGIN}/mcp</code> for the full library</li>
+</ul>
+<p>If your app asks for a connection type, choose HTTP or Streamable HTTP, not SSE or stdio. No sign-in or key is needed.</p>
 <h3>My app is connected but doesn't use the guides</h3>
-<p>Ask for them directly, such as "Search security-skills for phishing triage." Some apps also make you turn on a connector for each chat.</p>
+<p>Ask for them directly, such as "Search risks.dev for a guide on phishing." Some apps also make you turn on a connector for each chat.</p>
 <h3>A search finds nothing useful</h3>
 <p>Use a few specific words, such as a tool, a system or a MITRE technique ID. Each search returns 25 guides at most.</p>
 <h2>Report a security problem</h2>
 <p>Email <a href="mailto:${EMAIL}">${EMAIL}</a> with "Security" in the subject. Please give us a chance to fix it before sharing it publicly.</p>
 <h2>Report a mistake in a guide</h2>
-<p>The guides come from the open-source <a href="${SOURCE.url}">${SOURCE.name}</a> library, so that's the best place to report errors in them.</p>
+<p>Email <a href="mailto:${EMAIL}">${EMAIL}</a> with the guide's name and what's wrong. We correct our copy and say so at the top of the guide. If the mistake is also in the <a href="${SOURCE.url}">original library</a>, you can report it there too.</p>
 </article>`,
 });
 
@@ -243,7 +261,7 @@ const llms = `# risks.dev
 > A free, read-only MCP server with ${index.total} step-by-step security guides. No account needed.
 
 - MCP endpoint (Streamable HTTP, POST): ${ORIGIN}/mcp
-- Defensive guides only (${defenseIndex.total} guides; leaves out those that teach attacks): ${ORIGIN}${DEFENSE_PATH}
+- Defensive guides only (${defenseIndex.total} guides; leaves out those mainly about attacking or penetration testing): ${ORIGIN}${DEFENSE_PATH}
 - Server card: ${ORIGIN}/mcp/server-card
 - MCP versions: 2026-07-28 and 2025-06-18
 - Authentication: none (${ORIGIN}/auth.md)
@@ -253,9 +271,15 @@ const llms = `# risks.dev
 
 ## Tools
 
-- search_skills(query, subdomain?, limit?): ranked list of matching guides, 25 at most
-- get_skill(name): full text of one guide
-- list_subdomains(): subjects with guide counts
+${tools.map(({ name, title, inputSchema }) => `- ${name}(${Object.keys(inputSchema.properties).map((p) => (inputSchema.required?.includes(p) ? p : `${p}?`)).join(", ")}): ${title[0].toLowerCase()}${title.slice(1)}`).join("\n")}
+
+## Prompts
+
+${prompts.map((p) => `- ${p.name}: ${p.description}`).join("\n")}
+
+## Resources
+
+- skill://{name}/SKILL.md: any guide by its exact name, also as a skill for apps that support the MCP Skills extension
 
 The server only returns text. It doesn't scan or connect to any system. Some guides cover attack techniques and are for systems you own or are authorized to test.
 
@@ -275,11 +299,12 @@ ${subjects.map((s) => `- ${s.subdomain}: ${s.count}`).join("\n")}
 ## Source
 
 Guides: [${SOURCE.name}](${SOURCE.url}) by ${SOURCE.author}, ${SOURCE.license}.
-`;
+${others.map((o) => `\nMade from [${o.name}](${o.url}) by ${o.author}, ${o.license}: ${o.guides.join(", ")}.\n`).join("")}`;
 
 const wiki = await buildWiki({
-  root, index, subjects, page, label, esc, source: SOURCE,
-  approved: new Set(defenseIndex.skills.map((s) => s.name)),
+  root, index, subjects, page, label, esc, source: SOURCE, sourceOf,
+  // Our own imports are about finding attacks, so they never get the "authorized testing" label.
+  defensive: new Set([...defenseIndex.skills.map((s) => s.name), ...others.flatMap((o) => o.guides)]),
 });
 
 const sitemap = `<?xml version="1.0" encoding="UTF-8"?>
@@ -301,6 +326,7 @@ Policy: ${ORIGIN}/support
 const agentSkills = {
   $schema: "https://schemas.agentskills.io/discovery/0.2.0/schema.json",
   source: { ...SOURCE, licenseText: "/LICENSE.txt" },
+  otherSources: others,
   skills: await Promise.all(
     index.skills.map(async ({ name, description }) => {
       const url = `/skills/${name}/SKILL.md`;

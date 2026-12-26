@@ -18,16 +18,6 @@ tags:
 version: '1.0'
 author: mahipal
 license: Apache-2.0
-nist_ai_rmf:
-- MEASURE-2.7
-- MAP-5.1
-- MANAGE-2.4
-- GOVERN-1.1
-- GOVERN-4.2
-atlas_techniques:
-- AML.T0070
-- AML.T0066
-- AML.T0082
 nist_csf:
 - PR.IR-01
 - ID.AM-08
@@ -42,7 +32,7 @@ mitre_attack:
 
 # Performing GCP Security Assessment with Forseti
 
-> **Note from risks.dev:** We changed this guide on December 19, 2026: replaced Google Cloud commands and options that don't exist with the current ones.
+> **Note from risks.dev:** We changed this guide on December 25, 2026: replaced Google Cloud commands and options that don't exist with the current ones; removed MITRE ATLAS and NIST AI RMF IDs, because this guide isn't about AI.
 
 ## When to Use
 

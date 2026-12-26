@@ -21,14 +21,6 @@ tags:
 version: '1.0'
 author: mahipal
 license: Apache-2.0
-nist_ai_rmf:
-- MEASURE-2.7
-- MAP-5.1
-- MANAGE-2.4
-atlas_techniques:
-- AML.T0070
-- AML.T0066
-- AML.T0082
 d3fend_techniques:
 - Application Protocol Command Analysis
 - Network Isolation
@@ -49,7 +41,7 @@ mitre_attack:
 ---
 # Performing Threat Hunting with Elastic SIEM
 
-> **Note from risks.dev:** We changed this guide on December 20, 2026: corrected a query that could never match, because process events have no source address.
+> **Note from risks.dev:** We changed this guide on December 25, 2026: corrected a query that could never match, because process events have no source address; removed MITRE ATLAS and NIST AI RMF IDs, because this guide isn't about AI.
 
 ## When to Use
 

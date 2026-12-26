@@ -1,6 +1,7 @@
 // Runs public/webmcp.js against fake browsers, with the real MCP code behind it.
 import { readFile } from "node:fs/promises";
 import { handleMessage } from "../src/mcp.js";
+import { TOOLS } from "../src/tools.js";
 
 const root = new URL("../", import.meta.url);
 const index = JSON.parse(await readFile(new URL("src/skills-index.json", root), "utf8"));
@@ -29,7 +30,7 @@ for (const [label, env, describe] of [
 ]) {
   const tools = [];
   await load(env(recorder(tools)));
-  check(`${label}: registers all three tools`, tools.map((t) => t.name).join() === "search_skills,get_skill,list_subdomains");
+  check(`${label}: registers every tool`, tools.length === 6 && tools.map((t) => t.name).join() === TOOLS.map((t) => t.name).join());
   check(`${label}: every tool is described and read-only`, tools.length && tools.every((t) => describe(t).description && describe(t).inputSchema && t.annotations.readOnlyHint));
   const found = await tools[0].execute({ query: "kubernetes audit logs" });
   const guide = await tools[1].execute({ name: "analyzing-kubernetes-audit-logs" });

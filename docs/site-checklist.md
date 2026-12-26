@@ -20,7 +20,9 @@ KNOWN, so a quiet day is a short report.
 - [ ] Every guide opens on `/mcp` and `/defense/mcp`, and the text matches this project
 - [ ] Search finds every guide by its title
 - [ ] Bad input gets a clear message
-- [ ] There are still exactly three tools, all read-only, with no login
+- [ ] The tools are the ones in this project, all read-only, with no login
+- [ ] Every guide opens by address, and its SHA-256 is right
+- [ ] The defensive library refuses every left-out guide
 - [ ] The MCP Registry listing matches this project
 - [ ] The AI readiness scan still passes
 
@@ -50,9 +52,10 @@ The commands themselves are never run: some attack or change systems.
 
 1. In `scripts/install-fixes.mjs`, change the version in every guide that uses it
    and in `TOOLS`, and copy the new SHA-256 from the maker's release page.
-2. Put back the original text of those guides, then rebuild and test:
-   `git checkout 64959c7 -- public/skills/<guide>/SKILL.md`, `npm run build:pages`,
-   `npm test`.
+2. Put back the original text of those guides. In a clone of the original library
+   at the version in `COMMIT` (`scripts/fix-guides.mjs`), copy
+   `skills/<guide>/SKILL.md` over `public/skills/<guide>/SKILL.md`.
+3. Run `npm run build:pages`, then `npm test`.
 
 If a file no longer matches its SHA-256 but the version is the same, don't just
 copy the new value. Find out why the maker's file changed first.

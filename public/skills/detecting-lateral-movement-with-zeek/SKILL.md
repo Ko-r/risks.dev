@@ -33,7 +33,7 @@ mitre_attack:
 
 # Detecting Lateral Movement with Zeek
 
-> **Note from risks.dev:** We changed this guide on December 20, 2026: corrected a Zeek script that waited for an event that doesn't exist. It mentions helper files that aren't included here. Get them from the [original library](https://github.com/mukul975/Anthropic-Cybersecurity-Skills/tree/87435c9b130524649ac81fbc06a886d074600ba5/skills/detecting-lateral-movement-with-zeek), and review any script before you run it.
+> **Note from risks.dev:** We changed this guide on December 20, 2026: corrected a Zeek script that waited for an event that doesn't exist. It mentions helper files that aren't included here.
 
 Analyze Zeek network logs to identify lateral movement techniques including
 SMB admin share access, DCE/RPC remote service creation, NTLM account spray,

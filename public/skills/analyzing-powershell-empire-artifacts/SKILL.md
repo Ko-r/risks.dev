@@ -22,10 +22,6 @@ d3fend_techniques:
 - File Metadata Consistency Validation
 - Content Format Conversion
 - File Content Analysis
-nist_ai_rmf:
-- GOVERN-1.1
-- MEASURE-2.7
-- MANAGE-3.1
 nist_csf:
 - DE.CM-01
 - DE.AE-02
@@ -40,6 +36,8 @@ mitre_attack:
 ---
 
 # Analyzing PowerShell Empire Artifacts
+
+> **Note from risks.dev:** We changed this guide on December 25, 2026: removed MITRE ATLAS and NIST AI RMF IDs, because this guide isn't about AI.
 
 ## Overview
 

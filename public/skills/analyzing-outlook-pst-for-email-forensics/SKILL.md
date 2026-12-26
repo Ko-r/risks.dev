@@ -17,10 +17,6 @@ tags:
 version: '1.0'
 author: mahipal
 license: Apache-2.0
-nist_ai_rmf:
-- MANAGE-2.4
-- MANAGE-3.1
-- MEASURE-3.1
 nist_csf:
 - RS.AN-03
 - DE.AE-02
@@ -32,6 +28,8 @@ mitre_attack:
 ---
 
 # Analyzing Outlook PST for Email Forensics
+
+> **Note from risks.dev:** We changed this guide on December 25, 2026: removed MITRE ATLAS and NIST AI RMF IDs, because this guide isn't about AI.
 
 ## Overview
 

@@ -10,6 +10,7 @@ import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import tls from "node:tls";
 import { collect } from "../dashboard/collect.mjs";
+import { TOOLS as MCP_TOOLS } from "../src/tools.js";
 import { FIXES, HELPERS } from "./fix-guides.mjs";
 import { INSTALLS, TOOLS } from "./install-fixes.mjs";
 
@@ -84,7 +85,7 @@ const CACHE = `${OUT}releases-cache.json`;
 const cache = existsSync(CACHE) ? JSON.parse(readFileSync(CACHE, "utf8")) : {};
 async function githubReleases(path) {
   if (Date.now() - cache[path]?.at < DAY / 2) return cache[path].list;
-  const got = await json(`https://api.github.com/repos/${path}`, { headers: { "user-agent": "risks-dev-checkup" } });
+  const got = await json(`https://api.github.com/repos/${path}`);
   const list = [got].flat().filter((r) => !r.draft).map((r) => ({
     version: r.tag_name.replace(/^v/, ""), date: r.published_at, pre: r.prerelease,
     files: Object.fromEntries(r.assets.map((a) => [a.name, a.digest?.replace("sha256:", "") ?? null])),
@@ -144,7 +145,8 @@ const CHECKS = {
   "No login or write tools have appeared": async () => {
     const { result } = await json(`${SITE}/mcp`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }) });
     const bad = result.tools.filter((t) => !t.annotations?.readOnlyHint || t.annotations.destructiveHint || t.annotations.openWorldHint).map((t) => `${t.name} isn't marked read-only`);
-    if (result.tools.length !== 3) bad.push(`expected 3 tools, found ${result.tools.length}`);
+    const names = (tools) => tools.map((t) => t.name).join(", ");
+    if (names(result.tools) !== names(MCP_TOOLS)) bad.push(`the tools aren't the ones in this project: ${names(result.tools)}`);
     const auth = await get(`${SITE}/.well-known/oauth-protected-resource`);
     if (auth.ok) bad.push("a login is now announced: tighten CORS and add a rate limit");
     return bad;
@@ -241,7 +243,7 @@ const CHECKS = {
 
 // Open bug reports on the original library. Only new ones are shown.
 async function openReports() {
-    const issues = await json(`https://api.github.com/repos/${LIBRARY}/issues?state=open&per_page=100`, { headers: { "user-agent": "risks-dev-checkup" } });
+    const issues = await json(`https://api.github.com/repos/${LIBRARY}/issues?state=open&per_page=100`);
     return issues.filter((i) => !i.pull_request && !/skill-name-here/.test(i.title)).map((i) => `issue ${i.number}: ${i.title.replace(/\s+/g, " ")}`);
 }
 
@@ -253,7 +255,7 @@ const passed = [];
 const note = (name, bad) => { if (bad.length) problems[name] = bad; else passed.push(name); };
 
 for (const [name, args] of [["Live test: every guide, page, tool and bad input", ["test/live-test.mjs"]], ["Project tests", null]]) {
-  const files = args ? [args] : ["local", "http", "wiki", "webmcp", "fixes"].map((f) => [`test/${f}-test.mjs`]);
+  const files = args ? [args] : ["local", "http", "wiki", "webmcp", "fixes", "guides", "growth"].map((f) => [`test/${f}-test.mjs`]);
   const bad = [];
   for (const f of files) {
     const { error, out } = await run(f);

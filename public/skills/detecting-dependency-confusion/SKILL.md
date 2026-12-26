@@ -22,7 +22,7 @@ mitre_attack:
 ---
 # Detecting Dependency Confusion
 
-> **Note from risks.dev:** We changed this guide on December 20, 2026: replaced pip settings that pip ignores, so packages still came from the public index. It mentions helper files that aren't included here. Get them from the [original library](https://github.com/mukul975/Anthropic-Cybersecurity-Skills/tree/87435c9b130524649ac81fbc06a886d074600ba5/skills/detecting-dependency-confusion), and review any script before you run it.
+> **Note from risks.dev:** We changed this guide on December 20, 2026: replaced pip settings that pip ignores, so packages still came from the public index. It mentions helper files that aren't included here.
 
 > **Legal Notice:** This skill is for authorized security testing, defensive engineering, and educational purposes only. Registering or claiming package namespaces you do not own, or testing build pipelines without written authorization, may be illegal and may violate the terms of service of public registries. Only run namespace-claiming or resolution-testing activities against names and infrastructure you control or are explicitly authorized to assess.
 

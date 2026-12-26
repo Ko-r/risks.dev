@@ -15,15 +15,6 @@ tags:
 version: '1.0'
 author: mahipal
 license: Apache-2.0
-atlas_techniques:
-- AML.T0043
-- AML.T0018
-nist_ai_rmf:
-- GOVERN-1.1
-- GOVERN-4.2
-- MAP-2.3
-- MEASURE-2.7
-- MEASURE-2.5
 nist_csf:
 - PR.IR-01
 - ID.AM-08
@@ -39,7 +30,7 @@ mitre_attack:
 
 # Implementing AWS Macie for Data Classification
 
-> **Note from risks.dev:** We changed this guide on December 19, 2026: replaced cloud commands that don't exist with the current ones.
+> **Note from risks.dev:** We changed this guide on December 25, 2026: replaced cloud commands that don't exist with the current ones; removed MITRE ATLAS and NIST AI RMF IDs, because this guide isn't about AI.
 
 ## Overview
 

@@ -36,7 +36,7 @@ mitre_attack:
 
 # Auditing Foundry Smart Contract Security
 
-> **Note from risks.dev:** We changed this guide on December 19, 2026: marked Aderyn as retired, because its makers withdrew it; installs now use fixed versions and check downloads before running them. It mentions helper files that aren't included here. Get them from the [original library](https://github.com/mukul975/Anthropic-Cybersecurity-Skills/tree/87435c9b130524649ac81fbc06a886d074600ba5/skills/auditing-foundry-smart-contract-security), and review any script before you run it.
+> **Note from risks.dev:** We changed this guide on December 19, 2026: marked Aderyn as retired, because its makers withdrew it; installs now use fixed versions and check downloads before running them. It mentions helper files that aren't included here.
 
 ## Overview
 

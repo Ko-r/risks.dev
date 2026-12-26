@@ -5,9 +5,9 @@
 //
 // Each corrected guide gets a note at the top, as the Apache license asks.
 import { readFile, writeFile } from "node:fs/promises";
-import { SOURCE } from "../src/mcp.js";
 import { INSTALLS, INSTALLS_DATE, INSTALLS_MORE, INSTALLS_WHAT } from "./install-fixes.mjs";
 import { AUDIT, AUDIT_DATE, AUDIT_HELPERS } from "./audit-fixes.mjs";
+import { DIRECTORY, DIRECTORY_DATE } from "./directory-fixes.mjs";
 import { LOCAL, LOCAL_DATE } from "./local-fixes.mjs";
 
 const CHANGED = "December 18, 2026";
@@ -280,16 +280,13 @@ for (const [name, edits] of Object.entries(INSTALLS)) {
   CHANGED_LATER[name] = INSTALLS_DATE;
 }
 
-for (const [name, [why, ...edits]] of Object.entries(AUDIT)) {
-  const [what, ...earlier] = FIXES[name] ?? [];
-  FIXES[name] = [[what, why].filter(Boolean).join("; "), ...earlier, ...edits];
-  CHANGED_LATER[name] = AUDIT_DATE;
-}
-
-for (const [name, [why, ...edits]] of Object.entries(LOCAL)) {
-  const [what, ...earlier] = FIXES[name] ?? [];
-  FIXES[name] = [[what, why].filter(Boolean).join("; "), ...earlier, ...edits];
-  CHANGED_LATER[name] = LOCAL_DATE;
+// Oldest first, so each guide's note carries the date of its latest change.
+for (const [date, fixes] of [[AUDIT_DATE, AUDIT], [LOCAL_DATE, LOCAL], [DIRECTORY_DATE, DIRECTORY]]) {
+  for (const [name, [why, ...edits]] of Object.entries(fixes)) {
+    const [what, ...earlier] = FIXES[name] ?? [];
+    FIXES[name] = [[what, why].filter(Boolean).join("; "), ...earlier, ...edits];
+    CHANGED_LATER[name] = date;
+  }
 }
 
 // Guides whose text points to helper files that only the original library has.
@@ -361,10 +358,11 @@ export function fixGuide(name, raw) {
   const notes = [];
   if (what) notes.push(`We changed this guide on ${CHANGED_LATER[name] ?? CHANGED}: ${what}.`);
   if (HELPERS.includes(name)) {
-    notes.push(`${what ? "It" : "This guide"} mentions helper files that aren't included here. Get them from the [original library](${SOURCE.url}/tree/${COMMIT}/skills/${name}), and review any script before you run it.`);
+    // The website's guide page links to them. The text an AI app reads doesn't send it to another site.
+    notes.push(`${what ? "It" : "This guide"} mentions helper files that aren't included here.`);
   }
   if (OLD_DEADLINE_HELPERS.includes(name)) {
-    notes.push(`Those files still cite BOD 22-01, a US government patching rule that was cancelled on June 10, 2026. Use [BOD 26-04](${BOD}) instead.`);
+    notes.push(`Copies of those files still cite BOD 22-01, a US government patching rule that was cancelled on June 10, 2026. Use [BOD 26-04](${BOD}) instead.`);
   }
   // Under the title, or under the header block when a guide has no title.
   const head = text.match(/^---\n[^]*?\n---\n+(?:# .+\n)?/)?.[0];

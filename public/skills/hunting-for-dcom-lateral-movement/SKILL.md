@@ -45,9 +45,7 @@ mitre_attack:
 
 # Hunting for DCOM Lateral Movement
 
-> **Note from risks.dev:** We changed this guide on December 20, 2026: rewrote a Sigma rule in the current correlation format, because current Sigma tools reject the old one.
-
-> **Authorized Testing Disclaimer**: The offensive techniques and attack simulations described in this skill are intended exclusively for authorized penetration testing, red team engagements, purple team exercises, and security research conducted with explicit written permission from the system owner. Unauthorized use of these techniques against systems you do not own or have permission to test is illegal and unethical. Always operate within the scope of your engagement and comply with applicable laws and regulations.
+> **Note from risks.dev:** We changed this guide on December 25, 2026: rewrote a Sigma rule in the current correlation format, because current Sigma tools reject the old one; removed sample attack steps, because this is a guide for defenders.
 
 ## Overview
 
@@ -84,31 +82,6 @@ DCOM lateral movement exploits three primary COM objects. Each has distinct fore
 **ShellBrowserWindow** -- Uses the `Document.Application.ShellExecute` method to execute commands through an existing explorer.exe process. Unlike MMC20, this does not create a new process for the COM server itself, making it stealthier.
 
 **ShellWindows** -- Similar to ShellBrowserWindow, it activates within an existing explorer.exe instance and executes child processes from explorer.exe. The absence of a new COM server process makes it harder to detect without proper telemetry.
-
-```powershell
-# ATTACK SIMULATION (authorized testing only)
-# These commands demonstrate what adversaries execute -- use only in lab environments
-
-# MMC20.Application lateral movement
-# $dcom = [System.Activator]::CreateInstance(
-#     [Type]::GetTypeFromProgID("MMC20.Application", "TARGET_IP"))
-# $dcom.Document.ActiveView.ExecuteShellCommand(
-#     "cmd.exe", $null, "/c whoami > C:\temp\output.txt", "7")
-
-# ShellWindows lateral movement
-# $dcom = [System.Activator]::CreateInstance(
-#     [Type]::GetTypeFromCLSID(
-#         [guid]"9BA05972-F6A8-11CF-A442-00A0C90A8F39", "TARGET_IP"))
-# $dcom.item().Document.Application.ShellExecute(
-#     "cmd.exe", "/c calc.exe", "C:\windows\system32", $null, 0)
-
-# ShellBrowserWindow lateral movement
-# $dcom = [System.Activator]::CreateInstance(
-#     [Type]::GetTypeFromCLSID(
-#         [guid]"C08AFD90-F2A1-11D1-8455-00A0C91F3880", "TARGET_IP"))
-# $dcom.Document.Application.ShellExecute(
-#     "cmd.exe", "/c net user", "C:\windows\system32", $null, 0)
-```
 
 ### Step 2: Configure Sysmon for DCOM Detection
 

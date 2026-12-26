@@ -21,10 +21,6 @@ tags:
 version: 1.0.0
 author: mahipal
 license: Apache-2.0
-nist_ai_rmf:
-- GOVERN-1.1
-- MEASURE-2.7
-- MANAGE-3.1
 nist_csf:
 - PR.PS-01
 - GV.SC-07
@@ -40,7 +36,7 @@ mitre_attack:
 
 # Implementing Policy as Code with Open Policy Agent
 
-> **Note from risks.dev:** We changed this guide on December 20, 2026: corrected Conftest commands that skipped every policy and still passed, and updated the policy syntax.
+> **Note from risks.dev:** We changed this guide on December 25, 2026: corrected Conftest commands that skipped every policy and still passed, and updated the policy syntax; removed MITRE ATLAS and NIST AI RMF IDs, because this guide isn't about AI.
 
 ## When to Use
 

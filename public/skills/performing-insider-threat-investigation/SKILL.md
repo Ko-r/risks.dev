@@ -35,6 +35,8 @@ nist_csf:
 
 # Performing Insider Threat Investigation
 
+> **Note from risks.dev:** We changed this guide on December 25, 2026: rewrote the evidence step around legal approval and notice to employees, and removed screen and keystroke recording.
+
 ## When to Use
 
 - DLP (Data Loss Prevention) alerts on large data transfers to personal cloud storage or USB devices
@@ -80,11 +82,16 @@ Scope:             File access and transfer activity from 2025-10-01 to present
 Systems in Scope:  Workstation, email, cloud storage, VPN, DLP logs
 ```
 
-### Step 2: Collect Evidence Covertly
+### Step 2: Collect Evidence Within the Approved Scope
 
-Gather evidence without alerting the subject to the investigation:
+Before collecting anything, have legal counsel and HR confirm in writing that:
 
-**Log-Based Evidence (non-intrusive):**
+- Employees have been told their work systems may be monitored, for example in a policy they accepted or a login notice
+- Local law, employment contracts and any works council agreement allow each kind of evidence below
+- Personal accounts, personal devices and private messages stay out of scope
+- Only the investigation team can open the evidence, and there is a date for deleting what the case doesn't need
+
+**Log-Based Evidence (start here):**
 - DLP logs: file transfers, policy violations, content matches
 - Cloud access logs: SharePoint, OneDrive, Google Drive activity
 - Email logs: messages to personal accounts, large attachments, forwarding rules
@@ -93,10 +100,7 @@ Gather evidence without alerting the subject to the investigation:
 - Print logs: large print jobs of sensitive documents
 - USB device connection logs: device type, serial number, connection times
 
-**User Activity Monitoring (requires legal approval):**
-- Screen capture or session recording (only if legally authorized and documented)
-- Keystroke logging (jurisdiction-dependent, requires explicit legal approval)
-- Network traffic capture for the subject's workstation
+This guide doesn't cover watching someone's screen or recording their keystrokes. Those need their own legal basis and clear notice to the people affected.
 
 **Endpoint Forensics (if warranted by evidence):**
 - Create forensic image of the subject's workstation
@@ -213,7 +217,7 @@ Ensure all evidence meets legal admissibility standards:
 - Alerting the subject to the investigation before evidence is preserved
 - Not preserving the workstation before the employee's departure date
 - Assuming all after-hours access is malicious without comparing to the employee's historical baseline
-- Failing to check personal mobile devices that may have accessed corporate cloud services
+- Missing personal mobile devices in the company's own cloud access logs (check the logs, not the devices)
 
 ## Output Format
 

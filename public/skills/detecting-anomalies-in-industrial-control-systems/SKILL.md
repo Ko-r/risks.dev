@@ -14,13 +14,6 @@ tags:
 version: 1.0.0
 author: mahipal
 license: Apache-2.0
-atlas_techniques:
-- AML.T0043
-- AML.T0018
-nist_ai_rmf:
-- MEASURE-2.7
-- MEASURE-2.5
-- MAP-5.1
 nist_csf:
 - PR.IR-01
 - DE.CM-01
@@ -35,6 +28,8 @@ mitre_attack:
 ---
 
 # Detecting Anomalies in Industrial Control Systems
+
+> **Note from risks.dev:** We changed this guide on December 25, 2026: removed MITRE ATLAS and NIST AI RMF IDs, because this guide isn't about AI.
 
 ## When to Use
 

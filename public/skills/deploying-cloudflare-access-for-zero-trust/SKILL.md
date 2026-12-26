@@ -14,15 +14,6 @@ tags:
 version: '1.0'
 author: mahipal
 license: Apache-2.0
-atlas_techniques:
-- AML.T0051
-- AML.T0054
-- AML.T0056
-nist_ai_rmf:
-- MEASURE-2.7
-- MEASURE-2.5
-- GOVERN-6.1
-- MAP-5.1
 nist_csf:
 - PR.AA-01
 - PR.AA-05
@@ -37,7 +28,7 @@ mitre_attack:
 
 # Deploying Cloudflare Access for Zero Trust
 
-> **Note from risks.dev:** We changed this guide on December 19, 2026: installs now use fixed versions and check downloads before running them.
+> **Note from risks.dev:** We changed this guide on December 25, 2026: installs now use fixed versions and check downloads before running them; removed MITRE ATLAS and NIST AI RMF IDs, because this guide isn't about AI.
 
 ## When to Use
 

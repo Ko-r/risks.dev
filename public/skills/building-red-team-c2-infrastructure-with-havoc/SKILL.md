@@ -17,10 +17,6 @@ tags:
 version: '1.0'
 author: mahipal
 license: Apache-2.0
-nist_ai_rmf:
-- GOVERN-1.1
-- MEASURE-2.7
-- MANAGE-3.1
 d3fend_techniques:
 - File Metadata Consistency Validation
 - Certificate Analysis
@@ -41,6 +37,8 @@ mitre_attack:
 ---
 
 # Building Red Team C2 Infrastructure with Havoc
+
+> **Note from risks.dev:** We changed this guide on December 25, 2026: removed MITRE ATLAS and NIST AI RMF IDs, because this guide isn't about AI.
 
 ## Overview
 

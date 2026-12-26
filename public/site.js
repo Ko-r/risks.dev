@@ -21,6 +21,10 @@ for (const button of document.querySelectorAll(".copy")) {
   });
 }
 
+// A search the server can't use, such as one with only general words. Its
+// message says what to change, so it's shown as it is.
+class InputError extends Error {}
+
 let nextId = 1;
 async function callTool(name, args) {
   const res = await fetch("/mcp", {
@@ -30,8 +34,10 @@ async function callTool(name, args) {
   });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const reply = await res.json();
-  if (!reply.result || reply.result.isError) throw new Error("tool error");
-  return reply.result.content[0].text;
+  const text = reply.result?.content?.[0]?.text;
+  if (!text) throw new Error("no result");
+  if (reply.result.isError) throw new InputError(text);
+  return text;
 }
 
 const parseResults = (text) =>
@@ -84,8 +90,8 @@ async function show(args, describe) {
     if (run !== latest) return;
     $("status").textContent = results.length ? describe(results.length) : "No guides matched. Try fewer or different words.";
     $("results").replaceChildren(...results.map(resultItem));
-  } catch {
-    if (run === latest) $("status").textContent = "The search didn't go through. Check your connection and try again.";
+  } catch (e) {
+    if (run === latest) $("status").textContent = e instanceof InputError ? e.message.replace(/^query\b/, "Your search") : "The search didn't go through. Check your connection and try again.";
   }
 }
 

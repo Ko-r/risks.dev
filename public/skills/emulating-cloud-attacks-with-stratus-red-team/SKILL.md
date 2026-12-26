@@ -26,7 +26,7 @@ mitre_attack:
 ---
 # Emulating Cloud Attacks with Stratus Red Team
 
-> **Note from risks.dev:** This guide mentions helper files that aren't included here. Get them from the [original library](https://github.com/mukul975/Anthropic-Cybersecurity-Skills/tree/87435c9b130524649ac81fbc06a886d074600ba5/skills/emulating-cloud-attacks-with-stratus-red-team), and review any script before you run it.
+> **Note from risks.dev:** This guide mentions helper files that aren't included here.
 
 > **Legal Notice:** This skill is for authorized security testing and detection-validation purposes only. Stratus Red Team spins up and modifies real cloud infrastructure in the account whose credentials you supply. Only run it in accounts you own or are explicitly authorized to test. Always `cleanup` afterwards to avoid orphaned, billable, or insecure resources. Unauthorized use against systems you do not control is illegal.
 

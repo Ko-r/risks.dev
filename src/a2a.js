@@ -3,8 +3,9 @@
 // https://a2a-protocol.org/latest/specification/
 
 import index from "./skills-index.json" with { type: "json" };
-import { MAX_QUERY, SERVER_INFO } from "./mcp.js";
+import { SERVER_INFO } from "./mcp.js";
 import { getSkillMeta, searchSkills } from "./router.js";
+import { MAX_QUERY } from "./tools.js";
 
 const ORIGIN = "https://risks.dev";
 const A2A_VERSION = "1.0";

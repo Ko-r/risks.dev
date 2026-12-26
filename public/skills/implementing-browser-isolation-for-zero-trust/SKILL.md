@@ -68,7 +68,7 @@ mitre_f3:
 
 # Implementing Browser Isolation for Zero Trust
 
-> **Note from risks.dev:** We changed this guide on December 19, 2026: added imports that a Python sample needs to run. It mentions helper files that aren't included here. Get them from the [original library](https://github.com/mukul975/Anthropic-Cybersecurity-Skills/tree/87435c9b130524649ac81fbc06a886d074600ba5/skills/implementing-browser-isolation-for-zero-trust), and review any script before you run it.
+> **Note from risks.dev:** We changed this guide on December 19, 2026: added imports that a Python sample needs to run. It mentions helper files that aren't included here.
 
 ## When to Use
 

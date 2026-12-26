@@ -45,7 +45,7 @@ mitre_attack:
 
 # Achieving CMMC Level 2 Compliance
 
-> **Note from risks.dev:** This guide mentions helper files that aren't included here. Get them from the [original library](https://github.com/mukul975/Anthropic-Cybersecurity-Skills/tree/87435c9b130524649ac81fbc06a886d074600ba5/skills/achieving-cmmc-level-2-compliance), and review any script before you run it.
+> **Note from risks.dev:** This guide mentions helper files that aren't included here.
 
 ## When to Use
 

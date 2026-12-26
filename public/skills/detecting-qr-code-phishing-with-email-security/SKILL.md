@@ -19,13 +19,6 @@ tags:
 version: '1.0'
 author: mahipal
 license: Apache-2.0
-atlas_techniques:
-- AML.T0052
-- AML.T0024
-- AML.T0035
-nist_ai_rmf:
-- MEASURE-2.8
-- MAP-5.1
 nist_csf:
 - PR.AT-01
 - DE.CM-09
@@ -66,6 +59,8 @@ mitre_f3:
     source: f3
 ---
 # Detecting QR Code Phishing with Email Security
+
+> **Note from risks.dev:** We changed this guide on December 25, 2026: removed MITRE ATLAS and NIST AI RMF IDs, because this guide isn't about AI.
 
 ## Overview
 QR code phishing (quishing) is a rapidly growing attack vector where malicious URLs are embedded in QR code images within phishing emails. Quishing incidents grew fivefold from 46,000 to 250,000 between August and November 2025, with credential phishing comprising 89.3% of detected incidents. Traditional email security filters struggle because QR codes cannot be read by humans or standard URL scanners, and when scanned, users typically use personal mobile devices that lack corporate security controls. Attackers have evolved to use split QR codes (two separate images), nested QR codes, and ASCII text-based QR codes to evade detection.

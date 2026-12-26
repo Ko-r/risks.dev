@@ -16,12 +16,6 @@ tags:
 version: '1.0'
 author: mahipal
 license: Apache-2.0
-atlas_techniques:
-- AML.T0088
-- AML.T0052
-nist_ai_rmf:
-- GOVERN-6.2
-- MAP-5.2
 d3fend_techniques:
 - File Metadata Consistency Validation
 - Application Protocol Command Analysis
@@ -72,6 +66,8 @@ mitre_f3:
 ---
 
 # Conducting Social Engineering Pretext Call
+
+> **Note from risks.dev:** We changed this guide on December 25, 2026: removed MITRE ATLAS and NIST AI RMF IDs, because this guide isn't about AI.
 
 ## Overview
 

@@ -20,16 +20,6 @@ tags:
 version: 1.0.0
 author: mahipal
 license: Apache-2.0
-nist_ai_rmf:
-- GOVERN-1.1
-- MEASURE-2.7
-- MANAGE-3.1
-- MAP-5.1
-- MANAGE-2.4
-atlas_techniques:
-- AML.T0070
-- AML.T0066
-- AML.T0082
 nist_csf:
 - PR.PS-01
 - PR.PS-02
@@ -43,6 +33,8 @@ mitre_attack:
 - T1071.001
 ---
 # Deploying EDR Agent with CrowdStrike
+
+> **Note from risks.dev:** We changed this guide on December 25, 2026: removed MITRE ATLAS and NIST AI RMF IDs, because this guide isn't about AI.
 
 ## When to Use
 

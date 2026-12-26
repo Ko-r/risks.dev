@@ -18,12 +18,6 @@ tags:
 version: '1.0'
 author: mahipal
 license: Apache-2.0
-atlas_techniques:
-- AML.T0052
-- AML.T0088
-nist_ai_rmf:
-- GOVERN-6.2
-- MAP-5.2
 d3fend_techniques:
 - Restore Object
 - Restore Configuration
@@ -76,7 +70,7 @@ mitre_f3:
 ---
 # Detecting Business Email Compromise
 
-> **Note from risks.dev:** We changed this guide on December 19, 2026: updated MITRE ATT&CK IDs that MITRE has replaced.
+> **Note from risks.dev:** We changed this guide on December 25, 2026: updated MITRE ATT&CK IDs that MITRE has replaced; removed MITRE ATLAS and NIST AI RMF IDs, because this guide isn't about AI.
 
 ## Overview
 Business Email Compromise (BEC) is a sophisticated fraud scheme where attackers impersonate executives, vendors, or trusted partners to trick employees into transferring funds, sharing sensitive data, or changing payment details. Unlike traditional phishing, BEC often contains no malicious links or attachments, relying purely on social engineering. This skill covers detection techniques using email gateway rules, behavioral analytics, and financial process controls.

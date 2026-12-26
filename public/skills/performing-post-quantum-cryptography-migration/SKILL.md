@@ -37,7 +37,7 @@ mitre_attack:
 
 # Performing Post-Quantum Cryptography Migration
 
-> **Note from risks.dev:** We changed this guide on December 20, 2026: marked shell commands as shell instead of Python; corrected the oqs-provider settings and group name. It mentions helper files that aren't included here. Get them from the [original library](https://github.com/mukul975/Anthropic-Cybersecurity-Skills/tree/87435c9b130524649ac81fbc06a886d074600ba5/skills/performing-post-quantum-cryptography-migration), and review any script before you run it.
+> **Note from risks.dev:** We changed this guide on December 20, 2026: marked shell commands as shell instead of Python; corrected the oqs-provider settings and group name. It mentions helper files that aren't included here.
 
 ## When to Use
 

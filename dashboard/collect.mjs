@@ -24,6 +24,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { COMMIT } from "../scripts/fix-guides.mjs";
 import { SERVER_INFO } from "../src/mcp.js";
+import { TOOLS } from "../src/tools.js";
 import { render } from "./render.mjs";
 
 const SITE = "https://risks.dev";
@@ -84,7 +85,7 @@ const CHECKS = {
     const started = performance.now();
     const { tools } = await rpc("tools/list");
     const ms = Math.round(performance.now() - started);
-    expect(tools.length === 3, `expected 3 tools, found ${tools.length}`);
+    expect(tools.length === TOOLS.length, `expected ${TOOLS.length} tools, found ${tools.length}`);
     return `${tools.length} tools, ${ms} ms`;
   },
   "Search returns guides": async () => {
@@ -144,7 +145,7 @@ async function collectRegistry() {
 // from. Nothing is copied: changes need a review first, because guide text goes
 // straight into other people's AI apps.
 async function collectLibrary() {
-  const headers = { accept: "application/vnd.github+json", "user-agent": "risks-dev-dashboard" };
+  const headers = { accept: "application/vnd.github+json" };
   const guidesAt = async (ref) => {
     const { tree, truncated } = await getJson(`https://api.github.com/repos/${LIBRARY}/git/trees/${ref}?recursive=1`, { headers });
     if (truncated) throw new Error("GitHub sent an incomplete file list");

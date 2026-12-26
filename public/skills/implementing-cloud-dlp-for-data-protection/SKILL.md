@@ -20,16 +20,6 @@ tags:
 version: '1.0'
 author: mahipal
 license: Apache-2.0
-nist_ai_rmf:
-- MEASURE-2.7
-- MAP-5.1
-- MANAGE-2.4
-- MEASURE-2.8
-- MEASURE-2.9
-atlas_techniques:
-- AML.T0070
-- AML.T0066
-- AML.T0082
 nist_csf:
 - PR.IR-01
 - ID.AM-08
@@ -44,7 +34,7 @@ mitre_attack:
 
 # Implementing Cloud DLP for Data Protection
 
-> **Note from risks.dev:** We changed this guide on December 20, 2026: replaced cloud commands that don't exist with the current ones; replaced Google Cloud commands and options that don't exist with the current ones; corrected Microsoft Purview commands that used options and line endings PowerShell doesn't accept.
+> **Note from risks.dev:** We changed this guide on December 25, 2026: replaced cloud commands that don't exist with the current ones; replaced Google Cloud commands and options that don't exist with the current ones; corrected Microsoft Purview commands that used options and line endings PowerShell doesn't accept; removed MITRE ATLAS and NIST AI RMF IDs, because this guide isn't about AI.
 
 ## When to Use
 

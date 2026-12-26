@@ -44,7 +44,7 @@ mitre_attack:
 ---
 # Conducting GDPR Compliance Assessment
 
-> **Note from risks.dev:** This guide mentions helper files that aren't included here. Get them from the [original library](https://github.com/mukul975/Anthropic-Cybersecurity-Skills/tree/87435c9b130524649ac81fbc06a886d074600ba5/skills/conducting-gdpr-compliance-assessment), and review any script before you run it.
+> **Note from risks.dev:** This guide mentions helper files that aren't included here.
 
 > **Effective Date**: August 2026  
 > **Legal Basis**: EU Regulation 2016/679 (GDPR), UK GDPR as amended by Data Protection Act 2018 and Data (Use and Access) Act 2025 (ukpga/2025/18)  

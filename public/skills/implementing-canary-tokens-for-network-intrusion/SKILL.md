@@ -35,7 +35,7 @@ mitre_attack:
 
 # Implementing Canary Tokens for Network Intrusion Detection
 
-> **Note from risks.dev:** We changed this guide on December 20, 2026: marked shell commands as shell instead of Python. It mentions helper files that aren't included here. Get them from the [original library](https://github.com/mukul975/Anthropic-Cybersecurity-Skills/tree/87435c9b130524649ac81fbc06a886d074600ba5/skills/implementing-canary-tokens-for-network-intrusion), and review any script before you run it.
+> **Note from risks.dev:** We changed this guide on December 20, 2026: marked shell commands as shell instead of Python. It mentions helper files that aren't included here.
 
 ## When to Use
 

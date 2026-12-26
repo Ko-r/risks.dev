@@ -25,22 +25,12 @@ mitre_attack:
 version: 1.0.0
 author: mahipal
 license: Apache-2.0
-atlas_techniques:
-- AML.T0070
-- AML.T0066
-- AML.T0082
 d3fend_techniques:
 - Executable Denylisting
 - Execution Isolation
 - File Metadata Consistency Validation
 - Content Format Conversion
 - File Content Analysis
-nist_ai_rmf:
-- MEASURE-2.7
-- MAP-5.1
-- MANAGE-2.4
-- MANAGE-3.1
-- MEASURE-3.1
 nist_csf:
 - RS.MA-01
 - RS.MA-02
@@ -49,6 +39,8 @@ nist_csf:
 ---
 
 # Analyzing Security Logs with Splunk
+
+> **Note from risks.dev:** We changed this guide on December 25, 2026: removed MITRE ATLAS and NIST AI RMF IDs, because this guide isn't about AI.
 
 ## When to Use
 

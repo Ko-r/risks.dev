@@ -19,15 +19,6 @@ tags:
 version: 1.0.0
 author: mahipal
 license: Apache-2.0
-atlas_techniques:
-- AML.T0024
-- AML.T0056
-nist_ai_rmf:
-- GOVERN-1.1
-- MEASURE-2.7
-- MANAGE-3.1
-- MAP-5.1
-- MANAGE-2.4
 nist_csf:
 - PR.PS-01
 - PR.PS-02
@@ -41,6 +32,8 @@ mitre_attack:
 - T1048
 ---
 # Implementing Endpoint DLP Controls
+
+> **Note from risks.dev:** We changed this guide on December 25, 2026: removed MITRE ATLAS and NIST AI RMF IDs, because this guide isn't about AI.
 
 ## When to Use
 
