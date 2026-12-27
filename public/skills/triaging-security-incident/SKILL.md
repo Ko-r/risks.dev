@@ -33,6 +33,8 @@ nist_csf:
 
 # Triaging Security Incidents
 
+> **Note from risks.dev:** We changed this guide on December 26, 2026: corrected the incident categories, which NIST SP 800-61r3 doesn't define; updated the dwell time to the median that Mandiant reports; and said that TheHive is no longer open source.
+
 ## When to Use
 
 - A SIEM or EDR alert fires and requires human classification before escalation
@@ -45,7 +47,7 @@ nist_csf:
 ## Prerequisites
 
 - Access to SIEM platform (Splunk, Elastic, Microsoft Sentinel) with current alert data
-- Incident classification taxonomy aligned to NIST SP 800-61r3 categories
+- Incident classification taxonomy that your team has agreed on (NIST SP 800-61r3 says to group incidents by type, but doesn't set the types)
 - Predefined severity matrix mapping asset criticality to threat type
 - Contact roster for escalation paths (Tier 1 through Tier 3 and CIRT)
 - Asset inventory with business criticality ratings
@@ -76,7 +78,7 @@ Parent:       outlook.exe (PID 4812)
 
 ### Step 2: Classify the Incident Type
 
-Map the alert to a standard incident category per NIST SP 800-61r3:
+Map the alert to one of your team's incident types. This is a common set:
 
 | Category | Examples |
 |----------|----------|
@@ -151,7 +153,7 @@ If severity is P1 or P2, initiate immediate containment actions while awaiting f
 |------|------------|
 | **Triage** | Rapid assessment process to classify and prioritize security incidents based on severity and business impact |
 | **PICERL** | SANS incident response framework: Preparation, Identification, Containment, Eradication, Recovery, Lessons Learned |
-| **Dwell Time** | Duration between initial compromise and detection; average is 10 days per Mandiant M-Trends 2025 |
+| **Dwell Time** | Duration between initial compromise and detection; the worldwide median was 14 days in 2025, per Mandiant M-Trends 2026 |
 | **True Positive Rate** | Percentage of alerts from a detection rule that represent genuine security incidents |
 | **Crown Jewel Assets** | Systems and data critical to business operations whose compromise would cause severe organizational impact |
 | **Alert Fatigue** | Degraded analyst performance caused by high volumes of low-fidelity or false-positive alerts |
@@ -161,7 +163,7 @@ If severity is P1 or P2, initiate immediate containment actions while awaiting f
 
 - **Splunk Enterprise Security**: SIEM platform for alert aggregation, correlation, and triage workflow management
 - **CrowdStrike Falcon**: EDR platform providing endpoint telemetry, detection, and one-click host containment
-- **TheHive**: Open-source incident response platform for case management, task tracking, and team collaboration
+- **TheHive**: Incident response platform for case management, task tracking, and team collaboration (no longer open source: paid plans, and a free Community edition for non-commercial use)
 - **MISP**: Threat intelligence sharing platform for IOC enrichment during triage
 - **Cortex XSOAR**: SOAR platform for automating enrichment playbooks and triage decision trees
 
@@ -195,7 +197,7 @@ Triage Analyst:  [Name]
 Time to Triage:  [minutes from alert to classification]
 
 CLASSIFICATION
-Type:            [NIST category]
+Type:            [incident type from Step 2]
 Severity:        [P1-P4] - [Critical/High/Medium/Low]
 Confidence:      [High/Medium/Low]
 MITRE ATT&CK:   [Technique ID and name]

@@ -31,6 +31,8 @@ nist_csf:
 
 # Building Incident Response Playbooks
 
+> **Note from risks.dev:** We changed this guide on December 26, 2026: corrected the DNS block step, whose line stops BIND from loading its settings, and said that TheHive is no longer open source.
+
 ## When to Use
 
 - Establishing or maturing an incident response program from scratch
@@ -164,8 +166,8 @@ CONTAINMENT - Endpoint Isolation via CrowdStrike:
 
 CONTAINMENT - Block C2 Domain at DNS:
 1. SSH to DNS server: ssh admin@dns-primary.corp.local
-2. Add to block zone: echo "zone evil.com { type master; file /etc/bind/db.sinkhole; };" >> /etc/bind/named.conf.local
-3. Reload DNS: rndc reload
+2. Add to block zone: echo 'zone "evil.com" { type master; file "/etc/bind/db.sinkhole"; };' >> /etc/bind/named.conf.local
+3. Check the settings, then reload DNS: named-checkconf && rndc reload
 4. Verify: dig @dns-primary evil.com (should resolve to sinkhole IP 10.0.0.99)
 5. Document blocked domain in incident ticket
 ```
@@ -205,7 +207,7 @@ Validate the playbook through exercises and maintain currency:
 
 - **Cortex XSOAR**: SOAR platform with visual playbook editor, 700+ integrations, and collaborative War Room
 - **Splunk SOAR**: SOAR platform integrated with Splunk ES, drag-and-drop playbook builder with 2,800+ automated actions
-- **TheHive**: Open-source incident response platform with case templates that function as playbook frameworks
+- **TheHive**: Incident response platform with case templates that function as playbook frameworks (no longer open source: paid plans, and a free Community edition for non-commercial use)
 - **Confluence / GitLab Wiki**: Documentation platforms for maintaining human-readable playbook documents with version control
 - **Tines**: No-code security automation platform for building playbook workflows without programming
 

@@ -55,6 +55,8 @@ nist_csf:
 
 # Performing Ransomware Response
 
+> **Note from risks.dev:** We changed this guide on December 26, 2026: corrected the LockBit sanctions line, because the US has sanctioned LockBit's leader and affiliates; a backup rule for domain controllers that was the wrong way round; when CISA does say to power systems off; and the file names in the LockBit example.
+
 ## When to Use
 
 - Ransomware has been detected executing or file encryption is actively occurring
@@ -90,8 +92,8 @@ Validate that the incident is ransomware and determine the variant:
 Ransomware Identification:
 ━━━━━━━━━━━━━━━━━━━━━━━━━
 Variant:          LockBit 3.0 (Black)
-Extension:        .lockbit3
-Ransom Note:      README-LOCKBIT.txt
+Extension:        .HLJkNskOq (differs between attacks)
+Ransom Note:      HLJkNskOq.README.txt
 Tor Site:         lockbit[redacted].onion
 Deployment:       Group Policy Object pushing ransomware.exe to all domain-joined systems
 Initial Access:   VPN credential compromise (no MFA)
@@ -108,7 +110,7 @@ Stop ransomware propagation before assessing damage:
 - **Priority 3**: Disable the compromised accounts used for deployment
 - **Priority 4**: Block lateral movement protocols (SMB TCP/445, RDP TCP/3389, WinRM TCP/5985-5986)
 - **Priority 5**: Preserve at least one encrypted system live (do not power off) for memory forensics
-- **Do NOT**: Shut down encrypted systems; keep them powered on to preserve encryption keys in memory
+- **Do NOT**: Shut down encrypted systems that you can disconnect; keep them powered on to preserve encryption keys in memory. If you can't get a system off the network any other way, [CISA says](https://www.cisa.gov/stopransomware/ransomware-guide) to power it down to stop the spread, although this loses what is in memory
 
 ### Step 3: Assess Damage and Scope
 
@@ -119,7 +121,7 @@ Quantify the impact to inform recovery and business decisions:
 - Verify backup integrity: check that backups were not encrypted, deleted, or corrupted
 - Assess whether data exfiltration occurred (check for rclone, WinSCP, MEGA, cloud storage activity)
 - Determine the ransom demand amount and payment deadline
-- Check OFAC sanctions lists to verify the ransomware group is not a sanctioned entity (paying is legally risky)
+- Check OFAC sanctions lists for the ransomware group and for its known members and affiliates (paying is legally risky)
 
 ```
 Impact Assessment:
@@ -129,7 +131,7 @@ Domain Controllers:     2 of 3 encrypted
 Backup Status:          Veeam repository intact (offline copy verified clean)
 Data Exfiltration:      Confirmed - 47GB to MEGA (file listing under analysis)
 Ransom Demand:          $2.5M in Bitcoin (72-hour deadline)
-OFAC Screening:         LockBit - not currently sanctioned entity (verify with counsel)
+OFAC Screening:         MATCH - OFAC sanctioned LockBit's leader and affiliates in 2024 (don't pay, ask counsel)
 ```
 
 ### Step 4: Recovery Decision Matrix
@@ -149,7 +151,7 @@ Implement the chosen recovery strategy:
 
 **If restoring from backup:**
 1. Build a clean isolated network segment for recovery operations
-2. Rebuild domain controllers first from clean media (do NOT restore DC backups older than the dwell time)
+2. Rebuild domain controllers first from clean media (do NOT restore DC backups made during the dwell time)
 3. Reset ALL user and service account passwords before joining any system to the new domain
 4. Restore servers in priority order: authentication, DNS, DHCP, then business-critical applications
 5. Restore workstations via reimaging, not file-level restore
@@ -191,7 +193,7 @@ Implement controls to prevent recurrence:
 - **NoMoreRansom.org**: Europol-backed project providing free decryption tools for certain ransomware families
 - **Veeam / Commvault**: Enterprise backup platforms with immutable repository and instant VM recovery capabilities
 - **KAPE**: Rapid forensic triage collection from encrypted systems to determine initial access and dwell time
-- **Cado Response**: Cloud-native forensics platform for investigating ransomware that affects cloud infrastructure
+- **Darktrace / Forensic Acquisition & Investigation** (formerly Cado Response): Cloud-native forensics platform for investigating ransomware that affects cloud infrastructure
 
 ## Common Scenarios
 

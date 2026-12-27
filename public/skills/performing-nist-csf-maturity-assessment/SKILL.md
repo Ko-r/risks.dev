@@ -1,6 +1,6 @@
 ---
 name: performing-nist-csf-maturity-assessment
-description: Conduct a NIST Cybersecurity Framework (CSF) 2.0 maturity assessment across the six core Functions (Govern, Identify, Protect, Detect, Respond, Recover), scoring organizational posture against the four Implementation Tiers (Partial, Risk-Informed, Repeatable, Adaptive) and producing an improvement roadmap. Use when benchmarking an organization's cybersecurity program maturity or preparing a CSF-based gap analysis and remediation plan.
+description: Conduct a NIST Cybersecurity Framework (CSF) 2.0 maturity assessment across the six core Functions (Govern, Identify, Protect, Detect, Respond, Recover), scoring organizational posture against the four CSF Tiers, which CSF 1.1 called Implementation Tiers (Partial, Risk Informed, Repeatable, Adaptive), and producing an improvement roadmap. Use when benchmarking an organization's cybersecurity program maturity or preparing a CSF-based gap analysis and remediation plan.
 domain: cybersecurity
 subdomain: compliance-governance
 tags:
@@ -26,8 +26,10 @@ mitre_attack:
 ---
 # Performing NIST CSF Maturity Assessment
 
+> **Note from risks.dev:** We changed this guide on December 26, 2026: replaced a scoring step for Subcategories, which NIST advises against, used the CSF 2.0 names for the Tiers, and corrected two links that didn't lead to NIST's framework and tool.
+
 ## Overview
-The NIST Cybersecurity Framework (CSF) 2.0, released in February 2024, provides a comprehensive taxonomy for managing cybersecurity risk through six core Functions: Govern, Identify, Protect, Detect, Respond, and Recover. This skill covers conducting a maturity assessment against the CSF, using the four Implementation Tiers (Partial, Risk-Informed, Repeatable, Adaptive) to measure organizational cybersecurity posture and create improvement roadmaps.
+The NIST Cybersecurity Framework (CSF) 2.0, released in February 2024, provides a comprehensive taxonomy for managing cybersecurity risk through six core Functions: Govern, Identify, Protect, Detect, Respond, and Recover. This skill covers conducting a maturity assessment against the CSF, using the four CSF Tiers (Partial, Risk Informed, Repeatable, Adaptive) to measure organizational cybersecurity posture and create improvement roadmaps.
 
 
 ## When to Use
@@ -64,11 +66,11 @@ The NIST Cybersecurity Framework (CSF) 2.0, released in February 2024, provides 
 - GV.OV: Oversight
 - GV.SC: Cybersecurity Supply Chain Risk Management
 
-### Implementation Tiers
+### CSF Tiers
 | Tier | Name | Description |
 |------|------|-------------|
 | Tier 1 | Partial | Ad hoc, reactive; limited awareness of cybersecurity risk |
-| Tier 2 | Risk-Informed | Risk-aware but not organization-wide; approved but may not be policy |
+| Tier 2 | Risk Informed | Risk-aware but not organization-wide; approved but may not be policy |
 | Tier 3 | Repeatable | Formal policies; consistently implemented; regularly updated |
 | Tier 4 | Adaptive | Continuous improvement; real-time risk response; lessons learned integrated |
 
@@ -82,8 +84,8 @@ The NIST Cybersecurity Framework (CSF) 2.0, released in February 2024, provides 
 5. Select assessment methodology (self-assessment, facilitated, third-party)
 
 ### Phase 2: Current State Assessment (Weeks 3-6)
-1. Assess each CSF Category and Subcategory against Implementation Tiers
-2. For each subcategory, evaluate:
+1. Assess each CSF Category against the CSF Tiers. [NIST says](https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.1302.pdf) that Tiers for the whole organization, a Function or a Category show more than Tiers for each Subcategory
+2. For each Category, evaluate:
    - Policy/documentation maturity
    - Implementation completeness
    - Automation level
@@ -135,7 +137,8 @@ The NIST Cybersecurity Framework (CSF) 2.0, released in February 2024, provides 
 - Not aligning CSF assessment with existing compliance requirements (ISO 27001, SOC 2)
 
 ## References
-- NIST CSF 2.0: https://csf.tools/reference/nist-cybersecurity-framework/v2-0/
+- NIST CSF 2.0: https://nvlpubs.nist.gov/nistpubs/CSWP/NIST.CSWP.29.pdf
+- CSF 2.0 with links between its parts, on a site that isn't NIST's: https://csf.tools/reference/nist-cybersecurity-framework/v2-0/
 - NIST SP 800-53 Rev 5 (control catalog that maps to CSF)
 - NIST CSF 2.0 Quick Start Guides
-- CSF 2.0 Reference Tool: https://csrc.nist.gov/projects/cybersecurity-framework
+- CSF 2.0 Reference Tool: https://csrc.nist.gov/Projects/cybersecurity-framework/Filters#/csf/filters

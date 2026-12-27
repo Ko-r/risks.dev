@@ -29,6 +29,7 @@ mitre_attack:
 
 # Analyzing Kubernetes Audit Logs
 
+> **Note from risks.dev:** We changed this guide on December 26, 2026: corrected the example that looks for shells into pods, which could never match, and added watch requests to the one for secrets.
 
 ## When to Use
 
@@ -56,10 +57,14 @@ with open("/var/log/kubernetes/audit.log") as f:
     for line in f:
         event = json.loads(line)
         verb = event.get("verb")
-        resource = event.get("objectRef", {}).get("resource")
+        ref = event.get("objectRef", {})
+        resource = ref.get("resource")
+        subresource = ref.get("subresource")
         user = event.get("user", {}).get("username")
-        if verb == "create" and resource == "pods/exec":
-            print(f"Pod exec by {user}")
+        # The log has resource "pods" and subresource "exec" or "attach". Current kubectl
+        # versions connect with a WebSocket, logged as "get". Older ones are logged as "create".
+        if resource == "pods" and subresource in ("exec", "attach") and verb in ("get", "create"):
+            print(f"Pod {subresource} by {user}")
 ```
 
 Key events to detect:
@@ -73,6 +78,6 @@ Key events to detect:
 
 ```python
 # Detect secret enumeration
-if verb in ("get", "list") and resource == "secrets":
+if verb in ("get", "list", "watch") and resource == "secrets":
     print(f"Secret access: {user} -> {event['objectRef'].get('name')}")
 ```

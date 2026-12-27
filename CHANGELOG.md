@@ -2,6 +2,13 @@
 
 What changed for people who use [risks.dev](https://risks.dev), newest first.
 
+## 0.6.0 (December 26, 2026)
+
+- **Changed:** search understands everyday words and typing mistakes. "scam" finds the phishing guides, and "ransomeware" the ransomware ones. Exact terms such as "known exploited vulnerabilities" still find the guide that has them word for word.
+- **Changed:** searches need about a tenth of the computing time they did.
+- **Fixed:** mistakes in the 20 featured guides, each read from start to end against the makers' own documentation. The most serious were an [AWS policy](https://risks.dev/wiki/guides/securing-aws-iam-permissions) that would have blocked every role and workload, [Docker settings](https://risks.dev/wiki/guides/hardening-docker-containers-for-production) that stop Docker from starting, [SSH settings](https://risks.dev/wiki/guides/hardening-linux-endpoint-with-cis-benchmark) that a Linux server ignores, a line in the [ransomware guide](https://risks.dev/wiki/guides/performing-ransomware-response) that said LockBit isn't sanctioned, and a [Kubernetes check](https://risks.dev/wiki/guides/analyzing-kubernetes-audit-logs) that could never find a shell into a pod.
+- **Changed:** the control numbers in the CIS guides for [Windows](https://risks.dev/wiki/guides/hardening-windows-endpoint-with-cis-benchmark), [Linux](https://risks.dev/wiki/guides/hardening-linux-endpoint-with-cis-benchmark) and [Docker](https://risks.dev/wiki/guides/hardening-docker-containers-for-production) match current benchmarks, and each guide says which one.
+
 ## 0.5.0 (December 26, 2026)
 
 - **Added:** four guides made from other open projects:

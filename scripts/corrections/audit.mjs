@@ -199,8 +199,9 @@ with open('/cases/case-2024-001/analysis/mftecmd.csv', encoding='utf-8-sig', new
 `],
   ],
   "building-detection-rules-with-sigma": ["corrected the Sigma installs, imports and test command",
-    ["# Install pySigma and validators\npip install pySigma pySigma-validators-sigmaHQ\n",
-     "# Install the sigma command, the validators and the backends used below\npip install sigma-cli pySigma-validators-sigmaHQ pySigma-backend-splunk pySigma-backend-elasticsearch pySigma-backend-kusto\n"],
+    // The Kusto backend has its own install in Step 3. Next to a current sigma-cli, pip picks an old one that breaks the sigma command.
+    (text) => text.replace(/# Install (?:pySigma and validators|the sigma command, the validators and the backends used below)\npip install (?:pySigma|sigma-cli) pySigma-validators-sigmaHQ[^\n]*\n/,
+      "# Install the sigma command, the validators and the Splunk and Elastic backends\npip install sigma-cli pySigma-validators-sigmaHQ pySigma-backend-splunk pySigma-backend-elasticsearch\n"),
     ["from sigma.validators.core import SigmaValidator\n", "from sigma.plugins import InstalledSigmaPlugins\nfrom sigma.validation import SigmaValidator\n"],
     ["validator = SigmaValidator()\n", "validator = SigmaValidator(InstalledSigmaPlugins.autodiscover().validators.values())\n"],
     ["{issue.severity}: {issue.message}", "{issue.severity.name}: {issue}"],

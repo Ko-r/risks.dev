@@ -31,7 +31,7 @@
 <p class="lead">Hardens Dockerfiles, images, and per-container runtime settings against the CIS Docker Benchmark v1.8.0: non-root users, dropped capabilities, read-only root filesystem, seccomp and AppArmor profiles, and minimal multi-stage builds, validated with docker-bench-security, Hadolint, and Dockle. Use when preparing a container or Dockerfile for production, or auditing images and runtime flags against CIS Docker controls. Keywords: Dockerfile, USER, --cap-drop, read-only rootfs, seccomp, AppArmor, multi-stage, Hadolint, Dockle. Do not use for the Docker daemon's own configuration - use hardening-docker-daemon-configuration.</p>
 <details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-core-concepts">Core Concepts</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-validation-commands">Validation Commands</a></li><li><a href="#s-key-security-controls">Key Security Controls</a></li><li><a href="#s-references">References</a></li></ul></details>
 <blockquote>
-<p><strong>Note from risks.dev:</strong> We changed this guide on December 19, 2026: corrected the example Dockerfile and health check so the container can start; marked Docker Content Trust as being retired.</p>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 26, 2026: corrected the example Dockerfile and health check so the container can start; marked Docker Content Trust as being retired; corrected daemon settings that stop Docker from starting, because they name files that nothing creates; moved the example to a base image that still gets updates; replaced an outdated Docker Bench image; and matched the control numbers to benchmark 1.8.0.</p>
 </blockquote>
 <h2 id="s-overview">Overview</h2>
 <p>Hardening Docker containers for production involves applying security best practices aligned with CIS Docker Benchmark v1.8.0 to minimize attack surface, prevent privilege escalation, and enforce least-privilege principles across Docker daemon, images, containers, and runtime configurations.</p>
@@ -73,8 +73,8 @@
 <h2 id="s-workflow">Workflow</h2>
 <h3 id="s-step-1-harden-the-dockerfile">Step 1: Harden the Dockerfile</h3>
 <pre tabindex="0"><code># Use specific digest for reproducibility
-# Python must match the final image: Debian 12 distroless has 3.11
-FROM python:3.11-slim-bookworm@sha256:abc123... AS builder
+# Python must match the final image: Debian 13 distroless has 3.13
+FROM python:3.13-slim-trixie@sha256:abc123... AS builder
 
 WORKDIR /app
 COPY requirements.txt .
@@ -83,7 +83,7 @@ RUN pip install --no-cache-dir --target /app/deps -r requirements.txt
 COPY app.py .
 
 # Production stage - minimal image
-FROM gcr.io/distroless/python3-debian12
+FROM gcr.io/distroless/python3-debian13
 
 # Copy only necessary artifacts
 COPY --from=builder /app /app
@@ -94,7 +94,7 @@ ENV PYTHONPATH=/app/deps
 # Run as a non-root user
 USER 65534:65534
 
-# Set read-only filesystem expectation
+# Link the image to its source code
 LABEL org.opencontainers.image.source=&quot;https://github.com/org/app&quot;
 
 # Distroless images have no shell or curl, so check health with Python
@@ -102,6 +102,7 @@ HEALTHCHECK --interval=30s --timeout=10s --retries=3 CMD [&quot;python3&quot;, &
 
 ENTRYPOINT [&quot;python3&quot;, &quot;app.py&quot;]</code></pre>
 <h3 id="s-step-2-harden-docker-daemon-configuration">Step 2: Harden Docker Daemon Configuration</h3>
+<p>The five <code>tls</code> lines protect a daemon that listens on a network address. Docker won&#39;t start with them until those certificate files exist, so <a href="https://docs.docker.com/engine/security/protect-access/" rel="nofollow noopener">make them first</a>, or leave the lines out if you only use the local socket. You don&#39;t need a setting for seccomp: Docker uses its own default profile unless you turn it off.</p>
 <pre tabindex="0"><code>{
   &quot;icc&quot;: false,
   &quot;log-driver&quot;: &quot;json-file&quot;,
@@ -124,7 +125,6 @@ ENTRYPOINT [&quot;python3&quot;, &quot;app.py&quot;]</code></pre>
       &quot;Soft&quot;: 1024
     }
   },
-  &quot;seccomp-profile&quot;: &quot;/etc/docker/seccomp-default.json&quot;,
   &quot;tls&quot;: true,
   &quot;tlscacert&quot;: &quot;/etc/docker/tls/ca.pem&quot;,
   &quot;tlscert&quot;: &quot;/etc/docker/tls/server-cert.pem&quot;,
@@ -132,7 +132,9 @@ ENTRYPOINT [&quot;python3&quot;, &quot;app.py&quot;]</code></pre>
   &quot;tlsverify&quot;: true
 }</code></pre>
 <h3 id="s-step-3-harden-container-runtime">Step 3: Harden Container Runtime</h3>
-<pre tabindex="0"><code>docker run -d \
+<pre tabindex="0"><code>docker network create custom-bridge
+
+docker run -d \
   --name production-app \
   --read-only \
   --tmpfs /tmp:rw,noexec,nosuid,size=100m \
@@ -140,7 +142,6 @@ ENTRYPOINT [&quot;python3&quot;, &quot;app.py&quot;]</code></pre>
   --cap-drop ALL \
   --cap-add NET_BIND_SERVICE \
   --security-opt no-new-privileges:true \
-  --security-opt seccomp=/etc/docker/seccomp-default.json \
   --security-opt apparmor=docker-default \
   --pids-limit 100 \
   --memory 512m \
@@ -164,6 +165,7 @@ docker trust inspect --pretty myregistry.com/myapp:v1.0.0</code></pre>
 <pre tabindex="0"><code># Add audit rules for Docker files and directories
 cat &gt;&gt; /etc/audit/rules.d/docker.rules &lt;&lt; 'EOF'
 -w /usr/bin/docker -k docker
+-w /usr/bin/dockerd -k docker
 -w /var/lib/docker -k docker
 -w /etc/docker -k docker
 -w /lib/systemd/system/docker.service -k docker
@@ -176,7 +178,9 @@ EOF
 
 systemctl restart auditd</code></pre>
 <h2 id="s-validation-commands">Validation Commands</h2>
-<pre tabindex="0"><code># Run Docker Bench Security
+<pre tabindex="0"><code># Run Docker Bench Security. Build it yourself, because the image on Docker Hub is out of date
+git clone https://github.com/docker/docker-bench-security.git
+docker build --no-cache -t docker-bench-security docker-bench-security
 docker run --rm --net host --pid host \
   --userns host --cap-add audit_control \
   -e DOCKER_CONTENT_TRUST=$DOCKER_CONTENT_TRUST \
@@ -186,7 +190,8 @@ docker run --rm --net host --pid host \
   -v /usr/lib/systemd:/usr/lib/systemd:ro \
   -v /var/lib:/var/lib:ro \
   -v /var/run/docker.sock:/var/run/docker.sock:ro \
-  docker/docker-bench-security
+  --label docker_bench_security \
+  docker-bench-security
 
 # Lint Dockerfile
 hadolint Dockerfile
@@ -194,7 +199,7 @@ hadolint Dockerfile
 # Lint built image
 dockle myapp:latest
 
-# Verify no containers running as root
+# Verify no containers running as root (an empty value, 0 or root means root)
 docker ps -q | xargs docker inspect --format '{{.Id}}: User={{.Config.User}}'</code></pre>
 <h2 id="s-key-security-controls">Key Security Controls</h2>
 <div class="table" tabindex="0"><table>
@@ -213,22 +218,22 @@ docker ps -q | xargs docker inspect --format '{{.Id}}: User={{.Config.User}}'</c
 <tr>
 <td>Read-only rootfs</td>
 <td>--read-only flag</td>
-<td>5.12</td>
+<td>5.13</td>
 </tr>
 <tr>
 <td>Drop capabilities</td>
 <td>--cap-drop ALL</td>
-<td>5.3</td>
+<td>5.4</td>
 </tr>
 <tr>
 <td>Resource limits</td>
 <td>--memory, --cpus, --pids-limit</td>
-<td>5.10</td>
+<td>5.11, 5.12, 5.29</td>
 </tr>
 <tr>
 <td>No new privileges</td>
 <td>--security-opt no-new-privileges</td>
-<td>5.25</td>
+<td>5.26</td>
 </tr>
 <tr>
 <td>Content trust</td>
@@ -238,7 +243,7 @@ docker ps -q | xargs docker inspect --format '{{.Id}}: User={{.Config.User}}'</c
 <tr>
 <td>TLS for daemon</td>
 <td>daemon.json TLS config</td>
-<td>2.6</td>
+<td>2.8</td>
 </tr>
 <tr>
 <td>Audit logging</td>

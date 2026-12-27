@@ -28,8 +28,11 @@
 <article class="wrap prose wiki">
 <nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/compliance-governance">Compliance governance</a></nav>
 <h1>Performing SOC 2 Type II Audit Preparation</h1>
-<p class="lead">Automates SOC 2 Type II audit preparation including gap assessment against AICPA Trust Services Criteria (CC1-CC9), evidence collection from cloud providers and identity systems, control testing validation, remediation tracking, and continuous compliance monitoring. Covers all five TSC categories (Security, Availability, Processing Integrity, Confidentiality, Privacy) with automated evidence gathering from AWS, Azure, GCP, Okta, GitHub, and Jira. Use when preparing for or maintaining SOC 2 Type II certification.</p>
+<p class="lead">Automates SOC 2 Type II audit preparation including gap assessment against AICPA Trust Services Criteria (CC1-CC9), evidence collection from cloud providers and identity systems, control testing validation, remediation tracking, and continuous compliance monitoring. Covers all five TSC categories (Security, Availability, Processing Integrity, Confidentiality, Privacy) with automated evidence gathering from AWS, Azure, GCP, Okta, GitHub, and Jira. Use when preparing for or renewing a SOC 2 Type II report, which people often call a certification.</p>
 <details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-instructions">Instructions</a></li><li><a href="#s-examples">Examples</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 26, 2026: corrected the evidence code, which read only the first page of users, pull requests and incidents; an access review that missed accounts nobody had ever used and flagged ones whose keys were in use; an old PagerDuty address; and the criteria for logs, vulnerability scans and incident response.</p>
+</blockquote>
 <h2 id="s-when-to-use">When to Use</h2>
 <ul>
 <li>When preparing for a SOC 2 Type II audit engagement with a CPA firm</li>
@@ -124,8 +127,8 @@ gap_assessment = {
 # CC6 Evidence: AWS IAM access controls
 iam = boto3.client(&quot;iam&quot;)
 
-# Collect MFA status for all IAM users
-users = iam.list_users()[&quot;Users&quot;]
+# Collect MFA status for all IAM users (a single list_users call returns 100 at most)
+users = iam.get_paginator(&quot;list_users&quot;).paginate().build_full_result()[&quot;Users&quot;]
 mfa_evidence = []
 for user in users:
     mfa_devices = iam.list_mfa_devices(UserName=user[&quot;UserName&quot;])
@@ -154,17 +157,28 @@ for trail in trails:
 # CC8 Evidence: Change management - verify all production changes
 # had tickets, approvals, and testing before deployment
 headers = {&quot;Authorization&quot;: f&quot;token {github_token}&quot;}
-prs = requests.get(
+
+def get_all(url, params=None):
+    &quot;&quot;&quot;GitHub returns 100 items per page at most, so read every page.&quot;&quot;&quot;
+    items = []
+    while url:
+        response = requests.get(url, params=params, headers=headers, timeout=30)
+        response.raise_for_status()
+        items += response.json()
+        url, params = response.links.get(&quot;next&quot;, {}).get(&quot;url&quot;), None
+    return items
+
+prs = get_all(
     &quot;https://api.github.com/repos/org/repo/pulls&quot;,
-    params={&quot;state&quot;: &quot;closed&quot;, &quot;base&quot;: &quot;main&quot;, &quot;per_page&quot;: 100},
-    headers=headers,
-).json()
+    {&quot;state&quot;: &quot;closed&quot;, &quot;base&quot;: &quot;main&quot;, &quot;per_page&quot;: 100},
+)
 
 change_evidence = []
 for pr in prs:
-    if not pr.get(&quot;merged_at&quot;):
+    # Keep what was merged in the audit period
+    if not &quot;2025-04-01&quot; &lt;= (pr.get(&quot;merged_at&quot;) or &quot;&quot;) &lt; &quot;2026-04-01&quot;:
         continue
-    reviews = requests.get(pr[&quot;url&quot;] + &quot;/reviews&quot;, headers=headers).json()
+    reviews = get_all(pr[&quot;url&quot;] + &quot;/reviews&quot;, {&quot;per_page&quot;: 100})
     approved = any(r[&quot;state&quot;] == &quot;APPROVED&quot; for r in reviews)
     change_evidence.append({
         &quot;pr_number&quot;: pr[&quot;number&quot;],
@@ -181,8 +195,8 @@ exceptions = [c for c in change_evidence if not c[&quot;approved&quot;]]</code><
 checks = [
     {&quot;control&quot;: &quot;CC6.1&quot;, &quot;check&quot;: &quot;All IAM users have MFA enabled&quot;},
     {&quot;control&quot;: &quot;CC6.6&quot;, &quot;check&quot;: &quot;No public S3 buckets&quot;},
-    {&quot;control&quot;: &quot;CC7.1&quot;, &quot;check&quot;: &quot;CloudTrail logging enabled&quot;},
-    {&quot;control&quot;: &quot;CC7.2&quot;, &quot;check&quot;: &quot;GuardDuty findings under threshold&quot;},
+    {&quot;control&quot;: &quot;CC7.1&quot;, &quot;check&quot;: &quot;Vulnerability scans ran on schedule&quot;},
+    {&quot;control&quot;: &quot;CC7.2&quot;, &quot;check&quot;: &quot;CloudTrail logging enabled, GuardDuty findings under threshold&quot;},
     {&quot;control&quot;: &quot;CC8.1&quot;, &quot;check&quot;: &quot;All PRs have required reviews&quot;},
 ]
 
@@ -209,9 +223,10 @@ for check in checks:
             &quot;CC6.3&quot;: [&quot;offboarding_tickets.csv&quot;, &quot;terminated_user_audit.csv&quot;],
         },
         &quot;CC7_System_Operations&quot;: {
-            &quot;CC7.1&quot;: [&quot;cloudtrail_config.json&quot;, &quot;siem_dashboard.png&quot;],
-            &quot;CC7.2&quot;: [&quot;guardduty_findings_summary.csv&quot;],
-            &quot;CC7.3&quot;: [&quot;vulnerability_scan_reports/&quot;],
+            &quot;CC7.1&quot;: [&quot;vulnerability_scan_reports/&quot;],
+            &quot;CC7.2&quot;: [&quot;cloudtrail_config.json&quot;, &quot;siem_dashboard.png&quot;, &quot;guardduty_findings_summary.csv&quot;],
+            &quot;CC7.3&quot;: [&quot;incident_evaluations.csv&quot;],
+            &quot;CC7.4&quot;: [&quot;incident_response_records.csv&quot;],
         },
         &quot;CC8_Change_Management&quot;: {
             &quot;CC8.1&quot;: [&quot;merged_prs_with_approvals.csv&quot;],
@@ -221,24 +236,30 @@ for check in checks:
 <h2 id="s-examples">Examples</h2>
 <h3 id="s-automated-access-review-for-cc6-2">Automated Access Review for CC6.2</h3>
 <pre tabindex="0"><code>import boto3
-from datetime import datetime, timedelta
+import csv
+import io
+import time
+from datetime import datetime, timedelta, timezone
 
 iam = boto3.client(&quot;iam&quot;)
 
-# Find users with no activity in 90 days
-inactive_threshold = datetime.utcnow() - timedelta(days=90)
+# AWS has no report to give until you ask for one
+while iam.generate_credential_report()[&quot;State&quot;] != &quot;COMPLETE&quot;:
+    time.sleep(2)
 report = iam.get_credential_report()[&quot;Content&quot;].decode()
 
+# Find users whose password and access keys weren't used in 90 days
+inactive_threshold = datetime.now(timezone.utc) - timedelta(days=90)
+used_columns = [&quot;password_last_used&quot;, &quot;access_key_1_last_used_date&quot;, &quot;access_key_2_last_used_date&quot;]
+
 inactive_users = []
-for line in report.strip().split(&quot;\n&quot;)[1:]:
-    fields = line.split(&quot;,&quot;)
-    username = fields[0]
-    last_used = fields[4]
-    if last_used not in (&quot;N/A&quot;, &quot;no_information&quot;):
-        last_date = datetime.strptime(last_used, &quot;%Y-%m-%dT%H:%M:%S+00:00&quot;)
-        if last_date &lt; inactive_threshold:
-            inactive_users.append({&quot;user&quot;: username, &quot;last_active&quot;: last_used})</code></pre>
-<h3 id="s-vulnerability-management-evidence-for-cc7-2">Vulnerability Management Evidence for CC7.2</h3>
+for row in csv.DictReader(io.StringIO(report)):
+    # Someone who never signed in counts from the day the account was made
+    dates = [row[&quot;user_creation_time&quot;]] + [row[column] for column in used_columns]
+    last_active = max(datetime.fromisoformat(date) for date in dates if date[:1].isdigit())
+    if last_active &lt; inactive_threshold:
+        inactive_users.append({&quot;user&quot;: row[&quot;user&quot;], &quot;last_active&quot;: last_active.isoformat()})</code></pre>
+<h3 id="s-vulnerability-management-evidence-for-cc7-1">Vulnerability Management Evidence for CC7.1</h3>
 <pre tabindex="0"><code>import requests
 
 headers = {&quot;Authorization&quot;: f&quot;Bearer {scanner_token}&quot;}
@@ -256,15 +277,26 @@ for scan in scans:
     ).json()
     vuln_evidence[&quot;critical_findings&quot;] += len([f for f in findings if f[&quot;severity&quot;] == &quot;critical&quot;])
     vuln_evidence[&quot;high_findings&quot;] += len([f for f in findings if f[&quot;severity&quot;] == &quot;high&quot;])</code></pre>
-<h3 id="s-incident-response-evidence-for-cc7-3">Incident Response Evidence for CC7.3</h3>
-<pre tabindex="0"><code>incidents = requests.get(
-    &quot;https://pagerduty.com/api/v1/incidents&quot;,
-    params={&quot;since&quot;: &quot;2025-04-01&quot;, &quot;until&quot;: &quot;2026-03-31&quot;},
-    headers={&quot;Authorization&quot;: f&quot;Token token={pd_token}&quot;},
-).json()
+<h3 id="s-incident-response-evidence-for-cc7-3-and-cc7-4">Incident Response Evidence for CC7.3 and CC7.4</h3>
+<pre tabindex="0"><code># PagerDuty gives 6 months per request and 100 incidents per page at most
+quarters = [&quot;2025-04-01&quot;, &quot;2025-07-01&quot;, &quot;2025-10-01&quot;, &quot;2026-01-01&quot;, &quot;2026-04-01&quot;]
+incidents = []
+for since, until in zip(quarters, quarters[1:]):
+    more = True
+    offset = 0
+    while more:
+        page = requests.get(
+            &quot;https://api.pagerduty.com/incidents&quot;,
+            params={&quot;since&quot;: since, &quot;until&quot;: until, &quot;limit&quot;: 100, &quot;offset&quot;: offset},
+            headers={&quot;Authorization&quot;: f&quot;Token token={pd_token}&quot;},
+            timeout=30,
+        ).json()
+        incidents += page[&quot;incidents&quot;]
+        more = page[&quot;more&quot;]
+        offset += 100
 
 ir_evidence = {
-    &quot;total_incidents&quot;: len(incidents[&quot;incidents&quot;]),
+    &quot;total_incidents&quot;: len(incidents),
     &quot;incidents&quot;: [
         {
             &quot;id&quot;: inc[&quot;id&quot;],
@@ -273,7 +305,7 @@ ir_evidence = {
             &quot;created&quot;: inc[&quot;created_at&quot;],
             &quot;resolved&quot;: inc.get(&quot;last_status_change_at&quot;),
         }
-        for inc in incidents[&quot;incidents&quot;]
+        for inc in incidents
     ],
 }</code></pre>
 

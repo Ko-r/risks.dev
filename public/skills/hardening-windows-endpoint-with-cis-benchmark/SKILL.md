@@ -27,6 +27,8 @@ mitre_attack:
 ---
 # Hardening Windows Endpoint with CIS Benchmark
 
+> **Note from risks.dev:** We changed this guide on December 26, 2026: matched the control numbers to the current benchmark (5.1.1), because several belonged to other settings; corrected the LAN Manager level; moved Autoplay from Level 2 to Level 1; and corrected the CIS-CAT commands, whose weekly task named a file and a profile that don't exist.
+
 ## When to Use
 
 Use this skill when:
@@ -58,7 +60,7 @@ CIS provides two profile levels for Windows endpoints:
 
 **Level 2 (L2) - High Security/Sensitive Data**:
 - Includes all L1 settings plus additional restrictions
-- May impact usability (disabling autorun, restricting remote desktop, enhanced audit logging)
+- May impact usability (disabling Bluetooth services and the Print Spooler, restricting remote desktop)
 - Appropriate for systems handling PII, PHI, PCI data, or classified information
 
 Select profile based on data classification and risk tolerance of the endpoint.
@@ -72,7 +74,8 @@ CIS provides pre-built GPO templates (Build Kits) for each benchmark version:
 # Extract the GPO backup to a staging directory
 
 # Import the CIS GPO into Active Directory
-Import-GPO -BackupGpoName "CIS Microsoft Windows 11 Enterprise v3.0.0 L1" `
+# Use the backup name that is in your kit
+Import-GPO -BackupGpoName "CIS Microsoft Windows 11 Enterprise v5.1.1 L1" `
   -TargetName "CIS-Win11-L1-Baseline" `
   -Path "C:\CIS-GPO-Backups\Win11-Enterprise" `
   -CreateIfNeeded
@@ -85,36 +88,38 @@ New-GPLink -Name "CIS-Win11-L1-Baseline" `
 
 ### Step 3: Apply Key CIS Benchmark Categories
 
+The numbers are from the CIS Microsoft Windows 11 Enterprise Benchmark v5.1.1. Other versions of Windows and of the benchmark can use different ones.
+
 **Account Policies (Section 1)**:
 ```
 Password Policy:
   - Minimum password length: 14 characters (1.1.4)
-  - Maximum password age: 365 days (1.1.3)
+  - Maximum password age: 365 days (1.1.2)
   - Password complexity: Enabled (1.1.5)
-  - Store passwords using reversible encryption: Disabled (1.1.6)
+  - Store passwords using reversible encryption: Disabled (1.1.7)
 
 Account Lockout Policy:
-  - Account lockout threshold: 5 invalid logon attempts (1.2.1)
-  - Account lockout duration: 15 minutes (1.2.2)
-  - Reset account lockout counter after: 15 minutes (1.2.3)
+  - Account lockout duration: 15 minutes (1.2.1)
+  - Account lockout threshold: 5 invalid logon attempts (1.2.2)
+  - Reset account lockout counter after: 15 minutes (1.2.4)
 ```
 
-**Local Policies - Audit Policy (Section 17)**:
+**Advanced Audit Policy Configuration (Section 17)**:
 ```
 Audit Policy Configuration:
   - Audit Credential Validation: Success and Failure (17.1.1)
-  - Audit Security Group Management: Success (17.2.5)
-  - Audit Logon: Success and Failure (17.5.1)
-  - Audit Process Creation: Success (17.6.1)
+  - Audit Security Group Management: Success (17.2.2)
+  - Audit Process Creation: Success (17.3.2)
+  - Audit Logon: Success and Failure (17.5.4)
   - Audit Removable Storage: Success and Failure (17.6.4)
 ```
 
 **Security Options (Section 2.3)**:
 ```
-  - Interactive logon: Do not display last user name: Enabled (2.3.7.1)
+  - Interactive logon: Don't display last signed-in: Enabled (2.3.7.2)
   - Interactive logon: Machine inactivity limit: 900 seconds (2.3.7.3)
   - Network access: Do not allow anonymous enumeration of SAM accounts: Enabled (2.3.10.2)
-  - Network security: LAN Manager authentication level: Send NTLMv2 response only (2.3.11.7)
+  - Network security: LAN Manager authentication level: Send NTLMv2 response only. Refuse LM & NTLM (2.3.11.6)
   - UAC: Run all administrators in Admin Approval Mode: Enabled (2.3.17.6)
 ```
 
@@ -131,13 +136,16 @@ Audit Policy Configuration:
 
 ```powershell
 # Run CIS-CAT Pro Assessor against target endpoint
-# CIS-CAT produces an HTML/XML report with pass/fail per recommendation
+# CIS-CAT produces an XML report, and an HTML one with -html, with pass/fail per recommendation
+
+# List the exact profile names in the benchmark
+.\Assessor-CLI.bat -b "benchmarks\CIS_Microsoft_Windows_11_Enterprise_Benchmark_v5.1.1-xccdf.xml" -bi
 
 .\Assessor-CLI.bat `
-  -b "benchmarks\CIS_Microsoft_Windows_11_Enterprise_Benchmark_v3.0.0-xccdf.xml" `
-  -p "Level 1 (L1) - Corporate/Enterprise Environment" `
+  -b "benchmarks\CIS_Microsoft_Windows_11_Enterprise_Benchmark_v5.1.1-xccdf.xml" `
+  -p "<Level 1 profile name from the list>" `
   -rd "C:\CIS-Reports" `
-  -nts
+  -html
 
 # Review report for failed controls
 # Score target: 95%+ for L1, 90%+ for L2 (due to operational exceptions)
@@ -165,9 +173,11 @@ Approved By: CISO
 
 Configure recurring CIS-CAT scans via scheduled tasks or SCCM:
 ```powershell
-# Create scheduled task for weekly CIS-CAT assessment
+# Create scheduled task for weekly CIS-CAT assessment. Don't add -nts: without the date in its
+# name, each report would replace the last one
 $action = New-ScheduledTaskAction -Execute "C:\CIS-CAT\Assessor-CLI.bat" `
-  -Argument "-b benchmarks\CIS_Win11_v3.0.0-xccdf.xml -p Level1 -rd C:\CIS-Reports -nts"
+  -WorkingDirectory "C:\CIS-CAT" `
+  -Argument '-b "benchmarks\CIS_Microsoft_Windows_11_Enterprise_Benchmark_v5.1.1-xccdf.xml" -p "<Level 1 profile name from the list>" -rd C:\CIS-Reports -html'
 $trigger = New-ScheduledTaskTrigger -Weekly -DaysOfWeek Sunday -At 2am
 $principal = New-ScheduledTaskPrincipal -UserId "SYSTEM" -RunLevel Highest
 Register-ScheduledTask -TaskName "CIS-Benchmark-Scan" -Action $action `
@@ -185,7 +195,7 @@ Feed results into SIEM for drift detection and dashboard reporting.
 | **Level 2 Profile** | Extended security baseline for high-security environments that may reduce functionality |
 | **CIS-CAT** | CIS Configuration Assessment Tool that automates benchmark compliance checking |
 | **Build Kit** | Pre-configured GPO templates provided by CIS that implement benchmark recommendations |
-| **Scoring** | CIS recommendations are either Scored (compliance-measurable) or Not Scored (best-practice guidance) |
+| **Assessment Status** | CIS recommendations are either Automated (a tool can check them) or Manual (a person has to). Older benchmarks said Scored and Not Scored |
 
 ## Tools & Systems
 
@@ -197,8 +207,8 @@ Feed results into SIEM for drift detection and dashboard reporting.
 
 ## Common Pitfalls
 
-- **Applying L2 to all endpoints**: Level 2 restrictions (disabling Autoplay, restricting Remote Desktop) break workflows on standard workstations. Reserve L2 for endpoints handling sensitive data.
+- **Applying L2 to all endpoints**: Level 2 restrictions (disabling the Print Spooler, restricting Remote Desktop) break workflows on standard workstations. Reserve L2 for endpoints handling sensitive data.
 - **Not testing GPOs in pilot OU**: Deploy CIS GPOs to a test OU with representative hardware/software before organization-wide rollout to avoid breaking line-of-business applications.
 - **Ignoring CIS benchmark version updates**: CIS benchmarks update with each Windows feature release. Running an outdated benchmark misses new security settings and generates false compliance reports.
-- **Forgetting local admin accounts**: CIS benchmarks assume domain-joined endpoints. Standalone systems require LGPO.exe or Microsoft Intune for baseline enforcement.
+- **Forgetting local admin accounts**: The Enterprise benchmarks assume domain-joined endpoints. For standalone systems, use CIS's Stand-alone benchmarks, and LGPO.exe or Microsoft Intune for baseline enforcement.
 - **No exception process**: Applying 100% of CIS recommendations is rarely feasible. Without a formal exception process, teams either ignore hardening or break applications.

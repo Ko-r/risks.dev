@@ -35,7 +35,7 @@ mitre_attack:
 ---
 # Mapping MITRE ATT&CK Techniques
 
-> **Note from risks.dev:** We changed this guide on December 25, 2026: removed MITRE ATLAS and NIST AI RMF IDs, because this guide isn't about AI.
+> **Note from risks.dev:** We changed this guide on December 26, 2026: removed MITRE ATLAS and NIST AI RMF IDs, because this guide isn't about AI; corrected the code that lists an adversary group's techniques, which stopped with an error, and brought the tactics, data sources, release schedule and Navigator versions up to date with ATT&CK 20.
 
 ## When to Use
 
@@ -90,8 +90,8 @@ Create a coverage matrix: list each technique ID and mark as: Detected (alert fi
 Cross-reference coverage gaps with adversary groups targeting your sector. Use ATT&CK Groups data:
 ```python
 groups = mitre.get_groups()
-apt29 = mitre.get_object_by_attack_id("G0016", "groups")
-apt29_techniques = mitre.get_techniques_used_by_group(apt29)
+apt29 = mitre.get_object_by_attack_id("G0016", "intrusion-set")
+apt29_techniques = mitre.get_techniques_used_by_group(apt29.id)
 for t in apt29_techniques:
     print(t["object"]["external_references"][0]["external_id"])
 ```
@@ -106,7 +106,7 @@ import json
 
 layer = {
     "name": "SOC Detection Coverage Q1 2025",
-    "versions": {"attack": "14", "navigator": "4.9", "layer": "4.5"},
+    "versions": {"attack": "20", "navigator": "5.3.2", "layer": "4.5"},  # ATT&CK version from Step 1
     "domain": "enterprise-attack",
     "techniques": [
         {"techniqueID": "T1059.001", "score": 100, "comment": "Splunk rule: PS_Encoded_Command"},
@@ -131,8 +131,8 @@ Summarize coverage by tactic category (Initial Access, Execution, Persistence, e
 |------|-----------|
 | **ATT&CK Technique** | Specific adversary method identified by T-number (e.g., T1059 = Command and Scripting Interpreter) |
 | **Sub-technique** | More granular variant of a technique (e.g., T1059.001 = PowerShell, T1059.003 = Windows Command Shell) |
-| **Tactic** | Adversary goal category in ATT&CK: Initial Access, Execution, Persistence, Privilege Escalation, Defense Evasion, Credential Access, Discovery, Lateral Movement, Collection, C&C, Exfiltration, Impact |
-| **Data Source** | ATT&CK v10+ component identifying telemetry required to detect a technique (e.g., Process Creation, Network Traffic) |
+| **Tactic** | Adversary goal category in ATT&CK: Reconnaissance, Resource Development, Initial Access, Execution, Persistence, Privilege Escalation, Stealth, Defense Impairment, Credential Access, Discovery, Lateral Movement, Collection, C&C, Exfiltration, Impact |
+| **Data Component** | Kind of telemetry that can show a technique (e.g., Process Creation). ATT&CK v18 retired the older Data Sources, and now links techniques to telemetry through detection strategies and analytics |
 | **Coverage Score** | Numeric (0–100) representing detection completeness for a technique: 0=blind, 50=logged only, 100=alerted |
 | **MITRE D3FEND** | Defensive countermeasure ontology complementing ATT&CK — maps defensive techniques to attack techniques they mitigate |
 
@@ -149,5 +149,5 @@ Summarize coverage by tactic category (Initial Access, Execution, Persistence, e
 - **Over-claiming coverage**: Logging a data source (e.g., process creation events) does not mean the associated technique is detected — a rule must actually fire on malicious patterns.
 - **Mapping at tactic level only**: Tagging a rule as "attack.execution" without a specific technique ID prevents granular gap analysis.
 - **Ignoring sub-techniques**: Many adversaries use specific sub-techniques. Coverage of T1059 (parent) doesn't imply coverage of T1059.005 (Visual Basic).
-- **Static mapping without updates**: ATT&CK releases major versions annually. Coverage maps go stale as techniques are added, revised, or deprecated.
+- **Static mapping without updates**: ATT&CK releases a major version twice a year. Coverage maps go stale as techniques are added, revised, or deprecated.
 - **Not mapping to adversary groups**: Generic coverage maps don't distinguish between techniques used by APTs targeting your sector vs. commodity malware.

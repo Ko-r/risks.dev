@@ -31,7 +31,7 @@
 <p class="lead">Respond to security incidents in AWS, Azure, and GCP via identity-based containment, cloud-native log analysis (CloudTrail, Azure Activity Logs, GCP Audit Logs), resource isolation, and forensic evidence acquisition adapted for ephemeral cloud infrastructure. Use when CSPM alerts or audit logs show compromised cloud credentials, unauthorized IAM changes, or a breach spanning cloud services.</p>
 <details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
 <blockquote>
-<p><strong>Note from risks.dev:</strong> We changed this guide on December 19, 2026: replaced Microsoft&#39;s retired AzureAD and MSOnline commands with Microsoft Graph PowerShell.</p>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 26, 2026: replaced Microsoft&#39;s retired AzureAD and MSOnline commands with Microsoft Graph PowerShell; corrected a session block with a fixed past date, an Azure isolation that was never saved or attached to the VM, a CloudTrail search that filtered nothing, Google Cloud event names, log locations and keeping times, and the cost in the sample report.</p>
 </blockquote>
 <h2 id="s-when-to-use">When to Use</h2>
 <ul>
@@ -49,7 +49,7 @@
 <li>Isolated forensic account/subscription/project for evidence preservation</li>
 <li>Cloud incident response runbooks specific to each cloud provider</li>
 <li>Cloud-native security tools: AWS GuardDuty, Azure Defender for Cloud, GCP Security Command Center</li>
-<li>Network traffic logging: VPC Flow Logs (AWS/GCP), NSG Flow Logs (Azure)</li>
+<li>Network traffic logging: VPC Flow Logs (AWS/GCP), virtual network flow logs (Azure, which no longer lets you create the older NSG flow logs)</li>
 </ul>
 <h2 id="s-workflow">Workflow</h2>
 <h3 id="s-step-1-detect-and-confirm-the-cloud-incident">Step 1: Detect and Confirm the Cloud Incident</h3>
@@ -65,19 +65,21 @@
 - CreateUser or AttachUserPolicy (privilege escalation)</code></pre>
 <p><strong>Azure Indicators:</strong></p>
 <pre tabindex="0"><code>Azure Activity Log events to investigate:
-- Sign-in from anonymous IP or TOR exit node
-- Service principal credential added
 - Role assignment changes (Owner, Contributor added)
 - VM created in unusual region
 - Storage account access key regenerated
+
+Microsoft Entra sign-in and audit log events to investigate:
+- Sign-in from anonymous IP or TOR exit node
+- Service principal credential added
 - Conditional Access policy modified or deleted
 - MFA disabled for user account</code></pre>
 <p><strong>GCP Indicators:</strong></p>
 <pre tabindex="0"><code>GCP Audit Log events to investigate:
 - SetIamPolicy changes granting broad access
 - CreateServiceAccountKey for existing SA
-- InsertInstance in unexpected zone
-- SetBucketIamPolicy with allUsers
+- v1.compute.instances.insert in unexpected zone
+- storage.setIamPermissions with allUsers
 - DeleteLog or UpdateSink (log tampering)</code></pre>
 <h3 id="s-step-2-contain-cloud-identity-compromise">Step 2: Contain Cloud Identity Compromise</h3>
 <p>Cloud containment is primarily an identity operation:</p>
@@ -90,7 +92,8 @@ aws iam update-access-key --user-name compromised-user \
 aws iam attach-user-policy --user-name compromised-user \
   --policy-arn arn:aws:iam::aws:policy/AWSDenyAll
 
-# Revoke all active sessions for compromised IAM role
+# Revoke all active sessions for compromised IAM role. The date must be the current time,
+# because only sessions from before it are blocked
 aws iam put-role-policy --role-name compromised-role \
   --policy-name RevokeOlderSessions --policy-document '{
     &quot;Version&quot;:&quot;2012-10-17&quot;,
@@ -99,7 +102,7 @@ aws iam put-role-policy --role-name compromised-role \
       &quot;Action&quot;:&quot;*&quot;,
       &quot;Resource&quot;:&quot;*&quot;,
       &quot;Condition&quot;:{&quot;DateLessThan&quot;:
-        {&quot;aws:TokenIssueTime&quot;:&quot;2025-11-15T15:00:00Z&quot;}}
+        {&quot;aws:TokenIssueTime&quot;:&quot;'&quot;$(date -u +%Y-%m-%dT%H:%M:%SZ)&quot;'&quot;}}
     }]
   }'
 
@@ -119,11 +122,18 @@ Revoke-MgUserSignInSession -UserId &quot;user-object-id&quot;
 # Remove role assignments
 Remove-AzRoleAssignment -ObjectId &quot;sp-object-id&quot; -RoleDefinitionName &quot;Contributor&quot;
 
-# Isolate VM with NSG deny-all rule
+# Isolate VM with NSG deny-all rules. They stop new connections, not ones that are already open
 $nsg = New-AzNetworkSecurityGroup -Name &quot;isolate-nsg&quot; -ResourceGroupName &quot;rg&quot; -Location &quot;eastus&quot;
-$nsg | Add-AzNetworkSecurityRuleConfig -Name &quot;DenyAll&quot; -Priority 100 -Direction Inbound `
-  -Access Deny -Protocol * -SourceAddressPrefix * -SourcePortRange * `
-  -DestinationAddressPrefix * -DestinationPortRange *</code></pre>
+foreach ($direction in &quot;Inbound&quot;, &quot;Outbound&quot;) {
+  $nsg | Add-AzNetworkSecurityRuleConfig -Name &quot;DenyAll$direction&quot; -Priority 100 -Direction $direction `
+    -Access Deny -Protocol * -SourceAddressPrefix * -SourcePortRange * `
+    -DestinationAddressPrefix * -DestinationPortRange *
+}
+# Save the rules, then attach the NSG to the VM's network interface
+$nsg | Set-AzNetworkSecurityGroup
+$nic = Get-AzNetworkInterface -Name &quot;vm-nic&quot; -ResourceGroupName &quot;rg&quot;
+$nic.NetworkSecurityGroup = $nsg
+$nic | Set-AzNetworkInterface</code></pre>
 <h3 id="s-step-3-preserve-cloud-evidence">Step 3: Preserve Cloud Evidence</h3>
 <p>Collect evidence before ephemeral resources are terminated or logs rotate:</p>
 <p><strong>AWS Evidence Collection:</strong></p>
@@ -136,10 +146,10 @@ $nsg | Add-AzNetworkSecurityRuleConfig -Name &quot;DenyAll&quot; -Priority 100 -
 </ul>
 <p><strong>Azure Evidence Collection:</strong></p>
 <ul>
-<li>Export Azure Activity Logs and Sign-in Logs (90-day retention by default)</li>
+<li>Export Azure Activity Logs (kept for 90 days by default)</li>
 <li>Snapshot managed disks of compromised VMs</li>
-<li>Export Azure AD audit logs</li>
-<li>Capture NSG flow logs</li>
+<li>Export Microsoft Entra sign-in and audit logs (kept for 30 days, or 7 with the free edition)</li>
+<li>Capture virtual network flow logs</li>
 <li>Export Conditional Access sign-in details</li>
 </ul>
 <p><strong>GCP Evidence Collection:</strong></p>
@@ -160,11 +170,15 @@ $nsg | Add-AzNetworkSecurityRuleConfig -Name &quot;DenyAll&quot; -Priority 100 -
 5. Cross-Account Role Abuse → Multi-Account Pivot
 6. Lambda/Function Abuse → Crypto-mining or Data Processing</code></pre>
 <p><strong>IMDS Token Theft Investigation (AWS):</strong></p>
-<pre tabindex="0"><code># Search CloudTrail for API calls using instance role credentials from external IP
+<pre tabindex="0"><code># Search CloudTrail for API calls that used the instance's role credentials from another address.
+# The instance ID is the name of its role session. Look within the last 90 days, in each region,
+# and replace the two addresses with the instance's own public and private one
 aws cloudtrail lookup-events --lookup-attributes \
-  AttributeKey=EventSource,AttributeValue=ec2.amazonaws.com \
-  --start-time 2025-11-14 --end-time 2025-11-16 \
-  | jq '.Events[] | select(.CloudTrailEvent | fromjson | .sourceIPAddress != &quot;internal&quot;)'</code></pre>
+  AttributeKey=Username,AttributeValue=i-0abc123 \
+  --start-time 2025-11-14 --end-time 2025-11-16 --output json \
+  | jq '.Events[].CloudTrailEvent | fromjson
+    | select(.sourceIPAddress | IN(&quot;198.51.100.10&quot;, &quot;10.0.1.25&quot;) | not)
+    | {eventTime, eventName, sourceIPAddress, userAgent}'</code></pre>
 <h3 id="s-step-5-eradicate-and-recover">Step 5: Eradicate and Recover</h3>
 <p>Remove adversary access and restore secure state:</p>
 <ul>
@@ -199,7 +213,7 @@ aws cloudtrail lookup-events --lookup-attributes \
 </tr>
 <tr>
 <td><strong>CloudTrail</strong></td>
-<td>AWS service logging all API calls across the AWS account; primary evidence source for AWS incident response</td>
+<td>AWS service logging API calls in the AWS account; primary evidence source for AWS incident response. Data events, such as reads of S3 objects, are only logged if you turn them on</td>
 </tr>
 <tr>
 <td><strong>Service Principal</strong></td>
@@ -221,8 +235,8 @@ aws cloudtrail lookup-events --lookup-attributes \
 <h2 id="s-tools-systems">Tools &amp; Systems</h2>
 <ul>
 <li><strong>AWS CloudTrail / Azure Activity Logs / GCP Audit Logs</strong>: Cloud-native API logging services providing the primary audit trail</li>
-<li><strong>Cado Response</strong>: Cloud-native forensics platform for automated evidence capture from AWS, Azure, and GCP</li>
-<li><strong>Prowler (AWS) / ScoutSuite (multi-cloud)</strong>: Open-source cloud security assessment tools for post-incident posture review</li>
+<li><strong>Darktrace / Forensic Acquisition &amp; Investigation</strong> (formerly Cado Response): Cloud-native forensics platform for automated evidence capture from AWS, Azure, and GCP</li>
+<li><strong>Prowler / ScoutSuite</strong> (both multi-cloud): Open-source cloud security assessment tools for post-incident posture review</li>
 <li><strong>Steampipe</strong>: Open-source SQL-based tool for querying cloud APIs to investigate IAM configurations and resource states</li>
 <li><strong>Cartography (Lyft)</strong>: Open-source tool for mapping cloud infrastructure relationships and identifying attack paths</li>
 </ul>
@@ -252,7 +266,7 @@ aws cloudtrail lookup-events --lookup-attributes \
 Incident:          INC-2025-1705
 Cloud Provider:    AWS (Account: 123456789012)
 Date Detected:     2025-11-15T14:00:00Z
-Detection Source:  GuardDuty - UnauthorizedAccess:IAMUser/InstanceCredentialExfiltration
+Detection Source:  GuardDuty - UnauthorizedAccess:IAMUser/MaliciousIPCaller
 
 COMPROMISE SUMMARY
 Initial Access:    IAM access key exposed in public GitHub repo
@@ -276,9 +290,9 @@ CONTAINMENT ACTIONS
 [x] S3 bucket policy restored to private
 
 FINANCIAL IMPACT
-Unauthorized EC2: $2,847 (4 hours x 12 x c5.4xlarge)
+Unauthorized EC2: $33 (4 hours x 12 x c5.4xlarge at $0.68 an hour)
 Data Transfer:    $127 (S3 public access data egress)
-Total:            $2,974
+Total:            $160
 
 POST-INCIDENT HARDENING
 1. GitHub secret scanning enabled
@@ -292,7 +306,7 @@ POST-INCIDENT HARDENING
 <li>Name to use with <a href="/wiki/mcp-tools#get_skill">get_skill</a>: <code>conducting-cloud-incident-response</code></li>
 <li>MITRE ATT&amp;CK: T1078, T1537, T1580, T1525</li>
 <li>NIST CSF: RS.MA-01, RS.MA-02, RS.AN-03, RC.RP-01</li>
-<li>Tools: <a href="/wiki/security-tools#t-aws-cloudtrail-azure-activity-logs-gcp-audit-logs">AWS CloudTrail / Azure Activity Logs / GCP Audit Logs</a>, <a href="/wiki/security-tools#t-cado-response">Cado Response</a>, <a href="/wiki/security-tools#t-prowler-aws-scoutsuite-multi-cloud">Prowler (AWS) / ScoutSuite (multi-cloud)</a>, <a href="/wiki/security-tools#t-steampipe">Steampipe</a>, <a href="/wiki/security-tools#t-cartography-lyft">Cartography (Lyft)</a></li>
+<li>Tools: <a href="/wiki/security-tools#t-aws-cloudtrail-azure-activity-logs-gcp-audit-logs">AWS CloudTrail / Azure Activity Logs / GCP Audit Logs</a>, <a href="/wiki/security-tools#t-darktrace-forensic-acquisition-investigation">Darktrace / Forensic Acquisition &amp; Investigation</a>, <a href="/wiki/security-tools#t-prowler-scoutsuite">Prowler / ScoutSuite</a>, <a href="/wiki/security-tools#t-steampipe">Steampipe</a>, <a href="/wiki/security-tools#t-cartography-lyft">Cartography (Lyft)</a></li>
 <li><a href="/skills/conducting-cloud-incident-response/SKILL.md">Markdown file</a></li>
 </ul>
 <p>From <a href="https://github.com/mukul975/Anthropic-Cybersecurity-Skills">Anthropic-Cybersecurity-Skills</a> by mukul975, <a href="/LICENSE.txt">Apache 2.0</a>. It can be wrong or out of date, so review commands before running them.</p>

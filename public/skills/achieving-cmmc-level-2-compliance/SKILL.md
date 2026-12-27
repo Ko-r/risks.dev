@@ -45,12 +45,12 @@ mitre_attack:
 
 # Achieving CMMC Level 2 Compliance
 
-> **Note from risks.dev:** This guide mentions helper files that aren't included here.
+> **Note from risks.dev:** We changed this guide on December 26, 2026: corrected how often Level 2 self-assessments are due, which requirements a POA&M may hold, which providers need FedRAMP, and the clause that replaced -7019 and -7020 in new contracts. It mentions helper files that aren't included here.
 
 ## When to Use
 
 - When an organization in the **Defense Industrial Base (DIB)** stores, processes, or transmits **Controlled Unclassified Information (CUI)** under a DoD contract.
-- When a contract includes **DFARS 252.204-7012** (safeguarding/incident reporting), **-7019/-7020** (NIST 800-171 self-assessment + SPRS), or the new **-7021** (CMMC requirement).
+- When a contract includes **DFARS 252.204-7012** (safeguarding/incident reporting), **-7019/-7020** (NIST 800-171 self-assessment + SPRS, in older contracts), or **-7021** (CMMC requirement). Since February 2026, new DoD contracts carry **252.240-7997** instead of -7019/-7020.
 - When preparing for a **C3PAO** third-party assessment or a DoD-led assessment.
 - When you must **compute, post, or improve an SPRS score** based on the NIST SP 800-171 DoD Assessment Methodology.
 - When authoring or remediating a **System Security Plan (SSP)** and **POA&M** for the 110 requirements.
@@ -62,7 +62,7 @@ mitre_attack:
 - An asset inventory and network diagram so you can define the **CMMC assessment scope** before assessing controls.
 - The **NIST SP 800-171 Rev 2** requirements and the **DoD Assessment Methodology** scoring weights.
 - A documented **SSP** (its absence is itself a failed requirement — 3.12.4).
-- Identification of any **External Service Providers (ESPs)** / cloud services touching CUI, and whether they meet **FedRAMP Moderate (or equivalency)**.
+- Identification of any **External Service Providers (ESPs)** / cloud services touching CUI, and whether the cloud services meet **FedRAMP Moderate (or equivalency)**.
 
 ## Workflow
 
@@ -86,10 +86,10 @@ Work the **14 families** (3.1–3.14). For each requirement, implement, then wri
 Start at **110** and subtract the weighted value (**1, 3, or 5 points**) of each **unmet** requirement; partial credit applies to a small number of controls (e.g., MFA, FIPS crypto). The result is the **SPRS score** (maximum 110; the methodology floor is −203). Post the score, the SSP date, and the assessment scope to **SPRS** (or eMASS for higher assessments).
 
 ### 5. Build a compliant POA&M
-Document every unmet requirement with owner, remediation, and milestone. **Constraints under the CMMC rule:** a **Conditional** status requires a score of at least **80%** (≥ 88 of 110), only **POA&M-eligible** requirements may be deferred (the highest-weighted security requirements must be fully met — verify eligibility against 32 CFR Part 170), and all POA&M items must be **closed within 180 days** to convert Conditional → **Final**.
+Document every unmet requirement with owner, remediation, and milestone. **Constraints under the CMMC rule:** a **Conditional** status requires a score of at least **80%** (≥ 88 of 110), only **POA&M-eligible** requirements may be deferred (only 1-point requirements, plus 3.13.11 when encryption is used but isn't FIPS-validated; never 3.1.20, 3.1.22, 3.10.3, 3.10.4, 3.10.5 or 3.12.4; see 32 CFR 170.21), and all POA&M items must be **closed within 180 days** to convert Conditional → **Final**.
 
 ### 6. Assess (self or C3PAO)
-- **Level 1** and a subset of Level 2 = annual **self-assessment** with an affirmation in SPRS.
+- **Level 1** = **self-assessment** every year. A subset of Level 2 = **self-assessment** every three years. Both need an affirmation in SPRS every year.
 - **Level 2 (most CUI contracts)** = triennial **C3PAO** certification assessment.
 - **Level 3** = DoD (DIBCAC) assessment on top of Level 2, adding SP 800-172 enhanced requirements.
 Assessors evaluate each objective as **MET / NOT MET / N/A** with evidence (examine/interview/test). A senior official files the **annual affirmation** of continued compliance.
@@ -109,7 +109,7 @@ Certification is valid **three years** with **annual affirmations**. Maintain th
 | C3PAO | CMMC Third-Party Assessment Organization — performs Level 2 certification. |
 | POA&M | Plan of Action & Milestones — limited, must close in 180 days for Final status. |
 | Conditional vs Final | Conditional = open POA&M (score ≥ 80%); Final = all controls met. |
-| ESP | External Service Provider — must meet FedRAMP Moderate / equivalency for CUI. |
+| ESP | External Service Provider. A cloud provider that handles CUI must meet FedRAMP Moderate / equivalency. Any other ESP that handles CUI is assessed as part of your own assessment. |
 | Scoping categories | CUI / Security Protection / Contractor Risk Managed / Specialized / Out-of-Scope. |
 
 ## Tools & Systems

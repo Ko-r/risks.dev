@@ -31,7 +31,7 @@
 <p class="lead">Hardens AWS IAM configurations to enforce least-privilege access, covering IAM policy scoping, permission boundaries, IAM Access Analyzer integration, and credential rotation strategies. Use when reducing the blast radius of compromised AWS identities, auditing overly permissive IAM policies, or setting up permission boundaries and Access Analyzer findings review across cloud accounts.</p>
 <details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
 <blockquote>
-<p><strong>Note from risks.dev:</strong> We changed this guide on December 19, 2026: corrected AWS options that would be rejected.</p>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 26, 2026: corrected AWS options that would be rejected; corrected a policy that would have blocked every role and workload, and that was never attached; an address condition that can never match; a loop that read all user names as one; and an alert for the root user that missed console sign-ins and sent nothing.</p>
 </blockquote>
 <h2 id="s-when-to-use">When to Use</h2>
 <ul>
@@ -44,7 +44,7 @@
 <p><strong>Do not use</strong> for Azure AD or Google Cloud IAM configurations, application-level authorization logic, or federated identity provider setup (see managing-cloud-identity-with-okta).</p>
 <h2 id="s-prerequisites">Prerequisites</h2>
 <ul>
-<li>AWS account with administrative access or IAM:FullAccess permissions</li>
+<li>AWS account with administrative access. The <code>IAMFullAccess</code> policy covers the <code>aws iam</code> commands, but not Access Analyzer, Organizations, Config or EventBridge</li>
 <li>AWS CLI v2 installed and configured with named profiles</li>
 <li>AWS CloudTrail enabled for at least 90 days of API activity history</li>
 <li>Familiarity with JSON-based IAM policy syntax and ARN resource notation</li>
@@ -60,7 +60,7 @@ aws iam get-credential-report --query 'Content' --output text | base64 -d &gt; i
 aws iam list-roles --query 'Roles[*].[RoleName,Arn,CreateDate]' --output table
 
 # Find users with access keys older than 90 days
-aws iam list-users --query 'Users[*].UserName' --output text | while read user; do
+aws iam list-users --query 'Users[*].[UserName]' --output text | while read user; do
   aws iam list-access-keys --user-name &quot;$user&quot; \
     --query &quot;AccessKeyMetadata[?CreateDate&lt;='$(date -d '-90 days' +%Y-%m-%d)'].[UserName,AccessKeyId,Status,CreateDate]&quot; \
     --output table
@@ -92,7 +92,7 @@ aws accessanalyzer start-policy-generation \
     &quot;endTime&quot;: &quot;2025-03-01T00:00:00Z&quot;
   }'</code></pre>
 <h3 id="s-step-3-scope-policies-to-specific-resources-and-conditions">Step 3: Scope Policies to Specific Resources and Conditions</h3>
-<p>Replace wildcard resource ARNs with specific resource identifiers. Add IAM policy conditions for MFA enforcement, source IP restrictions, and time-based access windows.</p>
+<p>Replace wildcard resource ARNs with specific resource identifiers. Add IAM policy conditions for MFA enforcement, source IP restrictions, and time-based access windows. <code>aws:SourceIp</code> only works with public addresses, so use your own public range here. For requests that come through a VPC endpoint, use <code>aws:VpcSourceIp</code> instead.</p>
 <pre tabindex="0"><code>{
   &quot;Version&quot;: &quot;2012-10-17&quot;,
   &quot;Statement&quot;: [
@@ -109,8 +109,9 @@ aws accessanalyzer start-policy-generation \
       ],
       &quot;Condition&quot;: {
         &quot;Bool&quot;: {&quot;aws:MultiFactorAuthPresent&quot;: &quot;true&quot;},
-        &quot;IpAddress&quot;: {&quot;aws:SourceIp&quot;: &quot;10.0.0.0/8&quot;},
-        &quot;DateGreaterThan&quot;: {&quot;aws:CurrentTime&quot;: &quot;2025-01-01T00:00:00Z&quot;}
+        &quot;IpAddress&quot;: {&quot;aws:SourceIp&quot;: &quot;203.0.113.0/24&quot;},
+        &quot;DateGreaterThan&quot;: {&quot;aws:CurrentTime&quot;: &quot;2027-01-04T08:00:00Z&quot;},
+        &quot;DateLessThan&quot;: {&quot;aws:CurrentTime&quot;: &quot;2027-01-08T18:00:00Z&quot;}
       }
     }
   ]
@@ -158,9 +159,13 @@ aws iam put-role-permissions-boundary \
 }</code></pre>
 <h3 id="s-step-5-enforce-mfa-and-eliminate-long-lived-credentials">Step 5: Enforce MFA and Eliminate Long-Lived Credentials</h3>
 <p>Require MFA for all human users accessing the AWS console and CLI. Migrate workloads from IAM user access keys to IAM roles with temporary credentials via STS AssumeRole.</p>
-<pre tabindex="0"><code># Enforce MFA via SCP at the organization level
+<pre tabindex="0"><code># Enforce MFA via SCP at the organization level. Run this in the management account.
+# ArnLike limits it to IAM users, because roles that programs use have no MFA. ViaAWSService
+# lets services such as CloudFormation keep working for a user who signed in with MFA.
+# IAM users that programs use are blocked too, so move those to roles first
 aws organizations create-policy \
   --name RequireMFA \
+  --description &quot;Deny IAM users who signed in without MFA&quot; \
   --type SERVICE_CONTROL_POLICY \
   --content '{
     &quot;Version&quot;: &quot;2012-10-17&quot;,
@@ -177,11 +182,16 @@ aws organizations create-policy \
         ],
         &quot;Resource&quot;: &quot;*&quot;,
         &quot;Condition&quot;: {
+          &quot;ArnLike&quot;: {&quot;aws:PrincipalArn&quot;: &quot;arn:aws:iam::*:user/*&quot;},
+          &quot;Bool&quot;: {&quot;aws:ViaAWSService&quot;: &quot;false&quot;},
           &quot;BoolIfExists&quot;: {&quot;aws:MultiFactorAuthPresent&quot;: &quot;false&quot;}
         }
       }
     ]
   }'
+
+# The policy does nothing until you attach it. Try it on one test account first
+aws organizations attach-policy --policy-id p-examplepolicyid111 --target-id 123456789012
 
 # Deactivate unused access keys
 aws iam update-access-key --user-name old-user --access-key-id AKIAEXAMPLE --status Inactive</code></pre>
@@ -198,15 +208,25 @@ aws configservice put-config-rule \
     &quot;InputParameters&quot;: &quot;{\&quot;RequireUppercaseCharacters\&quot;:\&quot;true\&quot;,\&quot;RequireLowercaseCharacters\&quot;:\&quot;true\&quot;,\&quot;RequireSymbols\&quot;:\&quot;true\&quot;,\&quot;RequireNumbers\&quot;:\&quot;true\&quot;,\&quot;MinimumPasswordLength\&quot;:\&quot;14\&quot;,\&quot;MaxPasswordAge\&quot;:\&quot;90\&quot;}&quot;
   }'
 
-# EventBridge rule to detect root account usage
+# EventBridge rule to detect root account usage. A rule only sees its own Region, which needs a
+# CloudTrail trail. Root sign-ins appear in us-east-1, us-east-2 or us-west-2, so repeat both
+# commands in those three and in every other Region you use
 aws events put-rule \
+  --region us-east-1 \
   --name DetectRootUsage \
   --event-pattern '{
-    &quot;detail-type&quot;: [&quot;AWS API Call via CloudTrail&quot;],
+    &quot;detail-type&quot;: [&quot;AWS API Call via CloudTrail&quot;, &quot;AWS Console Sign In via CloudTrail&quot;],
     &quot;detail&quot;: {
       &quot;userIdentity&quot;: {&quot;type&quot;: [&quot;Root&quot;]}
     }
-  }'</code></pre>
+  }'
+
+# Send the alert to an SNS topic in the same Region as the rule. The topic's access policy
+# must let events.amazonaws.com publish
+aws events put-targets \
+  --region us-east-1 \
+  --rule DetectRootUsage \
+  --targets &quot;Id=1,Arn=arn:aws:sns:us-east-1:123456789012:security-alerts&quot;</code></pre>
 <h2 id="s-key-concepts">Key Concepts</h2>
 <div class="table" tabindex="0"><table>
 <thead>

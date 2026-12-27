@@ -29,6 +29,8 @@ mitre_attack:
 
 # Securing GitHub Actions Workflows
 
+> **Note from risks.dev:** We changed this guide on December 26, 2026: corrected the CODEOWNERS lines, which named user accounts instead of teams and didn't protect the file itself; said which settings make approvals happen; and moved the pinned actions off versions built for Node 20, which GitHub has removed.
+
 ## When to Use
 
 - When GitHub Actions is the CI/CD platform and workflows need hardening against supply chain attacks
@@ -51,13 +53,15 @@ mitre_attack:
 
 ```yaml
 # INSECURE: Mutable tag can be overwritten by attacker
-- uses: actions/checkout@v4
+- uses: actions/checkout@v7
 
 # SECURE: Pinned to immutable SHA digest
-- uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11  # v4.1.1
+- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+```
 
-# Use Dependabot to auto-update pinned SHAs
-# .github/dependabot.yml
+Use Dependabot to auto-update the pinned SHAs. This goes in a file of its own, `.github/dependabot.yml`:
+
+```yaml
 version: 2
 updates:
   - package-ecosystem: "github-actions"
@@ -83,7 +87,7 @@ jobs:
     permissions:
       contents: read  # Only what's needed
     steps:
-      - uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
   deploy:
     runs-on: ubuntu-latest
@@ -114,7 +118,7 @@ jobs:
     echo "PR body is ${PR_BODY}"
 
 # SECURE: Use actions/github-script for complex operations
-- uses: actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea
+- uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3  # v9.0.0
   with:
     script: |
       const title = context.payload.pull_request.title;
@@ -145,8 +149,8 @@ jobs:
       contents: read
     steps:
       # NEVER do: actions/checkout with ref: ${{ github.event.pull_request.head.sha }}
-      - uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11
-        # This checks out the BASE branch, not the PR
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        # This checks out the default branch, not the PR
 ```
 
 ### Step 5: Protect Secrets and Environment Variables
@@ -155,7 +159,7 @@ jobs:
 jobs:
   deploy:
     runs-on: ubuntu-latest
-    environment: production  # Requires approval
+    environment: production  # Waits for approval once you add required reviewers (Settings > Environments)
     steps:
       - name: Deploy with secret
         env:
@@ -177,13 +181,18 @@ jobs:
 ```yaml
 # Require CODEOWNERS approval for workflow changes
 # .github/CODEOWNERS
-.github/workflows/ @security-team @platform-team
-.github/actions/ @security-team @platform-team
+# Write a team as @organization/team, and give it write access to the repository
+.github/workflows/ @your-org/security-team @your-org/platform-team
+.github/actions/ @your-org/security-team @your-org/platform-team
+.github/CODEOWNERS @your-org/security-team
+
+# Turn on "Require review from Code Owners" in the branch protection rule or ruleset for main.
+# Without it, GitHub asks these teams for a review but doesn't wait for one
 
 # Organization settings:
-# 1. Settings > Actions > General > Fork PR policies
-#    - Require approval for first-time contributors
-#    - Require approval for all outside collaborators
+# 1. Settings > Actions > General > Approval for running fork pull request workflows from contributors
+#    - Choose "Require approval for all external contributors". With the other two choices, one
+#      small merged change is enough to never need approval again
 # 2. Settings > Actions > General > Workflow permissions
 #    - Read repository contents and packages permissions
 #    - Do NOT allow GitHub Actions to create and approve PRs
@@ -197,7 +206,7 @@ jobs:
 | Script Injection | Attack where untrusted input (PR title, branch name) is interpolated into shell commands |
 | GITHUB_TOKEN | Automatically generated token with configurable permissions scoped to the current repository |
 | pull_request_target | Dangerous event trigger that runs in the base repo context with full permissions on fork PRs |
-| Environment Protection | GitHub feature requiring manual approval before jobs accessing an environment can run |
+| Environment Protection | GitHub feature requiring manual approval before jobs accessing an environment can run, once you add required reviewers. Private repositories need GitHub Enterprise for this |
 | CODEOWNERS | File defining required reviewers for specific paths including workflow files |
 | OIDC Federation | Using GitHub's OIDC token to authenticate to cloud providers without storing long-lived credentials |
 

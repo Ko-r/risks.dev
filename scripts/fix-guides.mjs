@@ -8,6 +8,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { INSTALLS, INSTALLS_DATE, INSTALLS_MORE, INSTALLS_WHAT } from "./corrections/install.mjs";
 import { AUDIT, AUDIT_DATE, AUDIT_HELPERS } from "./corrections/audit.mjs";
 import { DIRECTORY, DIRECTORY_DATE } from "./corrections/directory.mjs";
+import { FEATURED, FEATURED_DATE } from "./corrections/featured.mjs";
 import { LOCAL, LOCAL_DATE } from "./corrections/local.mjs";
 import { SECOND, SECOND_DATE } from "./corrections/second-audit.mjs";
 
@@ -154,10 +155,10 @@ python3 CobaltStrikeParser/parse_beacon_config.py --json suspect.exe`,
   ],
   "hardening-docker-containers-for-production": [
     "corrected the example Dockerfile and health check so the container can start",
-    [
-      "FROM python:3.12-slim@sha256:abc123... AS builder\n\nWORKDIR /app\nCOPY requirements.txt .\nRUN pip install --no-cache-dir --user -r requirements.txt\n",
-      "# Python must match the final image: Debian 12 distroless has 3.11\nFROM python:3.11-slim-bookworm@sha256:abc123... AS builder\n\nWORKDIR /app\nCOPY requirements.txt .\n# Install where the non-root user can read the packages\nRUN pip install --no-cache-dir --target /app/deps -r requirements.txt\nCOPY app.py .\n",
-    ],
+    // This correction first used Debian 12, whose distroless images no longer get updates
+    (text) => text
+      .replace("RUN pip install --no-cache-dir --user -r requirements.txt\n", "# Install where the non-root user can read the packages\nRUN pip install --no-cache-dir --target /app/deps -r requirements.txt\nCOPY app.py .\n")
+      .replace(/(?:# Python must match the final image: Debian 12 distroless has 3\.11\n)?FROM python:(?:3\.12-slim|3\.11-slim-bookworm)@sha256:abc123/, "# Python must match the final image: Debian 13 distroless has 3.13\nFROM python:3.13-slim-trixie@sha256:abc123"),
     ["COPY --from=builder /root/.local /root/.local\nCOPY --from=builder /app /app\n\nWORKDIR /app\n", "COPY --from=builder /app /app\n\nWORKDIR /app\nENV PYTHONPATH=/app/deps\n"],
     ["# Create non-root user\n", "# Run as a non-root user\n"],
     [
@@ -282,7 +283,7 @@ for (const [name, edits] of Object.entries(INSTALLS)) {
 }
 
 // Oldest first, so each guide's note carries the date of its latest change.
-for (const [date, fixes] of [[AUDIT_DATE, AUDIT], [LOCAL_DATE, LOCAL], [DIRECTORY_DATE, DIRECTORY], [SECOND_DATE, SECOND]]) {
+for (const [date, fixes] of [[AUDIT_DATE, AUDIT], [LOCAL_DATE, LOCAL], [DIRECTORY_DATE, DIRECTORY], [SECOND_DATE, SECOND], [FEATURED_DATE, FEATURED]]) {
   for (const [name, [why, ...edits]] of Object.entries(fixes)) {
     const [what, ...earlier] = FIXES[name] ?? [];
     FIXES[name] = [[what, why].filter(Boolean).join("; "), ...earlier, ...edits];

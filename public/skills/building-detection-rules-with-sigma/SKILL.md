@@ -1,7 +1,7 @@
 ---
 name: building-detection-rules-with-sigma
 description: >-
-  Builds vendor-agnostic detection rules using the Sigma rule format for threat detection across SIEM platforms including Splunk, Elastic, and Microsoft Sentinel. Use when creating portable detection logic from threat intelligence, mapping rules to MITRE ATT&CK techniques, or converting community Sigma rules into platform-specific queries using sigmac or pySigma backends.
+  Builds vendor-agnostic detection rules using the Sigma rule format for threat detection across SIEM platforms including Splunk, Elastic, and Microsoft Sentinel. Use when creating portable detection logic from threat intelligence, mapping rules to MITRE ATT&CK techniques, or converting community Sigma rules into platform-specific queries using pySigma backends, which replaced sigmac.
 domain: cybersecurity
 subdomain: soc-operations
 tags:
@@ -36,7 +36,7 @@ mitre_attack:
 ---
 # Building Detection Rules with Sigma
 
-> **Note from risks.dev:** We changed this guide on December 19, 2026: corrected the Sigma installs, imports and test command.
+> **Note from risks.dev:** We changed this guide on December 26, 2026: corrected the Sigma installs, imports and test command; corrected an install that left the sigma command broken, the rule's tag and date, a Microsoft conversion that this rule can't use, two deployment examples that could never match, and GitHub actions built for Node 20, which GitHub has removed.
 
 ## When to Use
 
@@ -50,7 +50,7 @@ Use this skill when:
 
 ## Prerequisites
 
-- Python 3.8+ with `pySigma` and appropriate backend (`pySigma-backend-splunk`, `pySigma-backend-elasticsearch`, `pySigma-backend-microsoft365defender`)
+- Python 3.11+ with `pySigma` and appropriate backend (`pySigma-backend-splunk`, `pySigma-backend-elasticsearch`, `pySigma-backend-kusto`)
 - Sigma rule repository cloned: `git clone https://github.com/SigmaHQ/sigma.git`
 - MITRE ATT&CK framework knowledge for technique mapping
 - Understanding of target SIEM log source field mappings
@@ -71,10 +71,9 @@ references:
     - https://attack.mitre.org/techniques/T1003/001/
     - https://github.com/gentilkiwi/mimikatz
 author: mahipal
-date: 2024/03/15
-modified: 2024/03/15
+date: 2024-03-15
 tags:
-    - attack.credential_access
+    - attack.credential-access
     - attack.t1003.001
 logsource:
     category: process_access
@@ -105,8 +104,8 @@ falsepositives:
 Use `sigma check` to validate the rule:
 
 ```bash
-# Install the sigma command, the validators and the backends used below
-pip install sigma-cli pySigma-validators-sigmaHQ pySigma-backend-splunk pySigma-backend-elasticsearch pySigma-backend-kusto
+# Install the sigma command, the validators and the Splunk and Elastic backends
+pip install sigma-cli pySigma-validators-sigmaHQ pySigma-backend-splunk pySigma-backend-elasticsearch
 
 # Validate rule
 sigma check rule.yml
@@ -145,10 +144,8 @@ print(splunk_query[0])
 
 Output:
 ```spl
-TargetImage="*\\lsass.exe" (GrantedAccess="*0x1010*" OR GrantedAccess="*0x1038*"
-OR GrantedAccess="*0x1fffff*" OR GrantedAccess="*0x40*")
-NOT (SourceImage="*\\svchost.exe") NOT (SourceImage="*\\csrss.exe")
-NOT (SourceImage="*\\wininit.exe")
+TargetImage="*\\lsass.exe" (GrantedAccess IN ("*0x1010*", "*0x1038*", "*0x1fffff*", "*0x40*"))
+NOT (SourceImage IN ("*\\svchost.exe", "*\\csrss.exe", "*\\wininit.exe"))
 ```
 
 **Convert to Elastic Query (Lucene):**
@@ -165,12 +162,23 @@ print(elastic_query[0])
 
 **Convert to Microsoft Sentinel KQL:**
 
+The rule above can't be converted this way, because the Defender XDR tables have no match for its `process_access` log source. Use a rule whose log source they do have, such as `process_creation`. The Kusto backend doesn't work with pySigma 2 yet, so give it its own virtual environment:
+
+```bash
+python3 -m venv kusto-env
+kusto-env/bin/pip install "pySigma-backend-kusto>=1"
+kusto-env/bin/python convert_kql.py
+```
+
 ```python
+# convert_kql.py
+from sigma.rule import SigmaRule
 from sigma.backends.kusto import KustoBackend
 from sigma.pipelines.microsoftxdr import microsoft_xdr_pipeline
 
 # Uses the Defender XDR tables, which Sentinel can also hold
 backend = KustoBackend(processing_pipeline=microsoft_xdr_pipeline())
+rule = SigmaRule.from_yaml(open("process_creation_rule.yml").read())
 kql_query = backend.convert_rule(rule)
 print(kql_query[0])
 ```
@@ -181,7 +189,7 @@ Tag every rule with ATT&CK technique IDs in the `tags` field:
 
 ```yaml
 tags:
-    - attack.credential_access        # Tactic
+    - attack.credential-access        # Tactic
     - attack.t1003.001                # Sub-technique
     - attack.t1003                    # Parent technique
 ```
@@ -194,7 +202,7 @@ import json
 # Generate ATT&CK Navigator layer from Sigma rules
 layer = {
     "name": "SOC Detection Coverage",
-    "versions": {"attack": "14", "navigator": "4.9", "layer": "4.5"},
+    "versions": {"attack": "20", "navigator": "5.3.2", "layer": "4.5"},
     "domain": "enterprise-attack",
     "techniques": []
 }
@@ -239,33 +247,55 @@ Validate false positive rate by running against 7 days of production data in a n
 Deploy the converted query as a scheduled search or correlation rule:
 
 **Splunk ES Correlation Search:**
+
+The Endpoint data model records which processes start, not which ones open LSASS, so search the Sysmon events (event ID 10):
+
 ```spl
-| tstats summariesonly=true count from datamodel=Endpoint.Processes
-  where Processes.process_name="*\\lsass.exe"
-  by Processes.src, Processes.user, Processes.process_name, Processes.parent_process_name
-| `drop_dm_object_name(Processes)`
-| where count > 0
+(source="WinEventLog:Microsoft-Windows-Sysmon/Operational" OR source="XmlWinEventLog:Microsoft-Windows-Sysmon/Operational")
+  EventCode=10 TargetImage="*\\lsass.exe" GrantedAccess IN ("*0x1010*", "*0x1038*", "*0x1fffff*", "*0x40*")
+  NOT SourceImage IN ("*\\svchost.exe", "*\\csrss.exe", "*\\wininit.exe")
+| stats count min(_time) as firstTime max(_time) as lastTime by host, SourceImage, TargetImage, GrantedAccess
 ```
 
 **Elastic Security Rule (TOML format):**
+
+In Sysmon's event 10, `process` is the program that opens LSASS, and `TargetImage` is LSASS:
+
 ```toml
+[metadata]
+creation_date = "2024/03/15"
+maturity = "production"
+updated_date = "2024/03/15"
+
 [rule]
+author = ["Your team"]
+rule_id = "00000000-0000-4000-8000-000000000001"  # Make your own with uuidgen
 name = "LSASS Memory Access - Credential Dumping"
 description = "Detects suspicious access to LSASS process memory"
 risk_score = 73
 severity = "high"
 type = "eql"
+language = "eql"
+index = ["winlogbeat-*", "logs-windows.sysmon_operational-*"]
 query = '''
-process where event.action == "access" and
-  process.name == "lsass.exe" and
-  not process.executable : ("*\\svchost.exe", "*\\csrss.exe")
+process where event.code == "10" and
+  winlog.event_data.TargetImage : "*\\lsass.exe" and
+  winlog.event_data.GrantedAccess : ("0x1010*", "0x1038*", "0x1fffff*", "0x40*") and
+  not process.executable : ("*\\svchost.exe", "*\\csrss.exe", "*\\wininit.exe")
 '''
 
-[rule.threat]
+[[rule.threat]]
 framework = "MITRE ATT&CK"
+
+[rule.threat.tactic]
+id = "TA0006"
+name = "Credential Access"
+reference = "https://attack.mitre.org/tactics/TA0006/"
+
 [[rule.threat.technique]]
 id = "T1003"
 name = "OS Credential Dumping"
+reference = "https://attack.mitre.org/techniques/T1003/"
 ```
 
 ### Step 7: Version Control and CI/CD Integration
@@ -280,8 +310,8 @@ jobs:
   validate:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.11'
       - run: pip install sigma-cli pySigma-validators-sigmaHQ pySigma-backend-splunk

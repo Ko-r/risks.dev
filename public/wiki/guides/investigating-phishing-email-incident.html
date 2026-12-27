@@ -31,7 +31,7 @@
 <p class="lead">Investigates phishing email incidents from initial user report through header analysis, URL/attachment detonation, impacted user identification, and containment actions using SOC tools like Splunk, Microsoft Defender, and sandbox analysis platforms. Use when a reported phishing email requires full incident investigation to determine scope and impact.</p>
 <details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
 <blockquote>
-<p><strong>Note from risks.dev:</strong> We changed this guide on December 26, 2026: replaced Microsoft&#39;s retired AzureAD and MSOnline commands with Microsoft Graph PowerShell; updated MITRE ATT&amp;CK IDs that MITRE has replaced; abuse.ch now needs a free key for this data, so the example sends one.</p>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 26, 2026: replaced Microsoft&#39;s retired AzureAD and MSOnline commands with Microsoft Graph PowerShell; updated MITRE ATT&amp;CK IDs that MITRE has replaced; abuse.ch now needs a free key for this data, so the example sends one; corrected the Splunk message trace search, which used a source type and a field that don&#39;t exist; replaced a Graph request that read only one mailbox with one that finds every recipient; added the sign-in that Microsoft requires for a purge; and said when proxy logs can show a submitted password.</p>
 </blockquote>
 <h2 id="s-when-to-use">When to Use</h2>
 <p>Use this skill when:</p>
@@ -124,28 +124,30 @@ response = requests.post(
 print(response.json()[&quot;query_status&quot;])</code></pre>
 <p>Submit to sandbox (Any.Run or Joe Sandbox) for dynamic analysis of macros, PowerShell execution, and C2 callbacks.</p>
 <h3 id="s-step-3-determine-campaign-scope">Step 3: Determine Campaign Scope</h3>
-<p>Search for all recipients of the same phishing email in Splunk:</p>
-<pre tabindex="0"><code>index=email sourcetype=&quot;o365:messageTrace&quot;
-(SenderAddress=&quot;attacker@evil-domain.com&quot; OR Subject=&quot;Urgent: Password Reset Required&quot;
- OR MessageId=&quot;&lt;phishing-message-id@evil.com&gt;&quot;)
+<p>Search for all recipients of the same phishing email in Splunk. This uses the fields of the Splunk Add-on for Microsoft Office 365:</p>
+<pre tabindex="0"><code>index=email sourcetype IN (&quot;o365:graph:messagetrace&quot;, &quot;o365:reporting:messagetrace&quot;)
+(src_user=&quot;attacker@evil-domain.com&quot; OR subject=&quot;Urgent: Password Reset Required&quot;
+ OR message_id=&quot;&lt;phishing-message-id@evil.com&gt;&quot;)
 earliest=-7d
-| stats count by RecipientAddress, DeliveryStatus, MessageTraceId
+| stats count, values(status_code) AS status by recipient, message_id
 | sort - count</code></pre>
-<p>Alternatively, use Microsoft Graph API:</p>
+<p>Alternatively, use Microsoft Graph API to search all mailboxes at once. This needs Defender for Office 365 and the <code>ThreatHunting.Read.All</code> permission. A request to <code>/users/&lt;address&gt;/messages</code> would read only that one mailbox:</p>
 <pre tabindex="0"><code>import requests
 
 headers = {&quot;Authorization&quot;: f&quot;Bearer {access_token}&quot;}
-params = {
-    &quot;$filter&quot;: f&quot;subject eq 'Urgent: Password Reset Required' and &quot;
-               f&quot;receivedDateTime ge 2024-03-14T00:00:00Z&quot;,
-    &quot;$select&quot;: &quot;sender,toRecipients,subject,receivedDateTime&quot;,
-    &quot;$top&quot;: 100
-}
-response = requests.get(
-    &quot;https://graph.microsoft.com/v1.0/users/admin@company.com/messages&quot;,
-    headers=headers, params=params
+query = &quot;&quot;&quot;
+EmailEvents
+| where Timestamp &gt; ago(7d)
+| where SenderFromAddress =~ &quot;attacker@evil-domain.com&quot;
+    or Subject =~ &quot;Urgent: Password Reset Required&quot;
+| project Timestamp, SenderFromAddress, RecipientEmailAddress, Subject, DeliveryAction
+&quot;&quot;&quot;
+response = requests.post(
+    &quot;https://graph.microsoft.com/v1.0/security/runHuntingQuery&quot;,
+    headers=headers, json={&quot;Query&quot;: query}
 )
-messages = response.json()[&quot;value&quot;]
+response.raise_for_status()
+messages = response.json()[&quot;results&quot;]
 print(f&quot;Found {len(messages)} matching messages&quot;)</code></pre>
 <h3 id="s-step-4-identify-impacted-users-who-clicked">Step 4: Identify Impacted Users (Who Clicked)</h3>
 <p>Check proxy/web logs for users who visited the phishing URL:</p>
@@ -158,16 +160,20 @@ print(f&quot;Found {len(messages)} matching messages&quot;)</code></pre>
 <p>Check if credentials were submitted (POST requests to phishing domain):</p>
 <pre tabindex="0"><code>index=proxy dest=&quot;evil-login.example.com&quot; http_method=POST earliest=-7d
 | stats count by src_ip, user, url, status</code></pre>
+<p>This works only if the proxy decrypts HTTPS. Otherwise it logs a <code>CONNECT</code> request and never sees the <code>POST</code>, so treat everyone who visited the site as having entered a password.</p>
 <h3 id="s-step-5-containment-actions">Step 5: Containment Actions</h3>
 <p><strong>Purge emails from all mailboxes:</strong></p>
 <pre tabindex="0"><code># Microsoft 365 Compliance Search and Purge
+# A purge needs this kind of session, and the ExchangeOnlineManagement module 3.9.0 or later
+Connect-IPPSSession -EnableSearchOnlySession
+
 New-ComplianceSearch -Name &quot;Phishing_Purge_2024_0315&quot; `
     -ExchangeLocation All `
     -ContentMatchQuery '(From:attacker@evil-domain.com) AND (Subject:&quot;Urgent: Password Reset Required&quot;)'
 
 Start-ComplianceSearch -Identity &quot;Phishing_Purge_2024_0315&quot;
 
-# After search completes, execute purge
+# After search completes, execute purge. It removes at most 10 items from each mailbox at a time
 New-ComplianceSearchAction -SearchName &quot;Phishing_Purge_2024_0315&quot; -Purge -PurgeType SoftDelete</code></pre>
 <p><strong>Block indicators:</strong></p>
 <ul>

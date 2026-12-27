@@ -30,6 +30,9 @@
 <h1>Hardening Linux Endpoint with CIS Benchmark</h1>
 <p class="lead">Hardens Linux endpoints using CIS Benchmark recommendations for Ubuntu, RHEL, and CentOS to reduce attack surface, enforce security baselines, and meet compliance requirements. Use when deploying new Linux servers, remediating audit findings, or establishing security baselines for Linux infrastructure. Activates for requests involving Linux hardening, CIS benchmarks for Linux, server security baselines, or Linux configuration compliance.</p>
 <details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-pitfalls">Common Pitfalls</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 26, 2026: corrected SSH settings that the server ignored, a firewall that was turned on before SSH was allowed, commands and packages that Ubuntu doesn&#39;t have, password rules that were never written to a file and skipped existing accounts, audit rules that missed deleted files, and section numbers from an older benchmark.</p>
+</blockquote>
 <h2 id="s-when-to-use">When to Use</h2>
 <p>Use this skill when:</p>
 <ul>
@@ -47,8 +50,9 @@
 <li>Ansible for enterprise-scale remediation (optional)</li>
 </ul>
 <h2 id="s-workflow">Workflow</h2>
+<p>The commands are for Ubuntu, and the numbers are the sections in CIS&#39;s benchmarks for Ubuntu 22.04 and 24.04 (v2.0.0). Other versions and distributions can number them differently.</p>
 <h3 id="s-step-1-filesystem-configuration-section-1">Step 1: Filesystem Configuration (Section 1)</h3>
-<pre tabindex="0"><code># 1.1.1 Disable unused filesystems
+<pre tabindex="0"><code># 1.1.1 Disable unused filesystems. squashfs and udf are Level 2 only. Azure needs udf to set up a VM
 cat &gt;&gt; /etc/modprobe.d/CIS.conf &lt;&lt; 'EOF'
 install cramfs /bin/true
 install freevxfs /bin/true
@@ -59,13 +63,11 @@ install squashfs /bin/true
 install udf /bin/true
 EOF
 
-# 1.1.2 Ensure /tmp is a separate partition with nodev,nosuid,noexec
-# /etc/fstab entry:
-# tmpfs /tmp tmpfs defaults,rw,nosuid,nodev,noexec,relatime 0 0
+# 1.1.2 Ensure /tmp is a separate partition with nodev,nosuid,noexec (from the next restart)
+echo &quot;tmpfs /tmp tmpfs defaults,rw,nosuid,nodev,noexec,relatime 0 0&quot; &gt;&gt; /etc/fstab
 systemctl unmask tmp.mount
-systemctl enable tmp.mount
 
-# 1.1.8 Ensure nodev option on /dev/shm
+# 1.1.2.2 Ensure nodev option on /dev/shm
 mount -o remount,nodev,nosuid,noexec /dev/shm
 echo &quot;tmpfs /dev/shm tmpfs defaults,nodev,nosuid,noexec 0 0&quot; &gt;&gt; /etc/fstab
 
@@ -73,19 +75,24 @@ echo &quot;tmpfs /dev/shm tmpfs defaults,nodev,nosuid,noexec 0 0&quot; &gt;&gt; 
 chown root:root /boot/grub/grub.cfg
 chmod 600 /boot/grub/grub.cfg
 # Set GRUB password
-grub-mkpasswd-pbkdf2  # Generate hash, add to /etc/grub.d/40_custom</code></pre>
-<h3 id="s-step-2-services-and-network-sections-2-3">Step 2: Services and Network (Sections 2-3)</h3>
+grub-mkpasswd-pbkdf2  # Generate the hash
+# Add these two lines to the end of /etc/grub.d/40_custom, then run update-grub:
+#   set superusers=&quot;admin&quot;
+#   password_pbkdf2 admin &lt;hash&gt;
+# Every start then waits for this password. For servers that must start on their own, first
+# add --unrestricted to the CLASS line in /etc/grub.d/10_linux, so that only changes need it</code></pre>
+<h3 id="s-step-2-services-and-network-sections-2-4">Step 2: Services and Network (Sections 2-4)</h3>
 <pre tabindex="0"><code># 2.1 Disable unnecessary services
 systemctl disable --now avahi-daemon
 systemctl disable --now cups
 systemctl disable --now rpcbind
 systemctl disable --now xinetd
 
-# 2.2 Ensure NTP is configured
+# 2.3 Ensure NTP is configured
 apt install chrony -y  # or systemd-timesyncd
 systemctl enable --now chrony
 
-# 3.1 Network parameters (host only, not router)
+# 3.3 Network parameters (host only, not router)
 cat &gt;&gt; /etc/sysctl.d/99-cis.conf &lt;&lt; 'EOF'
 net.ipv4.ip_forward = 0
 net.ipv4.conf.all.send_redirects = 0
@@ -108,15 +115,15 @@ net.ipv6.conf.default.accept_ra = 0
 EOF
 sysctl --system
 
-# 3.4 Configure firewall (UFW or firewalld)
-ufw enable
+# 4 Configure firewall (UFW or firewalld). Allow SSH before you turn it on
+ufw allow ssh
 ufw default deny incoming
 ufw default allow outgoing
-ufw allow ssh</code></pre>
-<h3 id="s-step-3-access-control-sections-4-5">Step 3: Access Control (Sections 4-5)</h3>
-<pre tabindex="0"><code># 5.2 SSH Server Configuration (/etc/ssh/sshd_config)
-sed -i 's/#Protocol 2/Protocol 2/' /etc/ssh/sshd_config
-cat &gt;&gt; /etc/ssh/sshd_config &lt;&lt; 'EOF'
+ufw enable</code></pre>
+<h3 id="s-step-3-access-control-section-5">Step 3: Access Control (Section 5)</h3>
+<pre tabindex="0"><code># 5.1 SSH Server Configuration. sshd keeps the first value it finds for each setting, and
+# sshd_config reads the files in sshd_config.d first, so lines added at its end can be ignored
+cat &gt; /etc/ssh/sshd_config.d/00-cis.conf &lt;&lt; 'EOF'
 LogLevel VERBOSE
 MaxAuthTries 4
 PermitRootLogin no
@@ -129,28 +136,39 @@ AllowTcpForwarding no
 ClientAliveInterval 300
 ClientAliveCountMax 3
 EOF
-systemctl restart sshd
+sshd -t &amp;&amp; systemctl restart ssh  # On RHEL the service is called sshd
+sshd -T | grep -i -E 'permitrootlogin|passwordauthentication|x11forwarding'  # Settings in use
 
 # 5.3 Password policy (PAM)
-# /etc/security/pwquality.conf
+apt install libpam-pwquality -y
+mkdir -p /etc/security/pwquality.conf.d
+cat &gt; /etc/security/pwquality.conf.d/50-cis.conf &lt;&lt; 'EOF'
 minlen = 14
 dcredit = -1
 ucredit = -1
 ocredit = -1
 lcredit = -1
+EOF
 
 # 5.4 User account settings
-# /etc/login.defs
-PASS_MAX_DAYS 365
-PASS_MIN_DAYS 1
-PASS_WARN_AGE 7
+sed -i -E -e 's/^PASS_MAX_DAYS.*/PASS_MAX_DAYS 365/' \
+  -e 's/^PASS_MIN_DAYS.*/PASS_MIN_DAYS 1/' \
+  -e 's/^PASS_WARN_AGE.*/PASS_WARN_AGE 7/' /etc/login.defs
 
 # Lock inactive accounts
-useradd -D -f 30</code></pre>
-<h3 id="s-step-4-audit-and-logging-section-4">Step 4: Audit and Logging (Section 4)</h3>
+useradd -D -f 30
+
+# Both of these only cover accounts made later, so change each existing account too.
+# Look at the last change with chage -l first: a password older than 395 days locks the account
+chage --maxdays 365 --mindays 1 --warndays 7 --inactive 30 username</code></pre>
+<h3 id="s-step-4-audit-and-logging-section-6">Step 4: Audit and Logging (Section 6)</h3>
 <pre tabindex="0"><code># Install and configure auditd
 apt install auditd audispd-plugins -y
 systemctl enable --now auditd
+
+# Make sudo keep its own log, which one of the rules below watches
+echo 'Defaults logfile=&quot;/var/log/sudo.log&quot;' &gt; /etc/sudoers.d/cis-logfile
+chmod 440 /etc/sudoers.d/cis-logfile &amp;&amp; visudo -cf /etc/sudoers.d/cis-logfile
 
 # /etc/audit/rules.d/cis.rules
 cat &gt; /etc/audit/rules.d/cis.rules &lt;&lt; 'EOF'
@@ -165,9 +183,10 @@ cat &gt; /etc/audit/rules.d/cis.rules &lt;&lt; 'EOF'
 -w /var/log/faillog -p wa -k logins
 -w /var/log/lastlog -p wa -k logins
 -a always,exit -F arch=b64 -S chmod -S fchmod -S fchmodat -k perm_mod
--a always,exit -F arch=b64 -S unlink -S rmdir -S rename -k delete
--w /sbin/insmod -p x -k modules
--w /sbin/modprobe -p x -k modules
+-a always,exit -F arch=b64 -S unlink -S unlinkat -S rmdir -S rename -S renameat -S renameat2 -k delete
+# insmod and modprobe are links to kmod
+-w /usr/bin/kmod -p x -k modules
+-a always,exit -F arch=b64 -S init_module -S finit_module -S delete_module -k modules
 -e 2
 EOF
 augenrules --load
@@ -176,15 +195,21 @@ augenrules --load
 echo &quot;*.* @@syslog-server.corp.com:514&quot; &gt;&gt; /etc/rsyslog.d/50-remote.conf
 systemctl restart rsyslog</code></pre>
 <h3 id="s-step-5-assess-with-openscap">Step 5: Assess with OpenSCAP</h3>
-<pre tabindex="0"><code># Install OpenSCAP
-apt install openscap-scanner scap-security-guide -y
+<pre tabindex="0"><code># Install OpenSCAP (Ubuntu 22.04 calls the package libopenscap8)
+apt install openscap-scanner unzip -y
 
-# Run CIS benchmark assessment
+# Get the CIS rules from the ComplianceAsCode project. Ubuntu has no current package for them.
+# On RHEL, install openscap-scanner and scap-security-guide with dnf instead
+curl -LO https://github.com/ComplianceAsCode/content/releases/download/v0.1.83/scap-security-guide-0.1.83.zip
+curl -LO https://github.com/ComplianceAsCode/content/releases/download/v0.1.83/scap-security-guide-0.1.83.zip.sha512
+sha512sum -c scap-security-guide-0.1.83.zip.sha512 &amp;&amp; unzip scap-security-guide-0.1.83.zip
+
+# Run CIS benchmark assessment, with the file for your version, such as ssg-ubuntu2404-ds.xml
 oscap xccdf eval \
   --profile xccdf_org.ssgproject.content_profile_cis_level1_server \
   --results /tmp/cis_results.xml \
   --report /tmp/cis_report.html \
-  /usr/share/xml/scap/ssg/content/ssg-ubuntu2204-ds.xml
+  scap-security-guide-0.1.83/ssg-ubuntu2204-ds.xml
 
 # View HTML report in browser for detailed results</code></pre>
 <h2 id="s-key-concepts">Key Concepts</h2>

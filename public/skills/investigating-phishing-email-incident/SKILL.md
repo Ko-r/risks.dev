@@ -62,7 +62,7 @@ nist_csf:
 ---
 # Investigating Phishing Email Incident
 
-> **Note from risks.dev:** We changed this guide on December 26, 2026: replaced Microsoft's retired AzureAD and MSOnline commands with Microsoft Graph PowerShell; updated MITRE ATT&CK IDs that MITRE has replaced; abuse.ch now needs a free key for this data, so the example sends one.
+> **Note from risks.dev:** We changed this guide on December 26, 2026: replaced Microsoft's retired AzureAD and MSOnline commands with Microsoft Graph PowerShell; updated MITRE ATT&CK IDs that MITRE has replaced; abuse.ch now needs a free key for this data, so the example sends one; corrected the Splunk message trace search, which used a source type and a field that don't exist; replaced a Graph request that read only one mailbox with one that finds every recipient; added the sign-in that Microsoft requires for a purge; and said when proxy logs can show a submitted password.
 
 ## When to Use
 
@@ -172,34 +172,36 @@ Submit to sandbox (Any.Run or Joe Sandbox) for dynamic analysis of macros, Power
 
 ### Step 3: Determine Campaign Scope
 
-Search for all recipients of the same phishing email in Splunk:
+Search for all recipients of the same phishing email in Splunk. This uses the fields of the Splunk Add-on for Microsoft Office 365:
 
 ```spl
-index=email sourcetype="o365:messageTrace"
-(SenderAddress="attacker@evil-domain.com" OR Subject="Urgent: Password Reset Required"
- OR MessageId="<phishing-message-id@evil.com>")
+index=email sourcetype IN ("o365:graph:messagetrace", "o365:reporting:messagetrace")
+(src_user="attacker@evil-domain.com" OR subject="Urgent: Password Reset Required"
+ OR message_id="<phishing-message-id@evil.com>")
 earliest=-7d
-| stats count by RecipientAddress, DeliveryStatus, MessageTraceId
+| stats count, values(status_code) AS status by recipient, message_id
 | sort - count
 ```
 
-Alternatively, use Microsoft Graph API:
+Alternatively, use Microsoft Graph API to search all mailboxes at once. This needs Defender for Office 365 and the `ThreatHunting.Read.All` permission. A request to `/users/<address>/messages` would read only that one mailbox:
 
 ```python
 import requests
 
 headers = {"Authorization": f"Bearer {access_token}"}
-params = {
-    "$filter": f"subject eq 'Urgent: Password Reset Required' and "
-               f"receivedDateTime ge 2024-03-14T00:00:00Z",
-    "$select": "sender,toRecipients,subject,receivedDateTime",
-    "$top": 100
-}
-response = requests.get(
-    "https://graph.microsoft.com/v1.0/users/admin@company.com/messages",
-    headers=headers, params=params
+query = """
+EmailEvents
+| where Timestamp > ago(7d)
+| where SenderFromAddress =~ "attacker@evil-domain.com"
+    or Subject =~ "Urgent: Password Reset Required"
+| project Timestamp, SenderFromAddress, RecipientEmailAddress, Subject, DeliveryAction
+"""
+response = requests.post(
+    "https://graph.microsoft.com/v1.0/security/runHuntingQuery",
+    headers=headers, json={"Query": query}
 )
-messages = response.json()["value"]
+response.raise_for_status()
+messages = response.json()["results"]
 print(f"Found {len(messages)} matching messages")
 ```
 
@@ -223,19 +225,24 @@ index=proxy dest="evil-login.example.com" http_method=POST earliest=-7d
 | stats count by src_ip, user, url, status
 ```
 
+This works only if the proxy decrypts HTTPS. Otherwise it logs a `CONNECT` request and never sees the `POST`, so treat everyone who visited the site as having entered a password.
+
 ### Step 5: Containment Actions
 
 **Purge emails from all mailboxes:**
 
 ```powershell
 # Microsoft 365 Compliance Search and Purge
+# A purge needs this kind of session, and the ExchangeOnlineManagement module 3.9.0 or later
+Connect-IPPSSession -EnableSearchOnlySession
+
 New-ComplianceSearch -Name "Phishing_Purge_2024_0315" `
     -ExchangeLocation All `
     -ContentMatchQuery '(From:attacker@evil-domain.com) AND (Subject:"Urgent: Password Reset Required")'
 
 Start-ComplianceSearch -Identity "Phishing_Purge_2024_0315"
 
-# After search completes, execute purge
+# After search completes, execute purge. It removes at most 10 items from each mailbox at a time
 New-ComplianceSearchAction -SearchName "Phishing_Purge_2024_0315" -Purge -PurgeType SoftDelete
 ```
 
