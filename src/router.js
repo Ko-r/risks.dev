@@ -2,131 +2,179 @@
 // Given the enriched index, pick the few skills that fit a query so the
 // customer's AI never has to sift through all of them.
 
-// Words too general to pick a guide by. Short ones would also match inside other
-// words, such as "our" in "source".
-const STOP = new Set(`
-  a an the and or for to of in on at by from into with without as if it its be is are was were has have had
-  i me my we us our you your they their this that these those some any all no not
-  how what which when where who why do does did can could should would will may
-  find search show give tell list read get need want help make please about using use
-  walk through explain learn know look looking best way cover covers covering step steps
-  guide guides security skill skills
-`.trim().split(/\s+/));
+import { COMMON, guesses, ID, LONGEST_PHRASE, meaningsOf, phraseKey, stem, stemsOf, STOP, tokenize, wordsOf } from "./words.js";
 
-export function tokenize(text) {
-  const words = (text || "")
-    .toLowerCase()
-    .split(/[^a-z0-9.+_-]+/)
-    .map((t) => t.replace(/^[._-]+|[._-]+$/g, "")); // the full stop after a sentence isn't part of the word
-  return [...new Set(words)].filter((t) => t.length > 1 && !STOP.has(t));
-}
+export { tokenize };
 
-// MITRE ATT&CK and ATLAS techniques, NIST CSF and NIST AI RMF, such as T1555.003,
-// AML.T0051, DE.CM-01 and MEASURE-2.7.
-const ID = /^(?:(?:aml\.)?t\d{4}(?:\.\d{3})?|(?:gv|id|pr|de|rs|rc)\.[a-z]{2}-\d{1,2}|(?:govern|map|measure|manage)-\d\.\d{1,2})$/;
-
-// The forms a search word can take in a guide: "secure" is "securing" in a name,
-// and "containers" is "container". Every form starts with the stem, so a guide
-// without the stem can be skipped after one check.
-function forms(word) {
-  if (ID.test(word)) return { stem: word, exact: word, isId: true };
-  if (word.startsWith("respond")) return { stem: "respon", exact: word, other: "response" };
-  const stem = word.slice(0, -1);
-  if (word.length > 4 && word.endsWith("e")) return { stem, exact: word, other: `${stem}ing` };
-  if (word.length > 4 && /[^s]s$/.test(word)) return { stem, exact: word, other: stem };
-  return { stem: word, exact: word };
-}
-
-// Lowercased, pre-split fields for each skill, worked out once and reused.
-// Doing this on every search used up most of the Worker's CPU allowance.
-const prepared = new WeakMap();
-function prepare(skill) {
-  let p = prepared.get(skill);
-  if (!p) {
-    const lower = (list) => (list || []).map((t) => t.toLowerCase());
-    const name = (skill.name || "").toLowerCase();
-    const sub = (skill.subdomain || "").toLowerCase();
-    const tags = lower(skill.tags);
-    p = {
-      name,
-      nameWords: new Set(name.split(/[-_]/)),
-      sub,
-      subWords: new Set(sub.split(/[-_]/)),
-      desc: (skill.description || "").toLowerCase(),
-      // Joined with a newline, which no search word contains.
-      tags: new Set(tags),
-      tagText: tags.join("\n"),
-      mitreText: lower(skill.mitre_attack).join("\n"),
-      nistText: lower(skill.nist_csf).join("\n"),
-      // MITRE ATLAS (AI/ML attack ids, e.g. AML.T0051) and NIST AI RMF, for
-      // AI-security guides. Present on a subset of guides; empty otherwise.
-      atlasText: lower(skill.atlas_techniques).join("\n"),
-      aiRmfText: lower(skill.nist_ai_rmf).join("\n"),
+// What the search needs to know about a guide. Worked out once, so the two libraries share it.
+const read = new WeakMap();
+function readGuide(skill) {
+  let guide = read.get(skill);
+  if (!guide) {
+    const name = wordsOf(skill.name);
+    // A guide filed under incident response often isn't tagged that way too.
+    const tags = wordsOf([...(skill.tags || []), skill.subdomain].join(" "));
+    const description = wordsOf(skill.description);
+    // How well each word fits, from 0 to 1. One in the name says more than one in the
+    // description, and the most if the name has few other words.
+    const points = new Map();
+    const add = (stems, worth) => {
+      for (const s of new Set(stems)) points.set(s, (points.get(s) || 0) + worth);
     };
-    p.all = [p.name, p.sub, p.desc, p.tagText, p.mitreText, p.nistText, p.atlasText, p.aiRmfText].join("\n");
-    prepared.set(skill, p);
+    const nameStems = stemsOf(name);
+    add(nameStems, 5 / (0.4 + 0.12 * nameStems.length));
+    add(stemsOf(tags), 3);
+    add(stemsOf(description), 1);
+    for (const [s, p] of points) points.set(s, p / (p + 1.2));
+    // Some IDs stand only in the name or the description.
+    const listed = [skill.mitre_attack, skill.nist_csf, skill.atlas_techniques, skill.nist_ai_rmf].flatMap((ids) => ids || []);
+    const ids = new Set(listed.map((id) => id.toLowerCase()));
+    for (const word of [...name, ...tags, ...description]) if (ID.test(word)) ids.add(word);
+    guide = { name: name.join(" "), fits: points, ids };
+    read.set(skill, guide);
+  }
+  return guide;
+}
+
+// For each word and ID of a library: the guides that have it, as [guide, fit, guide, fit, ...].
+// Worked out once, while the Worker starts, so a search only looks at guides with its words.
+const prepared = new WeakMap();
+function prepare(index) {
+  let p = prepared.get(index);
+  if (!p) {
+    p = { skills: index.skills, total: index.skills.length, words: new Map(), ids: new Map(), names: new Map() };
+    const add = (map, key, guide, fit) => {
+      const list = map.get(key);
+      if (list) list.push(guide, fit);
+      else map.set(key, [guide, fit]);
+    };
+    index.skills.forEach((skill, i) => {
+      const { name, fits, ids } = readGuide(skill);
+      p.names.set(name, i);
+      for (const [s, fit] of fits) add(p.words, s, i, fit);
+      for (const id of ids) add(p.ids, id, i, 1);
+      // Someone who asks for T1555 can also use a guide about T1555.003.
+      const parents = new Set([...ids].filter((id) => /\.\d{3}$/.test(id)).map((id) => id.slice(0, -4)));
+      for (const id of parents) if (!ids.has(id)) add(p.ids, id, i, 0.9);
+    });
+    prepared.set(index, p);
   }
   return p;
 }
 
-// How well one form of a word fits a guide.
-function scoreForm(p, word) {
-  let score = 0;
-  if (p.nameWords.has(word)) score += 10;
-  else if (p.name.includes(word)) score += 6;
-  if (p.tags.has(word)) score += 6;
-  else if (p.tagText.includes(word)) score += 3;
-  if (p.subWords.has(word)) score += 5;
-  else if (p.sub.includes(word)) score += 2;
-  if (p.mitreText.includes(word)) score += 6;
-  if (p.nistText.includes(word)) score += 4;
-  if (p.atlasText.includes(word)) score += 6;
-  if (p.aiRmfText.includes(word)) score += 4;
-  if (p.desc.includes(word)) score += 2;
-  return score;
-}
-
-function scoreWord(p, { stem, exact, other, isId }) {
-  if (!p.all.includes(stem)) return 0;
-  const score = scoreForm(p, exact);
-  // Someone who gives an ID wants the guides that carry it, whatever else they say.
-  if (isId) return score + 50;
-  // The word as typed counts a little more than another form of it.
-  return other ? Math.max(score, 0.9 * scoreForm(p, other)) : score;
-}
-
-// How much a word counts: in full if only one guide has it, about a tenth if they
-// all do, and nothing if none does. An ID always counts in full.
-const weightOf = ({ isId }, uses, total) => (isId ? 1 : uses && Math.log(1 + total / uses) / Math.log(1 + total));
-
-// Every guide's score for a query. guides: what prepare() made of each skill.
-// words: what forms() made of each query word.
-function scoreAll(guides, words, phrase) {
-  const uses = words.map(() => 0); // how many guides have each word
-  const found = guides.map((p) =>
-    words.map((word, w) => {
-      const score = scoreWord(p, word);
-      if (score) uses[w]++;
-      return score;
-    })
-  );
-  const weights = words.map((word, w) => weightOf(word, uses[w], guides.length));
-  const name = phrase.split(/[^a-z0-9]+/).filter(Boolean).join("-");
-  return guides.map((p, i) => {
-    let score = found[i].reduce((sum, s, w) => sum + s * weights[w], 0);
-    // Whole-phrase bonus: the query, verbatim, inside the description or name.
-    // (If it is, its words matched above, so a zero score can skip this slow check.)
-    if (score && phrase.length > 3 && (p.desc.includes(phrase) || p.name.includes(phrase))) score += 8;
-    // Someone who types a guide's name wants that guide, not one with a longer name.
-    if (p.name === name) score += 50;
-    return score;
+// The guides that have all of these words, in the same form. Undefined if there are none.
+function guidesWith(p, stems) {
+  const lists = stems.map((s) => p.words.get(s));
+  if (!lists.length || lists.includes(undefined)) return undefined;
+  if (lists.length === 1) return lists[0];
+  const sums = new Map();
+  lists.forEach((list, n) => {
+    for (let k = 0; k < list.length; k += 2) {
+      const [times, sum] = sums.get(list[k]) ?? [0, 0];
+      if (times === n) sums.set(list[k], [n + 1, sum + list[k + 1]]);
+    }
   });
+  const all = [...sums].filter(([, [times]]) => times === lists.length).flatMap(([guide, [times, sum]]) => [guide, sum / times]);
+  return all.length ? all : undefined;
+}
+
+// How much a word counts: the fewer guides have it, the more.
+const rarity = (uses, total) => Math.log(1 + (total - uses + 0.5) / (uses + 0.5));
+
+// What a guide gets for having the whole search word for word, as a share of what its words count.
+const WHOLE_SEARCH = 0.4;
+
+// The whole search, such as "known exploited vulnerabilities", for finding it in a guide.
+// Without the filler words around it, but "security" is part of a term, as in "API security".
+function phraseOf(words) {
+  const says = (word) => word === "security" || !STOP.has(word);
+  const phrase = words.slice(words.findIndex(says), words.findLastIndex(says) + 1);
+  const escaped = phrase.map((word) => word.replace(/[.+]/g, "\\$&"));
+  return phrase.length > 1 ? new RegExp(`(?<![a-z0-9+])${escaped.join("[^a-z0-9+]+")}`, "i") : undefined;
+}
+
+// Every guide's score for a search.
+function scoreAll(p, words) {
+  const scores = new Float64Array(p.total);
+  const has = new Uint8Array(p.total); // how many of the words each guide has
+  let known = 0; // how many of them any guide has
+  let worth = 0; // what they count together
+  const seen = new Set();
+  let counted = 0;
+  for (let i = 0; i < words.length && counted < MAX_WORDS; i++) {
+    const word = words[i];
+    const own = stem(word);
+    const rest = words.slice(i, i + 3 * LONGEST_PHRASE);
+    // What this word can mean, each with how much that counts. The best fit counts, not the sum.
+    const meanings = [];
+    const add = (terms, weight) => {
+      const guides = guidesWith(p, terms);
+      if (!guides) return 0;
+      const most = weight * rarity(guides.length / 2, p.total);
+      meanings.push([guides, most]);
+      return most;
+    };
+    if (!STOP.has(word) && word.length > 1) {
+      if (!seen.has(own)) {
+        counted++;
+        const common = COMMON.has(word);
+        worth += add([own], common ? 0.25 : 1);
+        const guides = p.words.get(own) ?? [];
+        if (guides.length) known++;
+        for (let k = 0; k < guides.length; k += 2) has[guides[k]]++;
+        if (!common && !p.words.has(own) && !meaningsOf([word]).length) for (const guess of guesses(word)) add([guess], 0.8);
+      }
+      // Without the filler words, for "steal our passwords".
+      addPhrases(rest.filter((next) => !STOP.has(next)));
+    }
+    // As typed, for "break in".
+    addPhrases(rest);
+    // "take over" is also "takeover". But "in it" isn't "init".
+    const joined = stem(word + (rest[1] ?? ""));
+    if (!STOP.has(word) && !STOP.has(rest[1]) && !seen.has(joined)) {
+      seen.add(joined);
+      add([joined], 1);
+    }
+
+    function addPhrases(next) {
+      for (let n = 1; n <= LONGEST_PHRASE && n <= next.length; n++) {
+        const phrase = next.slice(0, n);
+        const key = phraseKey(phrase);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        for (const terms of meaningsOf(phrase)) add(terms, 0.8);
+      }
+    }
+
+    const best = new Map();
+    for (const [guides, weight] of meanings) {
+      for (let k = 0; k < guides.length; k += 2) {
+        const score = weight * guides[k + 1];
+        if (score > (best.get(guides[k]) || 0)) best.set(guides[k], score);
+      }
+    }
+    for (const [guide, score] of best) scores[guide] += score;
+    // Someone who gives an ID wants the guides that carry it, whatever else they say.
+    const carry = p.ids.get(word) ?? [];
+    for (let k = 0; k < carry.length; k += 2) scores[carry[k]] += 50 * carry[k + 1];
+  }
+  // Only a guide that has every known word can have the whole search. The last one may be unfinished.
+  const phrase = phraseOf(words);
+  if (phrase && worth) {
+    p.skills.forEach(({ name, tags, description }, i) => {
+      if (has[i] === known && [name, ...(tags || []), description].some((text) => phrase.test(text))) scores[i] += WHOLE_SEARCH * worth;
+    });
+  }
+  // Someone who types a guide's name wants that guide, not one with a longer name.
+  const named = p.names.get(words.join(" "));
+  if (named !== undefined) scores[named] += 100;
+  return scores;
 }
 
 export const DEFAULT_LIMIT = 8;
 export const MAX_LIMIT = 25;
 // Each word adds to the time a search takes, and Cloudflare's free plan allows 10 ms.
-const MAX_WORDS = 20;
+const MAX_WORDS = 40;
 
 function clampLimit(limit) {
   const n = Math.trunc(Number(limit ?? DEFAULT_LIMIT));
@@ -135,30 +183,25 @@ function clampLimit(limit) {
 
 export function searchSkills(index, query, { limit, subdomain } = {}) {
   const max = clampLimit(limit);
-  const tokens = tokenize(query);
-  const phrase = (query || "").toLowerCase().trim();
-  let pool = index.skills;
-  if (subdomain) {
-    const s = subdomain.toLowerCase();
-    pool = pool.filter((sk) => (sk.subdomain || "").toLowerCase() === s);
+  const subject = (subdomain || "").toLowerCase();
+  const inSubject = (skill) => !subject || (skill.subdomain || "").toLowerCase() === subject;
+  if (tokenize(query).length === 0) {
+    // No usable query: return the first guides (useful with a subdomain filter).
+    return index.skills.filter(inSubject).slice(0, max).map((skill) => ({ ...skill, score: 0 }));
   }
-  if (tokens.length === 0) {
-    // No usable query: return the pool head (useful with a subdomain filter).
-    return pool.slice(0, max).map((sk) => ({ ...sk, score: 0 }));
-  }
-  const scores = scoreAll(pool.map(prepare), tokens.slice(0, MAX_WORDS).map(forms), phrase);
-  const scored = pool
-    .map((sk, i) => ({ sk, score: scores[i] }))
-    .filter((x) => x.score > 0)
+  const scores = scoreAll(prepare(index), wordsOf(query));
+  return index.skills
+    .map((skill, i) => ({ skill, score: scores[i] }))
+    .filter(({ skill, score }) => score > 0 && inSubject(skill))
     .sort((a, b) => b.score - a.score)
-    .slice(0, max);
-  return scored.map((x) => ({
-    name: x.sk.name,
-    description: x.sk.description,
-    subdomain: x.sk.subdomain,
-    tags: x.sk.tags,
-    score: x.score,
-  }));
+    .slice(0, max)
+    .map(({ skill, score }) => ({
+      name: skill.name,
+      description: skill.description,
+      subdomain: skill.subdomain,
+      tags: skill.tags,
+      score,
+    }));
 }
 
 export function listSubdomains(index) {
@@ -195,9 +238,9 @@ function sharedWords(index) {
   if (!s) {
     const words = new Map(
       index.skills.map((skill) => {
-        const { tags, nameWords } = prepare(skill);
-        const name = [...nameWords].filter((w) => !STOP.has(w));
-        return [skill, new Set([...[...tags].map((t) => `tag ${t}`), ...name.map((w) => `name ${w}`)])];
+        const name = skill.name.toLowerCase().split(/[-_]/).filter((w) => !STOP.has(w));
+        const tags = (skill.tags || []).map((t) => `tag ${t.toLowerCase()}`);
+        return [skill, new Set([...tags, ...name.map((w) => `name ${w}`)])];
       })
     );
     const uses = new Map(countValues(index, (skill) => words.get(skill)).map(({ value, count }) => [value, count]));

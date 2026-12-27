@@ -38,6 +38,8 @@ src/                  the Worker
   prompts.js          the ready-made prompts
   resources.js        guides as MCP resources and skills
   router.js           search and related guides
+  words.js            how the search reads and compares words
+  everyday-words.js   what the guides call things people say in other words
   defense.js          the defensive library
   discovery.js        server card, AI catalog and API catalog
   a2a.js, agent-search.js   search for apps without MCP
@@ -53,6 +55,16 @@ test/                 the tests
 ```
 
 In `src/`, edit `defense-guides.json` and `featured-guides.json` by hand. The build makes `skills-index.json` and `skill-entries.json`.
+
+## Search
+
+Search looks at each guide's name, tags, subject and description, not its full text. It runs inside the Worker, uses no AI model, and sends nothing anywhere.
+
+- **Other forms of a word:** "encrypted" also finds "encryption". `src/words.js` has the rules.
+- **Everyday words:** "scam" finds phishing guides. `src/everyday-words.js` has the list, and says how to add a word. A test checks that every row can be read and that every guide word is in a guide.
+- **Typing mistakes:** "ransomeware" finds ransomware guides. This only happens for words that no guide has.
+- **Exact terms:** a guide that has the whole search word for word, such as "known exploited vulnerabilities", gets extra points.
+- **What counts most:** a word in a guide's name counts more than one in its description, and a rare word more than a common one. A MITRE or NIST ID puts the guides that carry it first.
 
 ## Build
 

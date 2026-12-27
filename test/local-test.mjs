@@ -7,7 +7,9 @@ import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { defenseIndex } from "../src/defense.js";
 import { FULL_NOTE, handleMessage, instructionsFor, SERVER_INFO } from "../src/mcp.js";
+import { EVERYDAY_WORDS } from "../src/everyday-words.js";
 import { searchSkills } from "../src/router.js";
+import { stemsOf, wordsOf } from "../src/words.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const lib = process.argv[2] || join(here, "..", "public");
@@ -98,6 +100,43 @@ check("a rare word beats a common one", first("MailItemsAccessed investigation",
 check("a word no guide uses doesn't get in the way", first("zzzqqq MailItemsAccessed investigation", small) === "reading-mailbox-logs", first("zzzqqq MailItemsAccessed investigation", small));
 check("an ID counts in full, however common it is", first("T1078 mailbox", small)?.endsWith("-investigation"), first("T1078 mailbox", small));
 check("a rare word finds its guide in the real library", first("MailItemsAccessed investigation") === "investigating-compromised-microsoft-365-mailboxes-with-kql", first("MailItemsAccessed investigation"));
+
+// search: people's own words, other forms of a word, typing mistakes
+const own = {
+  "my email got hacked": "detecting-email-account-compromise",
+  "We had a data breach, what now?": "containing-active-breach",
+  "cloud security checklist": "auditing-cloud-with-cis-benchmarks",
+  "k8s audit logs": "analyzing-kubernetes-audit-logs",
+  "kuberne audit logs": "analyzing-kubernetes-audit-logs",
+  "analyse malware behaviour in a sandbox": "analyzing-malware-behavior-with-cuckoo-sandbox",
+  "set up a vpn": "deploying-tailscale-for-zero-trust-vpn",
+};
+const missed = Object.keys(own).filter((q) => first(q) !== own[q]);
+check("search understands everyday words", !missed.length, missed.map((q) => `${q}: ${first(q)}`).join("; "));
+const same = (a, b) => namesOf(a).join() === namesOf(b).join();
+const namesOf = (query, library = index) => searchSkills(library, query, { limit: 8 }).map((s) => s.name);
+check("other forms of a word find the same", same("encrypting backups", "encrypted backup") && same("vulnerabilities in containers", "container vulnerability"));
+check("one typing mistake doesn't matter", first("ransomeware response") === "performing-ransomware-response" && first("kubernetse audit logs") === "analyzing-kubernetes-audit-logs", `${first("ransomeware response")}, ${first("kubernetse audit logs")}`);
+const kev = "performing-cve-prioritization-with-kev-catalog";
+check("a guide with the whole search word for word comes first", [index, defenseIndex].every((library) => ["known exploited vulnerabilities", "What are known exploited vulnerab"].every((q) => first(q, library) === kev)), first("known exploited vulnerabilities"));
+const terms = { skills: [made("api-notes", "An API, and security for it.", ["api"]), made("web-checks", "API security in short.", ["api"])] };
+check("\"security\" is part of a term", first("API security", terms) === "web-checks" && first("API", terms) === "api-notes", first("API security", terms));
+check("filler words around a search change nothing", same("How do I analyze a memory dump?", "analyze a memory dump") && same("is there a way to find rootkits", "way rootkits"));
+const words = { skills: [made("init-scripts", "Look at init and lookout.", ["init"]), made("limiting-privileges", "Only what's needed.", ["privilege"]), made("reading-logs", "Read logs.", ["logs"])] };
+check("small words aren't joined, and \"right\" doesn't mean \"rights\"", namesOf("what is in it, logs", words).join() === "reading-logs" && !namesOf("right now", words).length && namesOf("rights", words).join() === "limiting-privileges", `${namesOf("what is in it, logs", words)}; ${namesOf("right now", words)}`);
+const byParent = { skills: [made("a-part", "One part.", [], { mitre_attack: ["T1555.003"] }), made("b-whole", "All of it.", [], { mitre_attack: ["T1555"] }), made("c-other", "Something else.", [], { mitre_attack: ["T1003"] })] };
+check("a technique also finds guides about its parts, after its own", namesOf("T1555", byParent).join() === "b-whole,a-part" && namesOf("T1555.003", byParent).join() === "a-part", namesOf("T1555", byParent).join());
+
+// The list of everyday words: every row can be read, and every guide word is in a guide.
+const guideWords = index.skills.map((s) => new Set([s.name, s.description, s.subdomain, ...s.tags].flatMap((text) => stemsOf(wordsOf(text)))));
+const badRows = EVERYDAY_WORDS.split("\n").filter((row) => row && !row.startsWith("#")).filter((row) => {
+  if (/^[a-z0-9]+ = [a-z0-9]+(, [a-z0-9]+)*$/.test(row)) return false;
+  if (!/^[a-z0-9]+( [a-z0-9]+)*(, [a-z0-9]+( [a-z0-9]+)*)*: [a-z0-9]+( [a-z0-9]+)*(, [a-z0-9]+( [a-z0-9]+)*)*$/.test(row)) return true;
+  const [guide, everyday] = row.split(": ").map((list) => list.split(", "));
+  const known = (term) => ((stems) => stems.length && guideWords.some((guideHas) => stems.every((s) => guideHas.has(s))))(stemsOf(wordsOf(term)));
+  return !guide.every(known) || everyday.some((word) => guide.includes(word)) || new Set(everyday).size < everyday.length;
+});
+check("the list of everyday words is in order", !badRows.length, badRows.join(" | "));
 
 // search: a guide's own name finds that guide
 const nested = { skills: [made("a-disk-forensics-plan", "Disk forensics, step by step.", ["disk", "forensics"]), made("disk-forensics", "Look at it.", [])] };
