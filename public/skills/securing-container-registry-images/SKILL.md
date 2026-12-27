@@ -30,7 +30,7 @@ mitre_attack:
 
 # Securing Container Registry Images
 
-> **Note from risks.dev:** We changed this guide on December 19, 2026: installs now use fixed versions and check downloads before running them; replaced the SBOM command that Cosign has removed.
+> **Note from risks.dev:** We changed this guide on December 26, 2026: installs now use fixed versions and check downloads before running them; replaced the SBOM command that Cosign has removed; added what the GitHub workflow lacked: the sign-in to AWS, the installation of syft and Cosign, and the signing key; and updated GitHub actions built for Node 20, which GitHub has removed.
 
 ## When to Use
 
@@ -203,14 +203,20 @@ on: push
 jobs:
   build-scan-sign:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write  # To sign in to AWS without a stored key
+    env:
+      ECR_REGISTRY: 123456789012.dkr.ecr.us-east-1.amazonaws.com
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Build image
         run: docker build -t myapp:${{ github.sha }} .
 
       - name: Trivy vulnerability scan
-        uses: aquasecurity/trivy-action@master
+        # Fixed to release v0.36.0, because a tag or branch can be changed later
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
         with:
           image-ref: myapp:${{ github.sha }}
           format: json
@@ -218,8 +224,17 @@ jobs:
           severity: CRITICAL,HIGH
           exit-code: 1
 
+      - name: Install syft
+        uses: anchore/sbom-action/download-syft@v0
+
       - name: Generate SBOM
         run: syft myapp:${{ github.sha }} -o spdx-json > sbom.json
+
+      - name: Sign in to AWS
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: arn:aws:iam::123456789012:role/github-image-push  # A role that trusts only this repository
+          aws-region: us-east-1
 
       - name: Push to ECR
         run: |
@@ -227,14 +242,23 @@ jobs:
           docker tag myapp:${{ github.sha }} $ECR_REGISTRY/myapp:${{ github.sha }}
           docker push $ECR_REGISTRY/myapp:${{ github.sha }}
 
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@v3
+
       - name: Sign image with Cosign
+        env:
+          COSIGN_PRIVATE_KEY: ${{ secrets.COSIGN_PRIVATE_KEY }}
+          COSIGN_PASSWORD: ${{ secrets.COSIGN_PASSWORD }}
         run: |
-          cosign sign --key env://COSIGN_PRIVATE_KEY \
+          cosign sign --yes --key env://COSIGN_PRIVATE_KEY \
             $ECR_REGISTRY/myapp:${{ github.sha }}
 
       - name: Attach SBOM
+        env:
+          COSIGN_PRIVATE_KEY: ${{ secrets.COSIGN_PRIVATE_KEY }}
+          COSIGN_PASSWORD: ${{ secrets.COSIGN_PASSWORD }}
         run: |
-          cosign attest --type spdxjson --predicate sbom.json --key env://COSIGN_PRIVATE_KEY \
+          cosign attest --yes --type spdxjson --predicate sbom.json --key env://COSIGN_PRIVATE_KEY \
             $ECR_REGISTRY/myapp:${{ github.sha }}
 ```
 

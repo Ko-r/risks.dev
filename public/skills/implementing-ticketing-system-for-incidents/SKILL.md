@@ -29,6 +29,8 @@ mitre_attack:
 ---
 # Implementing Ticketing System for Incidents
 
+> **Note from risks.dev:** We changed this guide on December 26, 2026: said that TheHive is no longer open source.
+
 ## When to Use
 
 Use this skill when:
@@ -385,7 +387,7 @@ index=servicenow sourcetype="snow:incident" category="Security" state="Resolved"
 
 - **ServiceNow ITSM**: Enterprise IT service management platform with security incident module and SLA tracking
 - **Jira Service Management**: Atlassian's service management platform with customizable incident workflows
-- **TheHive**: Open-source security incident response platform with case management and Cortex integration
+- **TheHive**: Security incident response platform with case management and Cortex integration (no longer open source: paid plans, and a free Community edition for non-commercial use)
 - **PagerDuty**: On-call management and incident notification platform for SOC analyst alerting
 - **Splunk ITSI**: IT Service Intelligence module for SLA tracking and service health dashboards
 

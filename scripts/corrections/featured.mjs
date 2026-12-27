@@ -616,7 +616,8 @@ messages = response.json()["results"]
   ],
   // The code was run against moto and local stand-ins for the GitHub and PagerDuty APIs. AICPA's Trust Services Criteria
   "performing-soc2-type2-audit-preparation": ["corrected the evidence code, which read only the first page of users, pull requests and incidents; an access review that missed accounts nobody had ever used and flagged ones whose keys were in use; an old PagerDuty address; and the criteria for logs, vulnerability scans and incident response",
-    ["Use when preparing for or maintaining SOC 2 Type II certification.", "Use when preparing for or renewing a SOC 2 Type II report, which people often call a certification."],
+    // The original's header block splits this sentence over two lines
+    (t) => t.replace(/Use when preparing for or maintaining SOC 2\s+Type II certification\./, "Use when preparing for or renewing a SOC 2 Type II report, which people often call a certification."),
     ["# Collect MFA status for all IAM users\nusers = iam.list_users()[\"Users\"]\n", "# Collect MFA status for all IAM users (a single list_users call returns 100 at most)\nusers = iam.get_paginator(\"list_users\").paginate().build_full_result()[\"Users\"]\n"],
     [`prs = requests.get(
     "https://api.github.com/repos/org/repo/pulls",

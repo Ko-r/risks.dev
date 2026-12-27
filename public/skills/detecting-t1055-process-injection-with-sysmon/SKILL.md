@@ -39,6 +39,8 @@ mitre_attack:
 
 # Detecting T1055 Process Injection with Sysmon
 
+> **Note from risks.dev:** We changed this guide on December 26, 2026: corrected the tactic tags of the Sigma rules, which Sigma's own check rejects.
+
 ## When to Use
 
 - When hunting for defense evasion techniques that hide malicious code inside legitimate processes
@@ -151,7 +153,7 @@ detection:
     condition: selection and not filter_legitimate
 level: high
 tags:
-    - attack.defense_evasion
+    - attack.stealth
     - attack.t1055
 ```
 

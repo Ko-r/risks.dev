@@ -27,6 +27,8 @@ mitre_attack:
 ---
 # Performing API Security Testing with Postman
 
+> **Note from risks.dev:** We changed this guide on December 26, 2026: updated GitHub actions built for Node 20, which GitHub has removed, and Node.js 20 itself, which no longer gets updates.
+
 ## When to Use
 
 - Building repeatable API security test suites for OWASP API Security Top 10 coverage
@@ -301,10 +303,10 @@ jobs:
   security-test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
-          node-version: '20'
+          node-version: '24'
       - run: npm install -g newman newman-reporter-htmlextra
       - name: Run API Security Tests
         run: |
@@ -313,7 +315,7 @@ jobs:
             --reporters cli,htmlextra,junit \
             --reporter-htmlextra-export reports/security.html \
             --reporter-junit-export reports/security.xml
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: security-reports

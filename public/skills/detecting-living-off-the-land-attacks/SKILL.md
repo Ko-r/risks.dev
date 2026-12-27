@@ -31,7 +31,7 @@ mitre_attack:
 
 # Detecting Living Off the Land Attacks
 
-> **Note from risks.dev:** We changed this guide on December 20, 2026: replaced an AppLocker option that doesn't exist.
+> **Note from risks.dev:** We changed this guide on December 26, 2026: replaced an AppLocker option that doesn't exist; corrected the tactic tags of the Sigma rules, which Sigma's own check rejects, and its date.
 
 Monitor for suspicious use of legitimate Windows binaries (LOLBins)
 including certutil, mshta, rundll32, regsvr32, and others used in
@@ -144,7 +144,7 @@ references:
   - https://lolbas-project.github.io/lolbas/Binaries/Certutil/
   - https://attack.mitre.org/techniques/T1105/
 author: Threat Detection Team
-date: 2026/01/20
+date: 2026-01-20
 logsource:
   category: process_creation
   product: windows
@@ -160,9 +160,9 @@ falsepositives:
   - Legitimate certificate enrollment using certutil with URL parameters
 level: high
 tags:
-  - attack.defense_evasion
+  - attack.stealth
   - attack.t1218
-  - attack.command_and_control
+  - attack.command-and-control
   - attack.t1105
 ```
 
@@ -519,7 +519,7 @@ foreach ($binary in $lolbins_to_restrict) {
 ## Verification
 
 - Confirm Sysmon is logging Event ID 1 (Process Creation) with full command-line arguments for all listed LOLBins
-- Validate Sigma rules convert correctly to your SIEM query language using `sigmac` or `sigma-cli`
+- Validate Sigma rules convert correctly to your SIEM query language using `sigma-cli`
 - Test detection by executing benign LOLBin commands in a lab environment and confirming alerts fire
 - Verify parent-child anomaly detection catches Office-to-LOLBin chains (e.g., `winword.exe` spawning `certutil.exe`)
 - Confirm LOLBin network connection detection triggers when `certutil.exe` or `mshta.exe` reach out to external IPs

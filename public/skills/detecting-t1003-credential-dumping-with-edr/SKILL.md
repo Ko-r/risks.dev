@@ -66,6 +66,8 @@ mitre_f3:
 
 # Detecting T1003 Credential Dumping with EDR
 
+> **Note from risks.dev:** We changed this guide on December 26, 2026: corrected the tactic tags of the Sigma rules, which Sigma's own check rejects.
+
 ## When to Use
 
 - When hunting for credential theft activity in the environment
@@ -162,7 +164,7 @@ detection:
     condition: selection and not filter
 level: critical
 tags:
-    - attack.credential_access
+    - attack.credential-access
     - attack.t1003.001
 ```
 

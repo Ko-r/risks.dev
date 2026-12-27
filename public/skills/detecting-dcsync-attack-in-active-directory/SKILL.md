@@ -35,6 +35,8 @@ mitre_attack:
 
 # Detecting DCSync Attack in Active Directory
 
+> **Note from risks.dev:** We changed this guide on December 26, 2026: corrected the tactic tags of the Sigma rules, which Sigma's own check rejects.
+
 ## When to Use
 
 - When hunting for credential theft in Active Directory environments
@@ -131,7 +133,7 @@ detection:
     condition: selection and not filter_dc
 level: critical
 tags:
-    - attack.credential_access
+    - attack.credential-access
     - attack.t1003.006
 ```
 

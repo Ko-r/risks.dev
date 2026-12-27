@@ -54,7 +54,7 @@ mitre_f3:
 
 # Detecting AWS Credential Exposure with TruffleHog
 
-> **Note from risks.dev:** We changed this guide on December 19, 2026: corrected the TruffleHog install, which gave an old version; installs now use fixed versions and check downloads before running them.
+> **Note from risks.dev:** We changed this guide on December 26, 2026: corrected the TruffleHog install, which gave an old version; installs now use fixed versions and check downloads before running them; updated GitHub actions built for Node 20, which GitHub has removed.
 
 ## When to Use
 
@@ -181,7 +181,7 @@ jobs:
   trufflehog:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - name: TruffleHog Scan

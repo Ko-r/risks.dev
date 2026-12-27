@@ -22,7 +22,7 @@ mitre_attack:
 ---
 # Detecting Typosquatting Packages
 
-> **Note from risks.dev:** We changed this guide on December 19, 2026: corrected the typomania example. It mentions helper files that aren't included here.
+> **Note from risks.dev:** We changed this guide on December 26, 2026: corrected the typomania example; corrected the GitHub workflow, which never loaded the branch it compares with, so it saw no new packages; and updated GitHub actions built for Node 20, which GitHub has removed. It mentions helper files that aren't included here.
 
 > **Authorized Use Only:** This skill is for defensive software-supply-chain security, package screening, and authorized research. Use the corpus-matching and registry-query techniques here only against registries you are permitted to query at scale and packages you intend to evaluate for your own organization. Mass automated registry scraping may violate registry terms of service.
 
@@ -190,7 +190,9 @@ jobs:
   screen:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0  # Also loads the branch to compare with
       - name: Screen new dependencies
         run: |
           git diff origin/${{ github.base_ref }}...HEAD -- package.json requirements.txt \

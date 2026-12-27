@@ -30,6 +30,9 @@
 <h1>Investigating Insider Threat Indicators</h1>
 <p class="lead">Investigates insider threat indicators including data exfiltration attempts, unauthorized access patterns, policy violations, and pre-departure behaviors using SIEM analytics, DLP alerts, and HR data correlation. Use when SOC teams receive insider threat referrals from HR, detect anomalous data movement by employees, or need to build investigation timelines for potential insider threats.</p>
 <details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 26, 2026: corrected the Splunk searches for downloads and for email, which used event names, a source type and fields that don&#39;t exist.</p>
+</blockquote>
 <h2 id="s-when-to-use">When to Use</h2>
 <p>Use this skill when:</p>
 <ul>
@@ -80,12 +83,12 @@ earliest=&quot;2024-03-01&quot; latest=now
 | timechart span=1d count by event_category</code></pre>
 <h3 id="s-step-3-detect-data-exfiltration-indicators">Step 3: Detect Data Exfiltration Indicators</h3>
 <p><strong>Bulk File Downloads (SharePoint/OneDrive):</strong></p>
-<pre tabindex="0"><code>index=o365 sourcetype=&quot;o365:management:activity&quot; Operation IN (&quot;FileDownloaded&quot;, &quot;FileSynced&quot;)
+<pre tabindex="0"><code>index=o365 sourcetype=&quot;o365:management:activity&quot; Operation IN (&quot;FileDownloaded&quot;, &quot;FileSyncDownloadedFull&quot;, &quot;FileSyncDownloadedPartial&quot;)
 UserId=&quot;jsmith@company.com&quot; earliest=-30d
+| bin _time span=1d
 | stats count AS downloads, sum(eval(if(isnotnull(FileSize), FileSize, 0))) AS total_bytes,
         dc(SourceFileName) AS unique_files
   by UserId, SiteUrl, _time
-| bin _time span=1d
 | eval total_gb = round(total_bytes / 1073741824, 2)
 | where downloads &gt; 50 OR total_gb &gt; 1
 | sort - total_gb</code></pre>
@@ -101,18 +104,18 @@ UserId=&quot;jsmith@company.com&quot; earliest=-30d
   ]
 | sort _time</code></pre>
 <p><strong>Email-Based Exfiltration:</strong></p>
-<pre tabindex="0"><code>index=email sourcetype=&quot;o365:messageTrace&quot;
-SenderAddress=&quot;jsmith@company.com&quot;
-| eval is_external = if(match(RecipientAddress, &quot;@company\.com$&quot;), 0, 1)
-| eval has_attachment = if(isnotnull(AttachmentName), 1, 0)
+<p>This uses the fields of the Splunk Add-on for Microsoft Office 365. Its message trace doesn&#39;t show attachments, so look at how much went outside the company:</p>
+<pre tabindex="0"><code>index=email sourcetype IN (&quot;o365:graph:messagetrace&quot;, &quot;o365:reporting:messagetrace&quot;)
+src_user=&quot;jsmith@company.com&quot;
+| eval is_external = if(match(recipient, &quot;(?i)@company\.com$&quot;), 0, 1)
 | stats count AS total_emails,
         sum(is_external) AS external_emails,
-        sum(has_attachment) AS with_attachments,
-        sum(eval(if(is_external=1 AND has_attachment=1, 1, 0))) AS external_with_attach,
-        sum(Size) AS total_size_bytes
-  by SenderAddress
-| eval external_attach_pct = round(external_with_attach / total_emails * 100, 1)
-| eval total_size_mb = round(total_size_bytes / 1048576, 1)</code></pre>
+        sum(size) AS total_size_bytes,
+        sum(eval(if(is_external=1, size, 0))) AS external_size_bytes
+  by src_user
+| eval external_pct = round(external_emails / total_emails * 100, 1)
+| eval total_size_mb = round(total_size_bytes / 1048576, 1)
+| eval external_size_mb = round(external_size_bytes / 1048576, 1)</code></pre>
 <p><strong>Cloud Storage Upload Detection:</strong></p>
 <pre tabindex="0"><code>index=proxy user=&quot;jsmith&quot;
 (dest IN (&quot;*dropbox.com&quot;, &quot;*drive.google.com&quot;, &quot;*onedrive.live.com&quot;,

@@ -28,7 +28,7 @@ mitre_attack:
 
 # Securing Serverless Functions
 
-> **Note from risks.dev:** We changed this guide on December 19, 2026: replaced the retired Semgrep action, and a vulnerability number that was withdrawn.
+> **Note from risks.dev:** We changed this guide on December 26, 2026: replaced the retired Semgrep action, and a vulnerability number that was withdrawn; updated GitHub actions built for Node 20, which GitHub has removed.
 
 ## When to Use
 
@@ -160,7 +160,7 @@ jobs:
   security:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install dependencies
         run: npm ci
       - name: Run npm audit

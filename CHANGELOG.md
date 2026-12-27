@@ -2,6 +2,18 @@
 
 What changed for people who use [risks.dev](https://risks.dev), newest first.
 
+## 0.6.1 (December 26, 2026)
+
+- **Fixed:** mistakes in 72 guides. The most serious:
+  - [Docker Bench](https://risks.dev/wiki/guides/performing-docker-bench-security-assessment): one of its fixes replaced Docker's whole settings file and then kept Docker from starting. The [Docker daemon settings](https://risks.dev/wiki/guides/hardening-docker-daemon-configuration) did that too, because they named files that nothing creates.
+  - [Stolen cloud credentials](https://risks.dev/wiki/guides/detecting-compromised-cloud-credentials): the steps that end an intruder's sessions left newer sessions, role sessions and old passwords working.
+  - [42Crunch](https://risks.dev/wiki/guides/implementing-api-security-testing-with-42crunch): it installed an npm package that isn't from 42Crunch. If you installed `@42crunch/cicd-cli`, remove it.
+  - [Harbor](https://risks.dev/wiki/guides/securing-container-registry-with-harbor): Harbor ignored its encryption key setting and used a default key that everyone knows.
+  - [Infrastructure as code](https://risks.dev/wiki/guides/implementing-infrastructure-as-code-security-scanning): its example settings turned off the check for public S3 buckets.
+- **Fixed:** build pipelines that couldn't fail. The steps for tfsec and ZAP passed whatever they found, the one for AFL++ passed when the fuzzer never started, and the one for [look-alike packages](https://risks.dev/wiki/guides/detecting-typosquatting-packages) saw no new packages.
+- **Changed:** 30 guides use newer versions of GitHub actions, because GitHub has removed Node 20, which the old ones were built for. 14 guides have Sigma tags that Sigma accepts.
+- **Changed:** the example setup for a [threat intelligence platform](https://risks.dev/wiki/guides/building-threat-intelligence-platform) uses Silo, a maintained copy of MinIO, because MinIO's own image is gone from Docker Hub.
+
 ## 0.6.0 (December 26, 2026)
 
 - **Changed:** search understands everyday words and typing mistakes. "scam" finds the phishing guides, and "ransomeware" the ransomware ones. Exact terms such as "known exploited vulnerabilities" still find the guide that has them word for word.

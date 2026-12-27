@@ -30,8 +30,11 @@
 <h1>Performing Docker Bench Security Assessment</h1>
 <p class="lead">Runs Docker Bench for Security, the open-source CIS Docker Benchmark audit script, across host configuration, daemon settings, images, and runtime configuration, then interprets pass/fail/warn output and remediates the common failures. Use when auditing Docker hosts for CIS compliance, scheduling recurring container assessments, or validating runtime hardening controls after a change. Keywords: docker-bench-security, CIS Docker Benchmark, audit script, pass fail warn, host configuration, remediation. Do not use for applying the daemon hardening itself - use hardening-docker-daemon-configuration.</p>
 <details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-validation-commands">Validation Commands</a></li><li><a href="#s-references">References</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 26, 2026: corrected a fix that overwrote Docker&#39;s settings file and then stopped Docker from starting, counts that could never find a problem, an outdated Docker Bench image, the JSON output, the check numbers, and a schedule that didn&#39;t run.</p>
+</blockquote>
 <h2 id="s-overview">Overview</h2>
-<p>Docker Bench for Security is an open-source script that checks dozens of common best practices around deploying Docker containers in production. Based on the CIS Docker Benchmark, it audits host configuration, Docker daemon settings, container images, runtime configurations, and security operations to generate a compliance report with pass/fail/warn results.</p>
+<p>Docker Bench for Security is an open-source script that checks dozens of common best practices around deploying Docker containers in production. Based on the CIS Docker Benchmark, it audits host configuration, Docker daemon settings, container images, runtime configurations, and security operations to generate a report with pass, warn, info and note results.</p>
 <h2 id="s-when-to-use">When to Use</h2>
 <ul>
 <li>When conducting security assessments that involve performing docker bench security assessment</li>
@@ -43,85 +46,91 @@
 <ul>
 <li>Docker Engine installed and running</li>
 <li>Root or sudo access on Docker host</li>
-<li>Docker Bench Security script or container image</li>
+<li>Git, to get Docker Bench Security</li>
+<li><code>jq</code>, to change Docker&#39;s settings file safely</li>
 </ul>
 <h2 id="s-workflow">Workflow</h2>
 <h3 id="s-step-1-run-docker-bench-security">Step 1: Run Docker Bench Security</h3>
-<pre tabindex="0"><code># Run as a container (recommended)
+<pre tabindex="0"><code># Build the image yourself, because the one on Docker Hub is out of date
+git clone https://github.com/docker/docker-bench-security.git
+docker build --no-cache -t docker-bench-security docker-bench-security
+
+# Run it. The results also go to bench-results/bench.log, and as JSON to bench.log.json
+mkdir -p bench-results
 docker run --rm --net host --pid host --userns host --cap-add audit_control \
-  -e DOCKER_CONTENT_TRUST=$DOCKER_CONTENT_TRUST \
   -v /etc:/etc:ro \
   -v /usr/bin/containerd:/usr/bin/containerd:ro \
   -v /usr/bin/runc:/usr/bin/runc:ro \
   -v /usr/lib/systemd:/usr/lib/systemd:ro \
   -v /var/lib:/var/lib:ro \
   -v /var/run/docker.sock:/var/run/docker.sock:ro \
+  -v &quot;$PWD/bench-results:/results&quot; \
   --label docker_bench_security \
-  docker/docker-bench-security
-
-# Run with JSON output
-docker run --rm --net host --pid host --userns host --cap-add audit_control \
-  -v /etc:/etc:ro \
-  -v /var/lib:/var/lib:ro \
-  -v /var/run/docker.sock:/var/run/docker.sock:ro \
-  docker/docker-bench-security -l /dev/stdout 2&gt;/dev/null | tee docker-bench-results.json
+  docker-bench-security -b -l /results/bench.log
 
 # Run specific sections only
 docker run --rm --net host --pid host --userns host \
   -v /var/run/docker.sock:/var/run/docker.sock:ro \
-  docker/docker-bench-security -c container_images,container_runtime</code></pre>
+  --label docker_bench_security \
+  docker-bench-security -b -c container_images,container_runtime</code></pre>
 <h3 id="s-step-2-interpret-results">Step 2: Interpret Results</h3>
+<p><code>WARN</code> is a failed check. <code>NOTE</code> and <code>INFO</code> need a person to look at them. There is no <code>FAIL</code>. The numbers follow CIS Docker Benchmark 1.6.0, and newer versions number some checks differently.</p>
 <pre tabindex="0"><code>[INFO] 1 - Host Configuration
-[PASS] 1.1.1 - Ensure a separate partition for containers has been created
-[WARN] 1.1.2 - Ensure only trusted users are allowed to control Docker daemon
-[PASS] 1.1.3 - Ensure auditing is configured for the Docker daemon
+[PASS] 1.1.1 - Ensure a separate partition for containers has been created (Automated)
+[INFO] 1.1.2 - Ensure only trusted users are allowed to control Docker daemon (Automated)
+[WARN] 1.1.3 - Ensure auditing is configured for the Docker daemon (Automated)
 
 [INFO] 2 - Docker daemon configuration
-[FAIL] 2.1 - Run the Docker daemon as a non-root user
-[PASS] 2.2 - Ensure network traffic is restricted between containers on the default bridge</code></pre>
+[NOTE] 2.1 - Run the Docker daemon as a non-root user, if possible (Manual)
+[WARN] 2.2 - Ensure network traffic is restricted between containers on the default bridge (Scored)</code></pre>
 <h3 id="s-step-3-remediate-common-failures">Step 3: Remediate Common Failures</h3>
-<pre tabindex="0"><code># Fix 2.2: Restrict inter-container communication
-echo '{&quot;icc&quot;: false}' | sudo tee /etc/docker/daemon.json
+<pre tabindex="0"><code># Fix 2.2 and 2.14: Restrict traffic between containers, and stop them from acquiring new privileges.
+# This adds both settings to Docker's settings file and keeps the ones that are there
+[ -f /etc/docker/daemon.json ] || echo '{}' | sudo tee /etc/docker/daemon.json
+sudo cp /etc/docker/daemon.json /etc/docker/daemon.json.bak
+jq '. + {&quot;icc&quot;: false, &quot;no-new-privileges&quot;: true}' /etc/docker/daemon.json &gt; daemon.json.new
+sudo dockerd --validate --config-file daemon.json.new &amp;&amp; sudo cp daemon.json.new /etc/docker/daemon.json
 
-# Fix 2.17: Restrict containers from acquiring new privileges
-echo '{&quot;no-new-privileges&quot;: true}' | sudo tee -a /etc/docker/daemon.json
+# Fix 5.4: Restrict Linux kernel capabilities
+# Use --cap-drop ALL in docker run commands, and add back only what the app needs
 
-# Fix 5.3: Restrict Linux kernel capabilities
-# Use --cap-drop ALL in docker run commands
-
-# Fix 5.12: Mount container's root filesystem as read only
+# Fix 5.13: Mount container's root filesystem as read only
 # Use --read-only flag in docker run commands
 
-# Restart Docker daemon after configuration changes
+# Restart Docker daemon after configuration changes. This stops your containers, unless live restore is on
 sudo systemctl restart docker</code></pre>
 <h3 id="s-step-4-automate-scheduled-assessments">Step 4: Automate Scheduled Assessments</h3>
-<pre tabindex="0"><code># docker-compose for scheduled assessment
-version: '3.8'
-services:
-  bench-security:
-    image: docker/docker-bench-security
-    network_mode: host
-    pid: host
-    userns_mode: host
-    cap_add:
-      - audit_control
-    volumes:
-      - /etc:/etc:ro
-      - /var/lib:/var/lib:ro
-      - /var/run/docker.sock:/var/run/docker.sock:ro
-      - ./results:/results
-    command: -l /results/bench-$(date +%Y%m%d).log
-    deploy:
-      restart_policy:
-        condition: none</code></pre>
-<h2 id="s-validation-commands">Validation Commands</h2>
-<pre tabindex="0"><code># Verify remediation
-docker run --rm docker/docker-bench-security 2&gt;&amp;1 | grep -E &quot;(PASS|FAIL|WARN)&quot; | sort | uniq -c
+<pre tabindex="0"><code>sudo mkdir -p /var/log/docker-bench
+sudo tee /usr/local/sbin/docker-bench.sh &gt; /dev/null &lt;&lt; 'EOF'
+#!/bin/sh
+docker run --rm --net host --pid host --userns host --cap-add audit_control \
+  -v /etc:/etc:ro \
+  -v /usr/bin/containerd:/usr/bin/containerd:ro \
+  -v /usr/bin/runc:/usr/bin/runc:ro \
+  -v /usr/lib/systemd:/usr/lib/systemd:ro \
+  -v /var/lib:/var/lib:ro \
+  -v /var/run/docker.sock:/var/run/docker.sock:ro \
+  -v /var/log/docker-bench:/results \
+  --label docker_bench_security \
+  docker-bench-security -b -l &quot;/results/bench-$(date +%Y%m%d).log&quot; &gt; /dev/null
+EOF
+sudo chmod 755 /usr/local/sbin/docker-bench.sh
 
-# Count results by type
-docker run --rm docker/docker-bench-security 2&gt;&amp;1 | grep -c &quot;PASS&quot;
-docker run --rm docker/docker-bench-security 2&gt;&amp;1 | grep -c &quot;FAIL&quot;
-docker run --rm docker/docker-bench-security 2&gt;&amp;1 | grep -c &quot;WARN&quot;</code></pre>
+# Run it every Monday at 6:00
+echo '0 6 * * 1 root /usr/local/sbin/docker-bench.sh' | sudo tee /etc/cron.d/docker-bench</code></pre>
+<h2 id="s-validation-commands">Validation Commands</h2>
+<pre tabindex="0"><code># Count the results by type
+grep -oE '^\[[A-Z]+\]' bench-results/bench.log | sort | uniq -c
+
+# List what still needs work
+grep '^\[WARN\]' bench-results/bench.log
+
+# After a fix, run one check again, such as 2.2
+docker run --rm --net host --pid host --userns host \
+  -v /etc:/etc:ro \
+  -v /var/run/docker.sock:/var/run/docker.sock:ro \
+  --label docker_bench_security \
+  docker-bench-security -b -c check_2_2</code></pre>
 <h2 id="s-references">References</h2>
 <ul>
 <li><a href="https://github.com/docker/docker-bench-security" rel="nofollow noopener">Docker Bench Security</a></li>

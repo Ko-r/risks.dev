@@ -37,6 +37,8 @@ mitre_attack:
 
 # Detecting T1548 Abuse Elevation Control Mechanism
 
+> **Note from risks.dev:** We changed this guide on December 26, 2026: corrected the tactic tags of the Sigma rules, which Sigma's own check rejects.
+
 ## When to Use
 
 - When hunting for privilege escalation via UAC bypass in Windows environments
@@ -117,7 +119,7 @@ detection:
     condition: selection
 level: high
 tags:
-    - attack.privilege_escalation
+    - attack.privilege-escalation
     - attack.t1548.002
 ```
 

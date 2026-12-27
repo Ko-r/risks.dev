@@ -31,7 +31,7 @@ mitre_attack:
 
 # Performing Purple Team Atomic Testing
 
-> **Note from risks.dev:** We changed this guide on December 25, 2026: updated MITRE ATT&CK IDs that MITRE has replaced; removed MITRE ATLAS and NIST AI RMF IDs, because this guide isn't about AI.
+> **Note from risks.dev:** We changed this guide on December 26, 2026: updated MITRE ATT&CK IDs that MITRE has replaced; removed MITRE ATLAS and NIST AI RMF IDs, because this guide isn't about AI; removed the old Sigma converter sigmac, which sigma-cli has replaced.
 
 ## When to Use
 
@@ -906,7 +906,7 @@ Detection Validation Loop Workflow:
 - **Atomic Red Team Atomics**: Library of 700+ tests across 200+ MITRE ATT&CK techniques, organized by technique ID
 - **ATT&CK Navigator**: Web tool at mitre-attack.github.io/attack-navigator for creating technique coverage heatmaps
 - **VECTR**: Purple team reporting platform by SCYTHE for tracking test campaigns, results, and coverage over time
-- **Sigma**: Generic signature format for SIEM systems; convert with sigmac or pySigma to target SIEM platforms
+- **Sigma**: Generic signature format for SIEM systems; convert with sigma-cli to target SIEM platforms
 - **Splunk / Elastic / Microsoft Sentinel**: SIEM platforms for querying detection results after atomic test execution
 - **Sysmon**: Windows system monitoring driver providing detailed process, network, registry, and file telemetry
 - **Caldera**: MITRE-developed adversary emulation platform for automated, multi-step attack chains beyond single atomic tests

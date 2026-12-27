@@ -32,7 +32,7 @@
 <p class="notice"><strong>Authorized testing only.</strong> This guide covers attack or security testing techniques. Use it only on systems you own or have written permission to test.</p>
 <details class="toc"><summary>On this page</summary><ul><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-key-concepts">Key Concepts</a></li><li><a href="#s-tools-systems">Tools &amp; Systems</a></li><li><a href="#s-common-scenarios">Common Scenarios</a></li><li><a href="#s-output-format">Output Format</a></li></ul></details>
 <blockquote>
-<p><strong>Note from risks.dev:</strong> We changed this guide on December 25, 2026: updated MITRE ATT&amp;CK IDs that MITRE has replaced; removed MITRE ATLAS and NIST AI RMF IDs, because this guide isn&#39;t about AI.</p>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 26, 2026: updated MITRE ATT&amp;CK IDs that MITRE has replaced; removed MITRE ATLAS and NIST AI RMF IDs, because this guide isn&#39;t about AI; corrected the three LSASS searches, which looked at programs that start instead of programs that open another one&#39;s memory, so they found nothing.</p>
 </blockquote>
 <h2 id="s-when-to-use">When to Use</h2>
 <p>Use this skill when:</p>
@@ -122,23 +122,16 @@ created: 2024-03-15
 last_tested: 2024-03-15</code></pre>
 <h3 id="s-step-3-implement-detection-logic-across-platforms">Step 3: Implement Detection Logic Across Platforms</h3>
 <p><strong>Splunk ES Correlation Search:</strong></p>
-<pre tabindex="0"><code>| tstats summariesonly=true count from datamodel=Endpoint.Processes
-  where Processes.process_name=&quot;lsass.exe&quot;
-  by Processes.dest, Processes.user, Processes.process_name,
-     Processes.parent_process_name, Processes.parent_process
-| `drop_dm_object_name(Processes)`
-| lookup lsass_access_whitelist parent_process AS parent_process OUTPUT is_whitelisted
-| where isnull(is_whitelisted) OR is_whitelisted!=&quot;true&quot;
-| `credential_dumping_lsass_filter`</code></pre>
-<p>Or using raw Sysmon data:</p>
+<p>This uses raw Sysmon data. The <code>Endpoint.Processes</code> data model only shows programs that start, not one that opens another one&#39;s memory:</p>
 <pre tabindex="0"><code>index=sysmon EventCode=10 TargetImage=&quot;*\\lsass.exe&quot;
 GrantedAccess IN (&quot;0x1010&quot;, &quot;0x1038&quot;, &quot;0x1fffff&quot;, &quot;0x40&quot;)
 NOT [| inputlookup lsass_whitelist.csv | fields SourceImage]
 | stats count, values(GrantedAccess) AS access_flags by Computer, SourceImage, SourceUser
 | where count &gt; 0</code></pre>
 <p><strong>Elastic Security EQL Rule:</strong></p>
-<pre tabindex="0"><code>process where event.type == &quot;access&quot; and
-  process.name == &quot;lsass.exe&quot; and
+<pre tabindex="0"><code>process where host.os.type == &quot;windows&quot; and event.code == &quot;10&quot; and
+  winlog.event_data.TargetImage : &quot;?:\\Windows\\System32\\lsass.exe&quot; and
+  winlog.event_data.GrantedAccess : (&quot;0x1010&quot;, &quot;0x1038&quot;, &quot;0x1fffff&quot;, &quot;0x40&quot;) and
   not process.executable : (
     &quot;?:\\Windows\\System32\\svchost.exe&quot;,
     &quot;?:\\Windows\\System32\\csrss.exe&quot;,
@@ -146,13 +139,13 @@ NOT [| inputlookup lsass_whitelist.csv | fields SourceImage]
     &quot;?:\\ProgramData\\Microsoft\\Windows Defender\\*&quot;
   )</code></pre>
 <p><strong>Microsoft Sentinel KQL Rule:</strong></p>
-<pre tabindex="0"><code>DeviceProcessEvents
-| where Timestamp &gt; ago(1h)
-| where FileName == &quot;lsass.exe&quot;
-| where ActionType == &quot;ProcessAccessed&quot;
-| where InitiatingProcessFileName !in (&quot;svchost.exe&quot;, &quot;csrss.exe&quot;, &quot;MsMpEng.exe&quot;)
-| project Timestamp, DeviceName, InitiatingProcessFileName,
-          InitiatingProcessCommandLine, AccountName</code></pre>
+<pre tabindex="0"><code>DeviceEvents
+| where TimeGenerated &gt; ago(1h)
+| where ActionType == &quot;OpenProcessApiCall&quot;
+| where FileName =~ &quot;lsass.exe&quot;
+| where InitiatingProcessFileName !in~ (&quot;svchost.exe&quot;, &quot;csrss.exe&quot;, &quot;MsMpEng.exe&quot;)
+| project TimeGenerated, DeviceName, InitiatingProcessFileName,
+          InitiatingProcessCommandLine, InitiatingProcessAccountName</code></pre>
 <h3 id="s-step-4-test-with-attack-simulation">Step 4: Test with Attack Simulation</h3>
 <p>Validate detection rules using Atomic Red Team:</p>
 <pre tabindex="0"><code># Install Atomic Red Team

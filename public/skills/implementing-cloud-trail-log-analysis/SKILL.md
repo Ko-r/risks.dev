@@ -29,7 +29,7 @@ mitre_attack:
 
 # Implementing CloudTrail Log Analysis
 
-> **Note from risks.dev:** We changed this guide on December 20, 2026: added the input format that Athena needs to read CloudTrail files.
+> **Note from risks.dev:** We changed this guide on December 26, 2026: added the input format that Athena needs to read CloudTrail files; corrected the error codes for denied calls, which missed the ones from EC2, and a filter that also hid public addresses; updated the CIS numbers; and said that CloudTrail Lake is closed to new customers.
 
 ## When to Use
 
@@ -176,11 +176,11 @@ FROM cloudtrail_logs
 WHERE eventname IN ('StopLogging', 'DeleteTrail', 'UpdateTrail', 'PutEventSelectors')
 ORDER BY eventtime DESC;
 
--- Find API calls from Tor exit nodes or unusual IPs
+-- Find API calls from public addresses. Compare them with what's usual for you
 SELECT eventtime, useridentity.arn, eventname, sourceipaddress, awsregion
 FROM cloudtrail_logs
 WHERE sourceipaddress NOT LIKE '10.%'
-  AND sourceipaddress NOT LIKE '172.%'
+  AND NOT regexp_like(sourceipaddress, '^172\.(1[6-9]|2[0-9]|3[01])\.')
   AND sourceipaddress NOT LIKE '192.168.%'
   AND useridentity.type = 'IAMUser'
   AND errorcode IS NULL
@@ -191,7 +191,7 @@ LIMIT 200;
 -- Detect unauthorized API calls (AccessDenied patterns)
 SELECT useridentity.arn, eventname, COUNT(*) as denied_count
 FROM cloudtrail_logs
-WHERE errorcode IN ('AccessDenied', 'UnauthorizedAccess', 'Client.UnauthorizedAccess')
+WHERE (errorcode LIKE '%UnauthorizedOperation' OR errorcode LIKE 'AccessDenied%')
   AND eventtime > date_format(date_add('day', -7, now()), '%Y-%m-%dT%H:%i:%sZ')
 GROUP BY useridentity.arn, eventname
 HAVING COUNT(*) > 10
@@ -242,11 +242,12 @@ aws logs start-query \
 Set up automated alerting for critical security events based on CIS Benchmark recommendations.
 
 ```bash
-# CIS 3.1: Unauthorized API calls alarm
+# The numbers are those of CIS version 5.0. In version 7 they start with 5, such as 5.1
+# CIS 4.1: Unauthorized API calls alarm
 aws logs put-metric-filter \
   --log-group-name cloudtrail-org \
   --filter-name unauthorized-api-calls \
-  --filter-pattern '{($.errorCode = "*UnauthorizedAccess") || ($.errorCode = "AccessDenied*")}' \
+  --filter-pattern '{($.errorCode = "*UnauthorizedOperation") || ($.errorCode = "AccessDenied*")}' \
   --metric-transformations '[{"metricName":"UnauthorizedAPICalls","metricNamespace":"CISBenchmark","metricValue":"1"}]'
 
 aws cloudwatch put-metric-alarm \
@@ -256,21 +257,21 @@ aws cloudwatch put-metric-alarm \
   --comparison-operator GreaterThanThreshold --evaluation-periods 1 \
   --alarm-actions arn:aws:sns:us-east-1:ACCOUNT:security-alerts
 
-# CIS 3.3: Root account usage alarm
+# CIS 4.3: Root account usage alarm
 aws logs put-metric-filter \
   --log-group-name cloudtrail-org \
   --filter-name root-account-usage \
   --filter-pattern '{$.userIdentity.type = "Root" && $.userIdentity.invokedBy NOT EXISTS && $.eventType != "AwsServiceEvent"}' \
   --metric-transformations '[{"metricName":"RootAccountUsage","metricNamespace":"CISBenchmark","metricValue":"1"}]'
 
-# CIS 3.4: IAM policy changes alarm
+# CIS 4.4: IAM policy changes alarm
 aws logs put-metric-filter \
   --log-group-name cloudtrail-org \
   --filter-name iam-policy-changes \
   --filter-pattern '{($.eventName=CreatePolicy) || ($.eventName=DeletePolicy) || ($.eventName=AttachRolePolicy) || ($.eventName=DetachRolePolicy) || ($.eventName=AttachUserPolicy) || ($.eventName=DetachUserPolicy)}' \
   --metric-transformations '[{"metricName":"IAMPolicyChanges","metricNamespace":"CISBenchmark","metricValue":"1"}]'
 
-# CIS 3.5: CloudTrail configuration changes alarm
+# CIS 4.5: CloudTrail configuration changes alarm
 aws logs put-metric-filter \
   --log-group-name cloudtrail-org \
   --filter-name cloudtrail-changes \
@@ -286,14 +287,14 @@ aws logs put-metric-filter \
 | Management Events | CloudTrail events for control plane operations like creating resources, modifying IAM, and configuring services |
 | Data Events | CloudTrail events for data plane operations like S3 object access and Lambda function invocations, providing granular activity logging |
 | Log File Validation | CloudTrail feature that creates a digest file for verifying that log files have not been tampered with after delivery |
-| CloudTrail Lake | Managed data lake for CloudTrail events enabling SQL-based queries without managing Athena tables or S3 data |
+| CloudTrail Lake | Managed data lake for CloudTrail events enabling SQL-based queries without managing Athena tables or S3 data. Closed to new customers since May 31, 2026 |
 | Organization Trail | Single trail that captures API activity across all accounts in an AWS Organization to a central S3 bucket |
 
 ## Tools & Systems
 
 - **Amazon Athena**: Serverless SQL query engine for analyzing CloudTrail logs stored in S3 at scale
 - **CloudWatch Logs Insights**: Real-time log query service for interactive CloudTrail analysis within the last 30 days
-- **CloudTrail Lake**: Managed event data lake with built-in SQL query capabilities and 7-year retention
+- **CloudTrail Lake**: Managed event data lake with built-in SQL query capabilities and 7-year retention (closed to new customers since May 31, 2026)
 - **Amazon Security Lake**: Centralized security data lake that normalizes CloudTrail data into OCSF format for SIEM consumption
 - **AWS CloudTrail**: Core audit logging service capturing all API activity across AWS accounts and services
 
@@ -312,7 +313,7 @@ aws logs put-metric-filter \
 6. Verify CloudTrail was not tampered with (check for StopLogging or UpdateTrail events)
 7. Document the full attack chain and scope of impact for the incident response report
 
-**Pitfalls**: CloudTrail events can take up to 15 minutes to appear in S3 and CloudWatch Logs. For real-time visibility during active incidents, use CloudTrail Lake or CloudWatch Logs Insights rather than Athena queries against S3. Cross-region attacks require querying multiple region partitions in Athena.
+**Pitfalls**: CloudTrail events can take up to 15 minutes to appear in S3 and CloudWatch Logs. For real-time visibility during active incidents, use CloudWatch Logs Insights, or CloudTrail Lake if you already have it, rather than Athena queries against S3. Cross-region attacks require querying multiple region partitions in Athena.
 
 ## Output Format
 

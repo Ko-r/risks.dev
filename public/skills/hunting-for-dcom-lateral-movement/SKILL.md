@@ -40,7 +40,7 @@ mitre_attack:
 
 # Hunting for DCOM Lateral Movement
 
-> **Note from risks.dev:** We changed this guide on December 26, 2026: rewrote a Sigma rule in the current correlation format, because current Sigma tools reject the old one; removed sample attack steps, because this is a guide for defenders; corrected the comments in the KQL queries, which stopped them from running, and explained the SysmonEvent name.
+> **Note from risks.dev:** We changed this guide on December 26, 2026: rewrote a Sigma rule in the current correlation format, because current Sigma tools reject the old one; removed sample attack steps, because this is a guide for defenders; corrected the comments in the KQL queries, which stopped them from running, and explained the SysmonEvent name; corrected the tactic tags of the Sigma rules, which Sigma's own check rejects.
 
 ## Overview
 
@@ -186,7 +186,7 @@ detection:
     condition: selection_parent and selection_child and not filter_legitimate
 level: high
 tags:
-    - attack.lateral_movement
+    - attack.lateral-movement
     - attack.t1021.003
 falsepositives:
     - Legitimate remote MMC administration by authorized IT staff
@@ -224,7 +224,7 @@ detection:
     condition: selection and not filter_interactive
 level: medium
 tags:
-    - attack.lateral_movement
+    - attack.lateral-movement
     - attack.t1021.003
 falsepositives:
     - Users launching command prompts from Explorer context menus
@@ -280,7 +280,7 @@ correlation:
     timespan: 30s
 level: high
 tags:
-    - attack.lateral_movement
+    - attack.lateral-movement
     - attack.t1021.003
 ```
 

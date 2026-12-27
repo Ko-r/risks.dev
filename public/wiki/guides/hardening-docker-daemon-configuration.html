@@ -29,9 +29,9 @@
 <nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/container-security">Container security</a></nav>
 <h1>Hardening Docker Daemon Configuration</h1>
 <p class="lead">Hardens the Docker daemon (dockerd) through /etc/docker/daemon.json with user namespace remapping, TLS client authentication, seccomp profiles, and CIS Docker Benchmark controls such as icc, no-new-privileges, and live-restore. Use when securing a Docker host's daemon to prevent privilege escalation, breakout, or lateral movement, or when auditing daemon settings against CIS requirements. Keywords: dockerd, daemon.json, userns-remap, no-new-privileges, icc, live-restore, TLS socket. Do not use for hardening images and per-container runtime flags - use hardening-docker-containers-for-production.</p>
-<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-core-hardened-daemon-json">Core Hardened daemon.json</a></li><li><a href="#s-setting-by-setting-explanation">Setting-by-Setting Explanation</a></li><li><a href="#s-tls-configuration-for-remote-docker-api">TLS Configuration for Remote Docker API</a></li><li><a href="#s-docker-socket-protection">Docker Socket Protection</a></li><li><a href="#s-rootless-docker">Rootless Docker</a></li><li><a href="#s-content-trust-image-signing">Content Trust (Image Signing)</a></li><li><a href="#s-seccomp-profile">Seccomp Profile</a></li><li><a href="#s-apparmor-profile">AppArmor Profile</a></li><li><a href="#s-verification-commands">Verification Commands</a></li><li><a href="#s-best-practices">Best Practices</a></li></ul></details>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-core-hardened-daemon-json">Core Hardened daemon.json</a></li><li><a href="#s-setting-by-setting-explanation">Setting-by-Setting Explanation</a></li><li><a href="#s-tls-configuration-for-remote-docker-api">TLS Configuration for Remote Docker API</a></li><li><a href="#s-docker-socket-protection">Docker Socket Protection</a></li><li><a href="#s-rootless-docker">Rootless Docker</a></li><li><a href="#s-image-signing">Image Signing</a></li><li><a href="#s-seccomp-profile">Seccomp Profile</a></li><li><a href="#s-apparmor-profile">AppArmor Profile</a></li><li><a href="#s-verification-commands">Verification Commands</a></li><li><a href="#s-best-practices">Best Practices</a></li></ul></details>
 <blockquote>
-<p><strong>Note from risks.dev:</strong> We changed this guide on December 19, 2026: installs now use fixed versions and check downloads before running them; marked Docker Content Trust as being retired.</p>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 26, 2026: installs now use fixed versions and check downloads before running them; corrected settings that stop Docker from starting, what turning off traffic between containers covers, checks that showed nothing, and an outdated Docker Bench image; and replaced Docker Content Trust, which has been shut down, with Cosign.</p>
 </blockquote>
 <h2 id="s-overview">Overview</h2>
 <p>The Docker daemon (<code>dockerd</code>) runs with root privileges and controls all container operations. Hardening its configuration through <code>/etc/docker/daemon.json</code>, TLS certificates, user namespace remapping, and network restrictions is essential to prevent privilege escalation, lateral movement, and container breakout attacks.</p>
@@ -74,7 +74,6 @@
       &quot;Soft&quot;: 2048
     }
   },
-  &quot;seccomp-profile&quot;: &quot;/etc/docker/seccomp/default.json&quot;,
   &quot;default-address-pools&quot;: [
     {
       &quot;base&quot;: &quot;172.17.0.0/16&quot;,
@@ -88,35 +87,34 @@
   &quot;metrics-addr&quot;: &quot;127.0.0.1:9323&quot;,
   &quot;max-concurrent-downloads&quot;: 3,
   &quot;max-concurrent-uploads&quot;: 5,
-  &quot;default-runtime&quot;: &quot;runc&quot;,
-  &quot;runtimes&quot;: {
-    &quot;runsc&quot;: {
-      &quot;path&quot;: &quot;/usr/local/bin/runsc&quot;,
-      &quot;runtimeArgs&quot;: [&quot;--platform=ptrace&quot;]
-    }
-  }
+  &quot;default-runtime&quot;: &quot;runc&quot;
 }</code></pre>
+<p>Check the file before each restart, because Docker doesn&#39;t start with a mistake in it:</p>
+<pre tabindex="0"><code>sudo dockerd --validate --config-file /etc/docker/daemon.json
+sudo systemctl restart docker</code></pre>
+<p>You don&#39;t need a line for seccomp: Docker uses its own default profile unless you turn it off. To run containers in <a href="https://gvisor.dev/docs/user_guide/quick_start/docker/" rel="nofollow noopener">gVisor</a>, install it first and let <code>sudo runsc install</code> add its runtime to this file.</p>
 <h2 id="s-setting-by-setting-explanation">Setting-by-Setting Explanation</h2>
 <h3 id="s-disable-inter-container-communication-icc">Disable Inter-Container Communication (ICC)</h3>
 <pre tabindex="0"><code>{
   &quot;icc&quot;: false
 }</code></pre>
-<p>Prevents containers on the default bridge network from communicating. Each container must use explicit <code>--link</code> or user-defined networks with published ports.</p>
+<p>Stops containers on the default bridge network from reaching each other. It doesn&#39;t cover networks that you create: containers in the same one can reach each other on every port, published or not. So give each group of containers that belongs together its own network.</p>
 <h3 id="s-enable-user-namespace-remapping">Enable User Namespace Remapping</h3>
 <pre tabindex="0"><code>{
   &quot;userns-remap&quot;: &quot;default&quot;
 }</code></pre>
 <p>Maps container root (UID 0) to a high unprivileged UID on the host. This prevents a container breakout from gaining root on the host.</p>
+<p>Turn it on before you put a host to use. On a host that&#39;s already running containers, it hides the existing images, containers and volumes until you turn it off again.</p>
 <pre tabindex="0"><code># Verify userns-remap is active
 cat /etc/subuid
-# Output: dockremap:100000:65536
+# Output, for example: dockremap:165536:65536
 
 cat /etc/subgid
-# Output: dockremap:100000:65536
+# Output, for example: dockremap:165536:65536
 
 # Verify container UID mapping
 docker run --rm alpine id
-# uid=0(root) gid=0(root) -- but host UID is 100000+</code></pre>
+# uid=0(root) gid=0(root) -- but on the host it's the first number from the files above</code></pre>
 <h3 id="s-disable-new-privilege-escalation">Disable New Privilege Escalation</h3>
 <pre tabindex="0"><code>{
   &quot;no-new-privileges&quot;: true
@@ -126,7 +124,7 @@ docker run --rm alpine id
 <pre tabindex="0"><code>{
   &quot;live-restore&quot;: true
 }</code></pre>
-<p>Keeps containers running during daemon downtime, enabling daemon upgrades without container restart.</p>
+<p>Keeps containers running while the daemon is down, for example during an upgrade to a new patch release. It doesn&#39;t cover upgrades to a new major version, or Swarm services.</p>
 <h3 id="s-disable-userland-proxy">Disable Userland Proxy</h3>
 <pre tabindex="0"><code>{
   &quot;userland-proxy&quot;: false
@@ -166,14 +164,20 @@ chmod 0444 ca.pem server-cert.pem cert.pem
 sudo mkdir -p /etc/docker/tls
 sudo cp ca.pem server-cert.pem server-key.pem /etc/docker/tls/</code></pre>
 <h3 id="s-configure-daemon-json-for-tls">Configure daemon.json for TLS</h3>
+<p>Add these lines to the file above:</p>
 <pre tabindex="0"><code>{
   &quot;tls&quot;: true,
   &quot;tlsverify&quot;: true,
   &quot;tlscacert&quot;: &quot;/etc/docker/tls/ca.pem&quot;,
   &quot;tlscert&quot;: &quot;/etc/docker/tls/server-cert.pem&quot;,
-  &quot;tlskey&quot;: &quot;/etc/docker/tls/server-key.pem&quot;,
-  &quot;hosts&quot;: [&quot;unix:///var/run/docker.sock&quot;, &quot;tcp://0.0.0.0:2376&quot;]
+  &quot;tlskey&quot;: &quot;/etc/docker/tls/server-key.pem&quot;
 }</code></pre>
+<p>Leave <code>hosts</code> out of this file on a server with systemd. Docker&#39;s service already sets it, and Docker doesn&#39;t start when both do. Run <code>sudo systemctl edit docker.service</code> and add the address there. Use the server&#39;s own internal address instead of <code>0.0.0.0</code>, and let your firewall allow port 2376 only from the machines that need it:</p>
+<pre tabindex="0"><code>[Service]
+ExecStart=
+ExecStart=/usr/bin/dockerd -H fd:// -H tcp://10.0.0.5:2376 --containerd=/run/containerd/containerd.sock</code></pre>
+<pre tabindex="0"><code>sudo systemctl daemon-reload
+sudo systemctl restart docker</code></pre>
 <h3 id="s-client-connection">Client Connection</h3>
 <pre tabindex="0"><code>docker --tlsverify \
   --tlscacert=ca.pem \
@@ -207,36 +211,35 @@ systemctl --user enable docker
 
 # Verify rootless mode
 docker info | grep -i rootless
-# Rootless: true</code></pre>
-<h2 id="s-content-trust-image-signing">Content Trust (Image Signing)</h2>
-<p>Docker is retiring Content Trust, and current Docker versions no longer include the <code>docker trust</code> command. For new work, sign images with <a href="https://docs.sigstore.dev/cosign/signing/overview/" rel="nofollow noopener">Cosign</a> instead.</p>
-<pre tabindex="0"><code># Enable Docker Content Trust
-export DOCKER_CONTENT_TRUST=1
+# rootless (under Security Options)</code></pre>
+<h2 id="s-image-signing">Image Signing</h2>
+<p>Docker has retired Content Trust: its signing service for Docker Hub closed on December 8, 2026, and current Docker versions have no <code>docker trust</code> command. They also ignore <code>DOCKER_CONTENT_TRUST=1</code>, so that setting no longer protects you. Sign images with <a href="https://docs.sigstore.dev/cosign/signing/overview/" rel="nofollow noopener">Cosign</a> instead, and check the signature before you run one:</p>
+<pre tabindex="0"><code># Make a key pair once, and keep cosign.key secret
+cosign generate-key-pair
 
-# Pull only signed images
-docker pull library/alpine:3.18
-# Will fail if image is not signed
+# Sign an image by its digest
+cosign sign --key cosign.key myregistry.com/myapp@sha256:DIGEST
 
-# Sign and push image
-docker trust sign myregistry/myapp:1.0</code></pre>
+# Check the signature before you run the image
+cosign verify --key cosign.pub myregistry.com/myapp@sha256:DIGEST</code></pre>
 <h2 id="s-seccomp-profile">Seccomp Profile</h2>
-<pre tabindex="0"><code># View default seccomp profile
+<pre tabindex="0"><code># See which seccomp profile Docker uses (builtin is its own default)
 docker info --format '{{.SecurityOptions}}'
 
 # Use custom seccomp profile
 docker run --security-opt seccomp=/etc/docker/seccomp/custom.json alpine
 
-# Verify seccomp is enabled
-docker inspect --format='{{.HostConfig.SecurityOpt}}' container_name</code></pre>
+# Check that seccomp is on in a running container (2 means on)
+docker exec container_name grep Seccomp: /proc/1/status</code></pre>
 <h2 id="s-apparmor-profile">AppArmor Profile</h2>
 <pre tabindex="0"><code># Check AppArmor status
 sudo aa-status
 
-# Use custom AppArmor profile
-docker run --security-opt apparmor=docker-custom alpine
+# Load your own profile first
+sudo apparmor_parser -r /etc/apparmor.d/docker-custom
 
-# Load custom profile
-sudo apparmor_parser -r /etc/apparmor.d/docker-custom</code></pre>
+# Then use it for a container
+docker run --security-opt apparmor=docker-custom alpine</code></pre>
 <h2 id="s-verification-commands">Verification Commands</h2>
 <pre tabindex="0"><code># Check daemon configuration
 docker info
@@ -247,18 +250,25 @@ docker info --format '{{.SecurityOptions}}'
 # Check ICC setting
 docker network inspect bridge --format '{{.Options}}'
 
-# Audit with Docker Bench
-docker run --rm --net host --pid host \
-  -v /var/run/docker.sock:/var/run/docker.sock \
+# Audit with Docker Bench. Build it yourself, because the image on Docker Hub is out of date
+git clone https://github.com/docker/docker-bench-security.git
+docker build --no-cache -t docker-bench-security docker-bench-security
+docker run --rm --net host --pid host --userns host --cap-add audit_control \
   -v /etc:/etc:ro \
-  docker/docker-bench-security</code></pre>
+  -v /usr/bin/containerd:/usr/bin/containerd:ro \
+  -v /usr/bin/runc:/usr/bin/runc:ro \
+  -v /usr/lib/systemd:/usr/lib/systemd:ro \
+  -v /var/lib:/var/lib:ro \
+  -v /var/run/docker.sock:/var/run/docker.sock:ro \
+  --label docker_bench_security \
+  docker-bench-security</code></pre>
 <h2 id="s-best-practices">Best Practices</h2>
 <ol>
 <li><strong>Never expose Docker daemon without TLS</strong> - Always use <code>--tlsverify</code> for remote access</li>
 <li><strong>Enable user namespace remapping</strong> - Map container root to unprivileged host UID</li>
 <li><strong>Disable ICC</strong> - Prevent default bridge network container-to-container communication</li>
 <li><strong>Use rootless mode</strong> - Run Docker daemon as non-root where possible</li>
-<li><strong>Enable content trust</strong> - Only pull signed images</li>
+<li><strong>Sign your images</strong> - Check the signature with Cosign before you run one</li>
 <li><strong>Configure log rotation</strong> - Prevent log files from filling disk</li>
 <li><strong>Use seccomp profiles</strong> - Restrict syscalls available to containers</li>
 <li><strong>Audit Docker socket</strong> - Monitor access to /var/run/docker.sock</li>

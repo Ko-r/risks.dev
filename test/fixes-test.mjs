@@ -36,7 +36,7 @@ check("every fixed download is watched by the checkup", [...new Set(used.filter(
 check("every watched version is in a guide", TOOLS.filter((t) => !all.includes(t.version)).map((t) => t.repo ?? t.pypi ?? t.version));
 
 // Names that don't belong to the tool's author, that nobody has registered, or that give a long outdated version.
-const UNSAFE = /\b(?:pip3?|pipx)\s+install\s[^`\n]*(?<![\w.\/-])(aleapp|ileapp|cobalt-strike-parser|frida-ios-dump|graphql-cop|kubiscan|nosqli|nosqlmap|pyusn|sstimap|xlmdeobfuscator|zsteg|pdf-parser|roadtools[-_]auth|jwt[-_]tool|trufflehog)(?![\w.\/-])/;
+const UNSAFE = /\b(?:pip3?|pipx)\s+install\s[^`\n]*(?<![\w.\/-])(aleapp|ileapp|cobalt-strike-parser|frida-ios-dump|graphql-cop|kubiscan|nosqli|nosqlmap|pyusn|sstimap|xlmdeobfuscator|zsteg|pdf-parser|roadtools[-_]auth|jwt[-_]tool|trufflehog|binwalk|prefetch|pinecone-client|[tT]he[hH]arvester)(?![\w.\/-])/;
 const unsafe = [];
 for (const n of await readdir(new URL("public/skills", root))) if (UNSAFE.test(await read(n))) unsafe.push(n);
 check("no guide installs an unsafe package name", unsafe);
@@ -63,6 +63,17 @@ const FAULTS = {
   "no Conftest command skips its policies": /conftest test (?:(?!namespace|\\$|`).)*$/m,
   "no access policy uses functions Cedar doesn't have": /\.(?:startswith|endsWith)\("[^"]*"\)\s*(?:\|\|)?\n\s*(?:context|\};)/,
   "no network rule looks for a DNS record type in the name": /dns[._]query; content:"\|00 (?:0a|10)\|"/,
+  // Mistakes that were in more than one guide, corrected on December 26, 2026
+  "no guide uses GitHub actions built for Node 20 or older": /uses: *(?:actions\/(?:checkout|setup-(?:node|python|go)|cache|upload-artifact|download-artifact)@v[1-4]\b|github\/codeql-action\/[\w-]+@v[123]\b)/,
+  "no guide uses a version of the Trivy action that can change": /aquasecurity\/trivy-action@(?![0-9a-f]{40}\b)/,
+  "no workflow gives tfsec's action a soft_fail": /tfsec-action@[^\n]*\n(?:(?!\s*- )[^\n]*\n)*?\s*soft_fail:/,
+  "no guide turns off the check for public S3 buckets": /skip-check[^\n]*CKV2_AWS_6|^\s*- CKV2_AWS_6\b/m,
+  "no Sigma rule uses tags or dates that Sigma rejects": /^\s*- attack\.(?:[a-z]+_[a-z_]+|defense-evasion)\s*$|^date: \d{4}\//m,
+  "no guide uses the old Sigma converter": /`sigmac`|\bsigmac or\b|with sigmac\b/,
+  "no guide uses the old Docker Bench image": /^\s*docker\/docker-bench-security\s*$|docker (?:run|pull)[^\n]*\bdocker\/docker-bench-security\b/m,
+  "no guide uses Docker Content Trust": /^\s*(?:export )?DOCKER_CONTENT_TRUST=1|^\s*docker trust /m,
+  "no guide calls TheHive open source": /\*\*TheHive[^*\n]*\*\*: *Open-source/,
+  "no guide installs a 42Crunch package that isn't 42Crunch's": /npm (?:install|i) [^\n]*@42crunch\//,
 };
 const guides = await Promise.all((await readdir(new URL("public/skills", root))).map(async (n) => [n, await read(n)]));
 // Guides outside the defensive library that still have a known fault.

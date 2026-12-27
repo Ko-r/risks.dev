@@ -5,7 +5,6 @@ const r = String.raw;
 const GCLOUD = "replaced Google Cloud commands and options that don't exist with the current ones";
 const TOOL = "corrected tool options that don't exist in current versions";
 const BRANDS = "# Google shut down the API behind gcloud iap oauth-brands and oauth-clients in March 2026,\n# so create the OAuth consent screen and client in the console instead: Google Auth Platform > Clients\n";
-const TRUST = "Docker is retiring Content Trust, and current Docker versions no longer include the `docker trust` command. For new work, sign images with [Cosign](https://docs.sigstore.dev/cosign/signing/overview/) instead.";
 
 export const TOOL_FIXES = {
   "implementing-cloud-dlp-for-data-protection": [GCLOUD,
@@ -412,12 +411,6 @@ gcloud services enable securitycenter.googleapis.com securitycentermanagement.go
 gcloud scc manage services update sha \
   --organization=ORG_ID --enablement-state=ENABLED`],
   ],
-  "hardening-docker-containers-for-production": ["marked Docker Content Trust as being retired",
-    ["### Step 4: Enable Docker Content Trust\n", `### Step 4: Enable Docker Content Trust\n\n${TRUST}\n`],
-  ],
-  "hardening-docker-daemon-configuration": ["marked Docker Content Trust as being retired",
-    ["## Content Trust (Image Signing)\n", `## Content Trust (Image Signing)\n\n${TRUST}\n`],
-  ],
   "conducting-internal-network-penetration-test": [TOOL, ["--gpp-passwords", "-M gpp_password"]],
   "performing-active-directory-penetration-test": [TOOL, ["--gpp-passwords", "-M gpp_password"]],
   "moving-laterally-with-netexec": [TOOL, ["--loggedon-users --sessions", "--loggedon-users --smb-sessions"]],
@@ -467,7 +460,7 @@ cosign attach sbom --sbom sbom-spdx.json \
 cosign attest --type spdxjson --predicate sbom-spdx.json --key cosign.key \
 `],
     [r`cosign attach sbom --sbom sbom.json \
-`, r`cosign attest --type spdxjson --predicate sbom.json --key env://COSIGN_PRIVATE_KEY \
+`, r`cosign attest --yes --type spdxjson --predicate sbom.json --key env://COSIGN_PRIVATE_KEY \
 `]],
   "auditing-terraform-infrastructure-for-security": [TOOL,
     ["# List available policies\nterrascan scan --list-policies -t aws", "# Download the policies, then list the AWS ones\nterrascan init\nls ~/.terrascan/pkg/policies/opa/rego/aws"]],

@@ -29,6 +29,8 @@ mitre_attack:
 ---
 # Building Incident Response Dashboard
 
+> **Note from risks.dev:** We changed this guide on December 26, 2026: said that TheHive is no longer open source.
+
 ## When to Use
 
 Use this skill when:
@@ -265,7 +267,7 @@ earliest=-1h
 - **Elastic Kibana Dashboard**: Visualization platform with Lens, Maps, and Canvas for security dashboards
 - **Grafana**: Open-source visualization platform supporting multiple data sources including Elasticsearch and Splunk
 - **Microsoft Sentinel Workbooks**: Azure-native dashboard framework with Kusto-based analytics visualization
-- **TheHive**: Open-source incident response platform with built-in case tracking and metrics dashboards
+- **TheHive**: Incident response platform with built-in case tracking and metrics dashboards (no longer open source: paid plans, and a free Community edition for non-commercial use)
 
 ## Common Scenarios
 

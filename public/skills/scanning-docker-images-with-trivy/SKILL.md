@@ -34,6 +34,8 @@ mitre_attack:
 ---
 # Scanning Docker Images with Trivy
 
+> **Note from risks.dev:** We changed this guide on December 26, 2026: corrected the Trivy step, which failed on every severity instead of only the high ones, and the name of Trivy's image on Docker Hub; and updated GitHub actions built for Node 20, which GitHub has removed.
+
 ## Overview
 
 Trivy is a comprehensive open-source vulnerability scanner by Aqua Security that detects vulnerabilities in OS packages, language-specific dependencies, misconfigurations, secrets, and license violations within container images. It integrates into CI/CD pipelines and supports multiple output formats including SARIF, CycloneDX, and SPDX.
@@ -98,7 +100,7 @@ sudo apt-get update && sudo apt-get install trivy
 brew install trivy
 
 # Docker
-docker pull aquasecurity/trivy:latest
+docker pull aquasec/trivy:0.77.0
 ```
 
 ### Step 2: Basic Image Scanning
@@ -173,29 +175,35 @@ on: push
 jobs:
   scan:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write  # To upload the results
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Build image
         run: docker build -t myapp:${{ github.sha }} .
 
       - name: Run Trivy vulnerability scanner
-        uses: aquasecurity/trivy-action@master
+        # Fixed to release v0.36.0, because a tag or branch can be changed later
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
         with:
           image-ref: myapp:${{ github.sha }}
           format: sarif
           output: trivy-results.sarif
           severity: CRITICAL,HIGH
+          limit-severities-for-sarif: true  # Without this, every severity counts
           exit-code: 1
 
       - name: Upload Trivy scan results
-        uses: github/codeql-action/upload-sarif@v3
+        uses: github/codeql-action/upload-sarif@v4
         if: always()
         with:
           sarif_file: trivy-results.sarif
 
       - name: Generate SBOM
-        uses: aquasecurity/trivy-action@master
+        # Fixed to release v0.36.0, because a tag or branch can be changed later
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
         with:
           image-ref: myapp:${{ github.sha }}
           format: cyclonedx
@@ -207,7 +215,7 @@ jobs:
 trivy-scan:
   stage: security
   image:
-    name: aquasecurity/trivy:latest
+    name: aquasec/trivy:0.77.0
     entrypoint: [""]
   script:
     - trivy image --exit-code 1 --severity CRITICAL,HIGH

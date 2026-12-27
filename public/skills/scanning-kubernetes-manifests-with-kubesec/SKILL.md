@@ -37,7 +37,7 @@ mitre_attack:
 
 # Scanning Kubernetes Manifests with Kubesec
 
-> **Note from risks.dev:** We changed this guide on December 19, 2026: installs now use fixed versions and check downloads before running them.
+> **Note from risks.dev:** We changed this guide on December 26, 2026: installs now use fixed versions and check downloads before running them; updated GitHub actions built for Node 20, which GitHub has removed.
 
 ## Overview
 
@@ -211,7 +211,7 @@ jobs:
   kubesec:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install Kubesec
         run: |
           curl -fsSLO https://github.com/controlplaneio/kubesec/releases/download/v2.15.0/kubesec_linux_amd64.tar.gz

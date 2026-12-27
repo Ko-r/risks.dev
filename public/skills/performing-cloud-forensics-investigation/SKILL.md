@@ -32,7 +32,7 @@ mitre_attack:
 
 # Performing Cloud Forensics Investigation
 
-> **Note from risks.dev:** We changed this guide on December 18, 2026: added approval warnings to steps that can disrupt real systems or alert people.
+> **Note from risks.dev:** We changed this guide on December 26, 2026: added approval warnings to steps that can disrupt real systems or alert people; updated the new name of Cado Response.
 
 ## When to Use
 - When investigating a security breach in AWS, Azure, or GCP cloud environments
@@ -310,7 +310,7 @@ PYEOF
 | Athena | AWS serverless SQL query service for analyzing CloudTrail logs at scale |
 | Prowler | Open-source AWS security assessment and forensic collection tool |
 | ScoutSuite | Multi-cloud security auditing tool |
-| CADO Response | Cloud-native digital forensics and incident response platform |
+| Darktrace / Forensic Acquisition & Investigation (formerly Cado Response) | Cloud-native digital forensics and incident response platform |
 
 ## Common Scenarios
 

@@ -29,7 +29,7 @@ mitre_attack:
 
 # Auditing Terraform Infrastructure for Security
 
-> **Note from risks.dev:** We changed this guide on December 20, 2026: corrected tool options that don't exist in current versions; rewrote policy checks that never matched a Terraform plan, so they always passed.
+> **Note from risks.dev:** We changed this guide on December 26, 2026: corrected tool options that don't exist in current versions; rewrote policy checks that never matched a Terraform plan, so they always passed; corrected the GitHub workflow, where the tfsec step could never fail, the results of a failed Checkov scan weren't uploaded, and Conftest wasn't installed; the number of the Checkov check for public buckets; and updated GitHub actions built for Node 20, which GitHub has removed.
 
 ## When to Use
 
@@ -233,11 +233,16 @@ on:
 jobs:
   security-scan:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write  # To upload the results
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Setup Terraform
-        uses: hashicorp/setup-terraform@v3
+        uses: hashicorp/setup-terraform@v4
+
+      # The plan reads your cloud account, so add your provider's sign-in step here
 
       - name: Terraform Init & Plan
         run: |
@@ -247,24 +252,31 @@ jobs:
           terraform show -json tfplan > tfplan.json
 
       - name: Checkov Scan
-        uses: bridgecrewio/checkov-action@master
+        uses: bridgecrewio/checkov-action@v12
         with:
           directory: terraform/
           framework: terraform
-          output_format: sarif
-          output_file_path: checkov.sarif
+          output_format: cli,sarif
+          output_file_path: console,checkov.sarif
           soft_fail: false
 
       - name: tfsec Scan
-        uses: aquasecurity/tfsec-action@v1.0.0
+        uses: aquasecurity/tfsec-action@v1.0.3
         with:
           working_directory: terraform/
-          soft_fail: false
+          # Leave out soft_fail: this action reads any value as yes, even false
 
       - name: Upload SARIF
-        uses: github/codeql-action/upload-sarif@v2
+        if: always()
+        uses: github/codeql-action/upload-sarif@v4
         with:
           sarif_file: checkov.sarif
+
+      - name: Install Conftest
+        run: |
+          curl -fsSLO https://github.com/open-policy-agent/conftest/releases/download/v0.71.1/conftest_0.71.1_Linux_x86_64.tar.gz
+          echo "c3f6b2a753bd56e377a1e51a95ae3e057f926f2e9139f7d5b5dfbbaf810f7985  conftest_0.71.1_Linux_x86_64.tar.gz" | sha256sum -c -
+          sudo tar -xzf conftest_0.71.1_Linux_x86_64.tar.gz -C /usr/local/bin/ conftest
 
       - name: OPA Policy Check
         run: |
@@ -332,7 +344,7 @@ done
 6. Configure the pipeline to block PRs with CRITICAL or HIGH findings
 7. Generate SARIF reports for GitHub Security tab integration
 
-**Pitfalls**: Adding security scanning to an existing project will initially produce hundreds of findings. Implement gradually by starting with CRITICAL-only blocking, then expanding to HIGH. Use inline suppression comments (`#checkov:skip=CKV_AWS_18:Public bucket for static website`) for intentional exceptions with documented justification.
+**Pitfalls**: Adding security scanning to an existing project will initially produce hundreds of findings. Implement gradually by starting with CRITICAL-only blocking, then expanding to HIGH. Use inline suppression comments (`#checkov:skip=CKV_AWS_20:Public bucket for static website`) for intentional exceptions with documented justification.
 
 ## Output Format
 

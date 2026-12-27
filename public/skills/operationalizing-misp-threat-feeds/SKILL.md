@@ -22,7 +22,7 @@ mitre_attack:
 ---
 # Operationalizing MISP Threat Feeds
 
-> **Note from risks.dev:** We changed this guide on December 20, 2026: corrected a Sigma target name. It mentions helper files that aren't included here.
+> **Note from risks.dev:** We changed this guide on December 26, 2026: corrected a Sigma target name; corrected the tactic tags of the Sigma rules, which Sigma's own check rejects. It mentions helper files that aren't included here.
 
 > **Note:** This skill covers a defensive threat-intelligence platform. Handle ingested intelligence according to its Traffic Light Protocol (TLP) marking and your sharing agreements. Treat ingested IOCs as potentially sensitive.
 
@@ -176,7 +176,7 @@ sigma = {
     "logsource": {"category": "dns"},
     "detection": {"selection": {"query|contains": domains}, "condition": "selection"},
     "level": "high",
-    "tags": ["attack.command_and_control", "attack.t1071.004"],
+    "tags": ["attack.command-and-control", "attack.t1071.004"],
 }
 with open("misp_domains.yml", "w") as fh:
     yaml.safe_dump(sigma, fh, sort_keys=False)

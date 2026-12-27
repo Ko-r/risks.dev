@@ -36,7 +36,7 @@ mitre_attack:
 ---
 # Implementing SIEM Use Cases for Detection
 
-> **Note from risks.dev:** We changed this guide on December 25, 2026: updated MITRE ATT&CK IDs that MITRE has replaced; removed MITRE ATLAS and NIST AI RMF IDs, because this guide isn't about AI.
+> **Note from risks.dev:** We changed this guide on December 26, 2026: updated MITRE ATT&CK IDs that MITRE has replaced; removed MITRE ATLAS and NIST AI RMF IDs, because this guide isn't about AI; corrected the three LSASS searches, which looked at programs that start instead of programs that open another one's memory, so they found nothing.
 
 ## When to Use
 
@@ -139,18 +139,8 @@ last_tested: 2024-03-15
 ### Step 3: Implement Detection Logic Across Platforms
 
 **Splunk ES Correlation Search:**
-```spl
-| tstats summariesonly=true count from datamodel=Endpoint.Processes
-  where Processes.process_name="lsass.exe"
-  by Processes.dest, Processes.user, Processes.process_name,
-     Processes.parent_process_name, Processes.parent_process
-| `drop_dm_object_name(Processes)`
-| lookup lsass_access_whitelist parent_process AS parent_process OUTPUT is_whitelisted
-| where isnull(is_whitelisted) OR is_whitelisted!="true"
-| `credential_dumping_lsass_filter`
-```
 
-Or using raw Sysmon data:
+This uses raw Sysmon data. The `Endpoint.Processes` data model only shows programs that start, not one that opens another one's memory:
 ```spl
 index=sysmon EventCode=10 TargetImage="*\\lsass.exe"
 GrantedAccess IN ("0x1010", "0x1038", "0x1fffff", "0x40")
@@ -161,8 +151,9 @@ NOT [| inputlookup lsass_whitelist.csv | fields SourceImage]
 
 **Elastic Security EQL Rule:**
 ```eql
-process where event.type == "access" and
-  process.name == "lsass.exe" and
+process where host.os.type == "windows" and event.code == "10" and
+  winlog.event_data.TargetImage : "?:\\Windows\\System32\\lsass.exe" and
+  winlog.event_data.GrantedAccess : ("0x1010", "0x1038", "0x1fffff", "0x40") and
   not process.executable : (
     "?:\\Windows\\System32\\svchost.exe",
     "?:\\Windows\\System32\\csrss.exe",
@@ -173,13 +164,13 @@ process where event.type == "access" and
 
 **Microsoft Sentinel KQL Rule:**
 ```kql
-DeviceProcessEvents
-| where Timestamp > ago(1h)
-| where FileName == "lsass.exe"
-| where ActionType == "ProcessAccessed"
-| where InitiatingProcessFileName !in ("svchost.exe", "csrss.exe", "MsMpEng.exe")
-| project Timestamp, DeviceName, InitiatingProcessFileName,
-          InitiatingProcessCommandLine, AccountName
+DeviceEvents
+| where TimeGenerated > ago(1h)
+| where ActionType == "OpenProcessApiCall"
+| where FileName =~ "lsass.exe"
+| where InitiatingProcessFileName !in~ ("svchost.exe", "csrss.exe", "MsMpEng.exe")
+| project TimeGenerated, DeviceName, InitiatingProcessFileName,
+          InitiatingProcessCommandLine, InitiatingProcessAccountName
 ```
 
 ### Step 4: Test with Attack Simulation

@@ -30,7 +30,7 @@ mitre_attack:
 ---
 # Implementing Rapid7 InsightVM for Scanning
 
-> **Note from risks.dev:** We changed this guide on December 26, 2026: moved the Linux and macOS commands out of the PowerShell example; added imports that a Python sample needs to run; pointed to guides that exist here instead of ones that don't.
+> **Note from risks.dev:** We changed this guide on December 26, 2026: moved the Linux and macOS commands out of the PowerShell example; added imports that a Python sample needs to run; pointed to guides that exist here instead of ones that don't; corrected the name and settings of the Scan Engine's container image.
 
 ## Overview
 Rapid7 InsightVM (formerly Nexpose) is an enterprise vulnerability management platform that combines on-premises scanning via Security Console and Scan Engines with cloud-based analytics through the Insight Platform. InsightVM leverages Rapid7's vulnerability research library, Metasploit exploit knowledge, global attacker behavior data, internet-wide scanning telemetry, and real-time reporting to provide comprehensive vulnerability visibility. This skill covers deploying the Security Console, configuring Scan Engines, setting up scan templates, credentialed scanning, and integrating with the Insight Agent for continuous assessment.
@@ -124,15 +124,13 @@ Initial configuration:
 # Pair with Security Console using shared secret
 
 # Docker-based Scan Engine deployment
-docker pull rapid7/insightvm-scan-engine
+docker pull rapid7/insightvm_scan_engine:latest
 docker run -d \
   --name scan-engine \
   -p 40814:40814 \
-  -e CONSOLE_HOST=<console-ip> \
-  -e CONSOLE_PORT=3780 \
-  -e ENGINE_NAME=DMZ-Scanner \
-  -e SHARED_SECRET=<pairing-secret> \
-  rapid7/insightvm-scan-engine
+  -e ACCEPT_FROM_ADDRESS=<console-ip> \
+  -e ACCEPT_FROM_SHARED_SECRET=<pairing-secret> \
+  rapid7/insightvm_scan_engine:latest
 ```
 
 Pair engines in Security Console:

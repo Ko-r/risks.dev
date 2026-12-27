@@ -34,6 +34,8 @@ mitre_attack:
 
 # Performing Cloud Forensics with AWS CloudTrail
 
+> **Note from risks.dev:** We changed this guide on December 26, 2026: said that CloudTrail Lake is closed to new customers.
+
 ## When to Use
 
 - When investigating suspected AWS account compromise
@@ -79,7 +81,7 @@ mitre_attack:
 | AWS Athena | SQL-based analysis of CloudTrail S3 logs |
 | AWS CLI | Command-line CloudTrail queries |
 | jq | JSON processing for CloudTrail event parsing |
-| CloudTrail Lake | Advanced event data store with SQL query support |
+| CloudTrail Lake | Advanced event data store with SQL query support (closed to new customers since May 31, 2026) |
 
 ## Output Format
 

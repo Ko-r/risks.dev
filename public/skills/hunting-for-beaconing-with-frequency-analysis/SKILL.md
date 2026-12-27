@@ -38,7 +38,7 @@ mitre_attack:
 
 # Hunting for Beaconing with Frequency Analysis
 
-> **Note from risks.dev:** We changed this guide on December 26, 2026: rewrote a Sigma rule in the current correlation format, because current Sigma tools reject the old one; corrected a KQL query.
+> **Note from risks.dev:** We changed this guide on December 26, 2026: rewrote a Sigma rule in the current correlation format, because current Sigma tools reject the old one; corrected a KQL query; corrected the tactic tags of the Sigma rules, which Sigma's own check rejects.
 
 ## When to Use
 
@@ -164,7 +164,7 @@ correlation:
         gt: 50
 level: medium
 tags:
-    - attack.command_and_control
+    - attack.command-and-control
     - attack.t1071.001
 ```
 

@@ -34,7 +34,7 @@ mitre_attack:
 
 # Implementing API Schema Validation Security
 
-> **Note from risks.dev:** We changed this guide on December 19, 2026: removed a pipeline step that ran a script nobody published.
+> **Note from risks.dev:** We changed this guide on December 26, 2026: removed a pipeline step that ran a script nobody published; corrected the contract tests in the GitHub workflow, which never started the API; and updated GitHub actions built for Node 20, which GitHub has removed.
 
 ## Overview
 
@@ -402,7 +402,7 @@ jobs:
   schema-security:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Validate OpenAPI Schema
         run: |
@@ -411,8 +411,11 @@ jobs:
 
       - name: Run Contract Tests
         run: |
+          # Dredd starts the API with the --server command and stops it afterwards.
+          # It still works, but nobody develops it any more, so plan for a replacement
+          npm ci
           npm install -g dredd
-          dredd openapi.yaml http://localhost:3000 --hookfiles=./test/hooks.js
+          dredd openapi.yaml http://localhost:3000 --hookfiles=./test/hooks.js --server "npm start"
 ```
 
 ## Security Anti-Patterns to Detect

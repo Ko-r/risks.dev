@@ -26,6 +26,8 @@ mitre_attack:
 
 # Integrating SAST into GitHub Actions Pipeline
 
+> **Note from risks.dev:** We changed this guide on December 26, 2026: corrected the Semgrep command, which stopped with an error before it scanned anything; and updated GitHub actions built for Node 20, which GitHub has removed.
+
 ## When to Use
 
 - When development teams need automated code-level vulnerability detection on every pull request
@@ -77,19 +79,19 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Initialize CodeQL
-        uses: github/codeql-action/init@v3
+        uses: github/codeql-action/init@v4
         with:
           languages: ${{ matrix.language }}
           queries: security-extended,security-and-quality
 
       - name: Autobuild
-        uses: github/codeql-action/autobuild@v3
+        uses: github/codeql-action/autobuild@v4
 
       - name: Perform CodeQL Analysis
-        uses: github/codeql-action/analyze@v3
+        uses: github/codeql-action/analyze@v4
         with:
           category: "/language:${{ matrix.language }}"
 ```
@@ -121,23 +123,22 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Run Semgrep
         run: |
-          semgrep ci \
+          semgrep scan \
             --config auto \
             --config p/owasp-top-ten \
             --config p/cwe-top-25 \
             --sarif --output semgrep-results.sarif \
             --severity ERROR \
-            --error
-        env:
-          SEMGREP_APP_TOKEN: ${{ secrets.SEMGREP_APP_TOKEN }}
+            --error \
+            .
 
       - name: Upload SARIF
         if: always()
-        uses: github/codeql-action/upload-sarif@v3
+        uses: github/codeql-action/upload-sarif@v4
         with:
           sarif_file: semgrep-results.sarif
           category: semgrep

@@ -30,7 +30,7 @@ mitre_attack:
 
 # Implementing Microsegmentation with Guardicore
 
-> **Note from risks.dev:** We changed this guide on December 19, 2026: installs now use fixed versions and check downloads before running them.
+> **Note from risks.dev:** We changed this guide on December 26, 2026: installs now use fixed versions and check downloads before running them; corrected the agent's container image, which was a name on Docker Hub that nobody owns.
 
 ## When to Use
 
@@ -103,7 +103,7 @@ spec:
       hostPID: true
       containers:
       - name: gc-agent
-        image: guardicore/agent:latest
+        image: registry.example.com/guardicore-agent:VERSION  # Use the image that Akamai gives you. There's none on Docker Hub
         securityContext:
           privileged: true
         env:

@@ -29,6 +29,8 @@ mitre_attack:
 
 # Scanning Containers with Trivy in CI/CD
 
+> **Note from risks.dev:** We changed this guide on December 26, 2026: corrected the Trivy step, which failed on every severity instead of only the high ones, and a Trivy version that doesn't exist; and updated GitHub actions built for Node 20, which GitHub has removed.
+
 ## When to Use
 
 - When building Docker container images in CI/CD and needing automated vulnerability scanning before registry push
@@ -76,30 +78,33 @@ jobs:
       contents: read
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Build Docker image
         run: docker build -t app:${{ github.sha }} .
 
       - name: Run Trivy vulnerability scanner
-        uses: aquasecurity/trivy-action@0.28.0
+        # Fixed to release v0.36.0, because a tag or branch can be changed later
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
         with:
           image-ref: 'app:${{ github.sha }}'
           format: 'sarif'
           output: 'trivy-results.sarif'
           severity: 'CRITICAL,HIGH'
+          limit-severities-for-sarif: true  # Without this, every severity counts
           exit-code: '1'
           ignore-unfixed: true
 
       - name: Upload Trivy scan results
-        uses: github/codeql-action/upload-sarif@v3
+        uses: github/codeql-action/upload-sarif@v4
         if: always()
         with:
           sarif_file: 'trivy-results.sarif'
           category: 'trivy-container'
 
       - name: Run Trivy misconfiguration scanner
-        uses: aquasecurity/trivy-action@0.28.0
+        # Fixed to release v0.36.0, because a tag or branch can be changed later
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
         with:
           scan-type: 'config'
           scan-ref: '.'
@@ -210,16 +215,17 @@ misconfigurations:
 Cache the Trivy vulnerability database in CI/CD to reduce scan times and enable air-gapped environments.
 
 ```yaml
-# GitHub Actions with database caching
+# GitHub Actions with database caching. The Trivy action also does this by itself
 - name: Cache Trivy DB
-  uses: actions/cache@v4
+  uses: actions/cache@v6
   with:
     path: /tmp/trivy-db
     key: trivy-db-${{ hashFiles('.github/workflows/container-security.yml') }}
     restore-keys: trivy-db-
 
 - name: Run Trivy with cached DB
-  uses: aquasecurity/trivy-action@0.28.0
+  # Fixed to release v0.36.0, because a tag or branch can be changed later
+  uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
   with:
     image-ref: 'app:${{ github.sha }}'
     cache-dir: /tmp/trivy-db

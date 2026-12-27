@@ -22,7 +22,7 @@ mitre_attack:
 ---
 # Detecting Dependency Confusion
 
-> **Note from risks.dev:** We changed this guide on December 20, 2026: replaced pip settings that pip ignores, so packages still came from the public index. It mentions helper files that aren't included here.
+> **Note from risks.dev:** We changed this guide on December 26, 2026: replaced pip settings that pip ignores, so packages still came from the public index; updated GitHub actions built for Node 20, which GitHub has removed. It mentions helper files that aren't included here.
 
 > **Legal Notice:** This skill is for authorized security testing, defensive engineering, and educational purposes only. Registering or claiming package namespaces you do not own, or testing build pipelines without written authorization, may be illegal and may violate the terms of service of public registries. Only run namespace-claiming or resolution-testing activities against names and infrastructure you control or are explicitly authorized to assess.
 
@@ -186,9 +186,9 @@ jobs:
   confused:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with: { go-version: '1.22' }
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with: { go-version: 'stable' }
       - run: go install github.com/visma-prodsec/confused@latest
       - name: Scan npm manifest
         run: $(go env GOPATH)/bin/confused -l npm -s '@acme/*' package.json

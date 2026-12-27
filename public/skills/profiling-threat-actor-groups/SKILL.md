@@ -30,6 +30,8 @@ mitre_attack:
 ---
 # Profiling Threat Actor Groups
 
+> **Note from risks.dev:** We changed this guide on December 26, 2026: corrected the type name for a threat group in the Python sample.
+
 ## When to Use
 
 Use this skill when:
@@ -81,7 +83,7 @@ Using mitreattack-python:
 from mitreattack.stix20 import MitreAttackData
 
 mitre = MitreAttackData("enterprise-attack.json")
-apt29 = mitre.get_object_by_attack_id("G0016", "groups")
+apt29 = mitre.get_object_by_attack_id("G0016", "intrusion-set")
 techniques = mitre.get_techniques_used_by_group(apt29)
 
 profile = {}

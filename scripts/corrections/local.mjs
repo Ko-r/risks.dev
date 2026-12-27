@@ -430,7 +430,7 @@ Get-AppLockerFileInformation -Path "C:\\Windows\\System32\\certutil.exe" |
     ["sequence by source.ip with maxspan=1m\n", "sequence by host.name with maxspan=1m\n"],
   ],
   "performing-threat-hunting-with-yara-rules": ["corrected two YARA rules that didn't compile",
-    ["        $uri3 = \"/wp-includes/\" ascii\n\n        // PE characteristics\n        $mz = \"MZ\" at 0\n", "        $uri3 = \"/wp-includes/\" ascii\n\n"],
+    ["        $uri3 = \"/wp-includes/\" ascii\n\n        // PE characteristics\n        $mz = \"MZ\" at 0\n", "        $uri3 = \"/wp-includes/\" ascii\n"],
     ["        $mz and\n        filesize < 2MB and\n", "        uint16(0) == 0x5A4D and\n        filesize < 2MB and\n"],
     ["($export1 and $decrypt_loop)", "(any of ($export*) and $decrypt_loop)"],
     ["math.entropy(section.offset, section.size) > 7.2", "math.entropy(section.raw_data_offset, section.raw_data_size) > 7.2"],
@@ -497,7 +497,7 @@ correlation:
         gte: 3
 level: high
 tags:
-    - attack.lateral_movement
+    - attack.lateral-movement
     - attack.t1550.002
 EOF`],
     ["sigma convert -t splunk lateral_movement_pth.yml", "sigma convert -t splunk -p splunk_windows lateral_movement_pth.yml"],
@@ -764,7 +764,7 @@ level: high
     joinRules,
     ["x509sat.utf8String", "x509sat.uTF8String"],
   ],
-  "performing-post-quantum-cryptography-migration": [`${LABELS}; corrected the oqs-provider settings and group name`,
+  "performing-post-quantum-cryptography-migration": [`${LABELS}; corrected the oqs-provider settings`,
     asShell("# Scan TLS endpoints for quantum-vulnerable algorithms\npython"),
     asShell("# Assess crypto-agility readiness\npython"),
     asShell("# Test hybrid TLS support on target servers\npython"),
@@ -774,7 +774,6 @@ level: high
     ["```bash\n# Configure oqs-provider\n# /etc/ssl/openssl-oqs.cnf\n[openssl_init]",
       "```ini\n# Configure oqs-provider\n# /etc/ssl/openssl-oqs.cnf\nopenssl_conf = openssl_init\n\n[openssl_init]"],
     ["oqsprovider.so\n\n# Test hybrid TLS\n", "oqsprovider.so\n```\n\n```bash\n# Test hybrid TLS\n"],
-    ["-groups x25519_mlkem768", "-groups X25519MLKEM768"],
   ],
   "implementing-canary-tokens-for-network-intrusion": [LABELS,
     asShell("# Deploy a comprehensive canary token network\npython"),

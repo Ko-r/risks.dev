@@ -28,7 +28,7 @@ nist_csf:
 
 # Conducting Post-Incident Lessons Learned
 
-> **Note from risks.dev:** We changed this guide on December 20, 2026: corrected the command that combines the log files.
+> **Note from risks.dev:** We changed this guide on December 26, 2026: corrected the command that combines the log files; corrected the tactic tags of the Sigma rules, which Sigma's own check rejects.
 
 ## When to Use
 - After any security incident has been fully resolved and recovery completed
@@ -149,7 +149,7 @@ detection:
   condition: selection
 level: high
 tags:
-  - attack.credential_access
+  - attack.credential-access
   - attack.t1558.003
 ```
 

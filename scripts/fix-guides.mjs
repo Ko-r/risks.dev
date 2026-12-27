@@ -10,6 +10,7 @@ import { AUDIT, AUDIT_DATE, AUDIT_HELPERS } from "./corrections/audit.mjs";
 import { DIRECTORY, DIRECTORY_DATE } from "./corrections/directory.mjs";
 import { FEATURED, FEATURED_DATE } from "./corrections/featured.mjs";
 import { LOCAL, LOCAL_DATE } from "./corrections/local.mjs";
+import { SAME, SAME_DATE } from "./corrections/same-mistakes.mjs";
 import { SECOND, SECOND_DATE } from "./corrections/second-audit.mjs";
 
 const CHANGED = "December 18, 2026";
@@ -283,7 +284,7 @@ for (const [name, edits] of Object.entries(INSTALLS)) {
 }
 
 // Oldest first, so each guide's note carries the date of its latest change.
-for (const [date, fixes] of [[AUDIT_DATE, AUDIT], [LOCAL_DATE, LOCAL], [DIRECTORY_DATE, DIRECTORY], [SECOND_DATE, SECOND], [FEATURED_DATE, FEATURED]]) {
+for (const [date, fixes] of [[AUDIT_DATE, AUDIT], [LOCAL_DATE, LOCAL], [DIRECTORY_DATE, DIRECTORY], [SECOND_DATE, SECOND], [FEATURED_DATE, FEATURED], [SAME_DATE, SAME]]) {
   for (const [name, [why, ...edits]] of Object.entries(fixes)) {
     const [what, ...earlier] = FIXES[name] ?? [];
     FIXES[name] = [[what, why].filter(Boolean).join("; "), ...earlier, ...edits];

@@ -1,6 +1,6 @@
 ---
 name: building-threat-intelligence-platform
-description: Design and deploy a Threat Intelligence Platform (TIP) by integrating open-source CTI tools (MISP, OpenCTI, TheHive, Cortex) into a unified system with feed ingestion pipelines, enrichment workflows, STIX/TAXII interoperability, and analyst dashboards. Use when architecting or standing up a centralized CTI platform to collect, analyze, and disseminate threat intelligence across a security team.
+description: Design and deploy a Threat Intelligence Platform (TIP) by integrating open-source CTI tools (MISP, OpenCTI, Cortex) and TheHive into a unified system with feed ingestion pipelines, enrichment workflows, STIX/TAXII interoperability, and analyst dashboards. Use when architecting or standing up a centralized CTI platform to collect, analyze, and disseminate threat intelligence across a security team.
 domain: cybersecurity
 subdomain: threat-intelligence
 tags:
@@ -27,12 +27,14 @@ mitre_attack:
 ---
 # Building Threat Intelligence Platform
 
-> **Note from risks.dev:** We changed this guide on December 26, 2026: removed two feed numbers that differ from one MISP server to the next.
+> **Note from risks.dev:** We changed this guide on December 26, 2026: removed two feed numbers that differ from one MISP server to the next; said that TheHive is no longer open source; and corrected the Docker Compose file, where the MinIO image is gone (a copy by another publisher takes its place), two ports were used twice, and OpenCTI had the wrong key for its storage.
 
 ## Overview
 
-Building a Threat Intelligence Platform (TIP) involves deploying and integrating multiple CTI tools into a unified system for collecting, analyzing, enriching, and disseminating threat intelligence. This skill covers designing TIP architecture using open-source tools (MISP, OpenCTI, TheHive, Cortex), configuring feed ingestion pipelines, establishing enrichment workflows, implementing STIX/TAXII interoperability, and building analyst dashboards for CTI operations.
+Building a Threat Intelligence Platform (TIP) involves deploying and integrating multiple CTI tools into a unified system for collecting, analyzing, enriching, and disseminating threat intelligence. This skill covers designing TIP architecture using open-source tools (MISP, OpenCTI, Cortex) and TheHive, configuring feed ingestion pipelines, establishing enrichment workflows, implementing STIX/TAXII interoperability, and building analyst dashboards for CTI operations.
 
+
+TheHive is no longer open source: it has paid plans, and a free Community edition for non-commercial use. Without a license, it becomes read-only after a 14-day trial.
 
 ## When to Use
 
@@ -71,7 +73,8 @@ Building a Threat Intelligence Platform (TIP) involves deploying and integrating
 ### Step 1: Deploy Platform with Docker Compose
 
 ```yaml
-version: '3.8'
+# For a first try on your own computer. For real use, change every password, turn on security
+# in Elasticsearch and don't open the storage ports to your network
 services:
   # --- Storage Layer ---
   elasticsearch:
@@ -97,11 +100,13 @@ services:
       - "15672:15672"
 
   minio:
-    image: minio/minio
-    command: server /data --console-address ":9001"
-    ports:
-      - "9000:9000"
-      - "9001:9001"
+    # MinIO's own image is no longer on Docker Hub. This is a maintained copy by another publisher, PGSTY.
+    # OpenCTI's own Compose file uses it too
+    image: pgsty/silo:RELEASE.2026-12-26T00-00-00Z
+    command: server /data
+    environment:
+      - MINIO_ROOT_USER=opencti
+      - MINIO_ROOT_PASSWORD=change-this-password
 
   # --- MISP ---
   misp:
@@ -121,9 +126,11 @@ services:
       - APP__PORT=8080
       - APP__ADMIN__EMAIL=admin@tip.local
       - APP__ADMIN__PASSWORD=TIPAdminPassword
-      - APP__ADMIN__TOKEN=tip-opencti-token-uuid
+      - APP__ADMIN__TOKEN=REPLACE-WITH-A-UUID  # for example from uuidgen
       - ELASTICSEARCH__URL=http://elasticsearch:9200
       - MINIO__ENDPOINT=minio
+      - MINIO__ACCESS_KEY=opencti
+      - MINIO__SECRET_KEY=change-this-password
       - RABBITMQ__HOSTNAME=rabbitmq
       - REDIS__HOSTNAME=redis
     ports:
@@ -318,6 +325,6 @@ class TIPMetrics:
 
 - [OpenCTI Documentation](https://docs.opencti.io/)
 - [MISP Project](https://www.misp-project.org/)
-- [TheHive Project](https://thehive-project.org/)
+- [TheHive Documentation](https://docs.strangebee.com/thehive/overview/)
 - [Cortex Documentation](https://github.com/TheHive-Project/Cortex)
 - [MISP-OpenCTI Integration](https://docs.opencti.io/latest/deployment/connectors/)

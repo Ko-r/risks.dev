@@ -39,7 +39,7 @@ mitre_attack:
 
 # Detecting NTLM Relay with Event Correlation
 
-> **Note from risks.dev:** We changed this guide on December 26, 2026: rewrote a Sigma rule in the current correlation format, because current Sigma tools reject the old one; removed a disclaimer about attack steps this guide doesn't have; removed MITRE ATLAS and NIST AI RMF IDs, because this guide isn't about AI; corrected the comments in the KQL queries, which stopped them from running; replaced or removed a reference link that no longer works.
+> **Note from risks.dev:** We changed this guide on December 26, 2026: rewrote a Sigma rule in the current correlation format, because current Sigma tools reject the old one; removed a disclaimer about attack steps this guide doesn't have; removed MITRE ATLAS and NIST AI RMF IDs, because this guide isn't about AI; corrected the comments in the KQL queries, which stopped them from running; replaced or removed a reference link that no longer works; corrected the tactic tags of the Sigma rules, which Sigma's own check rejects.
 
 ## Overview
 
@@ -266,7 +266,7 @@ detection:
     condition: selection
 level: informational
 tags:
-    - attack.credential_access
+    - attack.credential-access
     - attack.t1557.001
 falsepositives:
     - Legitimate WINS servers or DNS servers responding to broadcast queries
@@ -620,7 +620,7 @@ detection:
     condition: selection and not filter_localhost
 level: high
 tags:
-    - attack.credential_access
+    - attack.credential-access
     - attack.t1557.001
     - attack.t1187
 falsepositives:

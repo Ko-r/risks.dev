@@ -25,6 +25,8 @@ atlas_techniques:
 ---
 # Assessing Vector and Embedding Weaknesses
 
+> **Note from risks.dev:** We changed this guide on December 26, 2026: corrected the name of Pinecone's Python package, which has changed.
+
 > **Authorized use only:** These tests interact with vector stores and embedding models in RAG systems you own or are authorized to assess. Embedding inversion and cross-tenant probing against systems you do not control may expose third-party data and is prohibited without authorization.
 
 ## Overview
@@ -56,7 +58,7 @@ The parent technique is **AML.T0024 — Exfiltration via ML Inference API**: an 
 ```bash
 # Vector DB clients + embeddings + similarity tooling
 python -m pip install numpy scikit-learn sentence-transformers
-python -m pip install qdrant-client chromadb pinecone-client weaviate-client
+python -m pip install qdrant-client chromadb pinecone weaviate-client
 # (optional) text-embedding inversion research baseline
 python -m pip install vec2text
 ```

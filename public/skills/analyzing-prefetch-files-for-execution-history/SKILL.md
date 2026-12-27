@@ -26,7 +26,7 @@ mitre_attack:
 
 # Analyzing Prefetch Files for Execution History
 
-> **Note from risks.dev:** We changed this guide on December 19, 2026: corrected Windows folder paths whose last backslash broke the command.
+> **Note from risks.dev:** We changed this guide on December 26, 2026: corrected Windows folder paths whose last backslash broke the command; removed a package from the Python script that has nothing to do with Windows and an import that stopped it on Windows 10 files; and corrected the run count, which was read from the wrong place on Windows 7 and on some Windows 10 files.
 
 ## When to Use
 - When determining which programs were executed on a Windows system and when
@@ -73,7 +73,7 @@ sha256sum /cases/case-2024-001/prefetch/*.pf > /cases/case-2024-001/prefetch/pf_
 # Download from https://ericzimmerman.github.io/
 
 # Parse a single prefetch file
-PECmd.exe -f "C:\cases\prefetch\POWERSHELL.EXE-A]B2C3D4.pf"
+PECmd.exe -f "C:\cases\prefetch\POWERSHELL.EXE-A1B2C3D4.pf"
 
 # Parse all prefetch files and output to CSV
 PECmd.exe -d "C:\cases\prefetch" --csv "C:\cases\analysis" --csvf prefetch_results.csv
@@ -93,8 +93,6 @@ PECmd.exe -d "C:\cases\prefetch" --json "C:\cases\analysis" --jsonf prefetch_res
 ### Step 3: Parse with Python for Linux-Based Analysis
 
 ```bash
-pip install prefetch
-
 python3 << 'PYEOF'
 import os
 import json
@@ -110,7 +108,6 @@ def parse_prefetch(filepath):
 
     # Check for MAM compressed format (Windows 10)
     if data[:4] == b'MAM\x04':
-        import lznt1  # or use DecompressBuffer
         # Windows 10 prefetch files are compressed
         print(f"  [Compressed Win10 format - use PECmd for full parsing]")
         return None
@@ -125,7 +122,10 @@ def parse_prefetch(filepath):
 
     file_size = struct.unpack('<I', data[8:12])[0]
     exec_name = data[16:76].decode('utf-16-le').strip('\x00')
-    run_count = struct.unpack('<I', data[208:212])[0] if version >= 23 else struct.unpack('<I', data[144:148])[0]
+    # The run count is in a different place in each version. Newer Windows 10 files start their next section at 296
+    next_section = struct.unpack('<I', data[84:88])[0]
+    place = {17: 144, 23: 152}.get(version, 200 if next_section == 296 else 208)
+    run_count = struct.unpack('<I', data[place:place + 4])[0]
 
     result = {
         'version': version,

@@ -29,6 +29,8 @@ mitre_attack:
 
 # Performing Container Image Hardening
 
+> **Note from risks.dev:** We changed this guide on December 26, 2026: replaced a base image that no longer gets updates and a Docker Bench image that doesn't exist, and corrected the last two checks, which never ran in the image.
+
 ## When to Use
 
 - When building production container images that need minimal attack surface
@@ -86,14 +88,14 @@ ENTRYPOINT ["python", "-m", "src.main"]
 
 ```dockerfile
 # Go application with distroless
-FROM golang:1.22 AS builder
+FROM golang:1.27 AS builder
 WORKDIR /app
 COPY go.* ./
 RUN go mod download
 COPY . .
 RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-w -s" -o /server .
 
-FROM gcr.io/distroless/static-debian12:nonroot
+FROM gcr.io/distroless/static-debian13:nonroot
 COPY --from=builder /server /server
 USER nonroot:nonroot
 ENTRYPOINT ["/server"]
@@ -180,16 +182,25 @@ FROM python:3.12-slim-bookworm@sha256:abcdef1234567890 AS production
 # Scan hardened image with Trivy
 trivy image --severity HIGH,CRITICAL hardened-app:latest
 
-# Check CIS Docker Benchmark compliance
-docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
-  aquasec/docker-bench-security
+# Check CIS Docker Benchmark compliance. Build the tool yourself, because the image on Docker Hub is out of date
+git clone https://github.com/docker/docker-bench-security.git
+docker build --no-cache -t docker-bench-security docker-bench-security
+docker run --rm --net host --pid host --userns host --cap-add audit_control \
+  -v /etc:/etc:ro \
+  -v /usr/bin/containerd:/usr/bin/containerd:ro \
+  -v /usr/bin/runc:/usr/bin/runc:ro \
+  -v /usr/lib/systemd:/usr/lib/systemd:ro \
+  -v /var/lib:/var/lib:ro \
+  -v /var/run/docker.sock:/var/run/docker.sock:ro \
+  --label docker_bench_security \
+  docker-bench-security
 
-# Verify no root processes
-docker run --rm hardened-app:latest whoami
+# Verify that the app doesn't run as root
+docker run --rm --entrypoint whoami hardened-app:latest
 # Expected: appuser (NOT root)
 
-# Verify read-only filesystem
-docker run --rm hardened-app:latest touch /test 2>&1
+# Verify that nothing can be written with a read-only filesystem
+docker run --rm --read-only --entrypoint touch hardened-app:latest /test
 # Expected: Read-only file system error
 ```
 

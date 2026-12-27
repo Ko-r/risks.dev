@@ -51,6 +51,8 @@ mitre_attack:
 
 # Performing AI-Driven OSINT Correlation
 
+> **Note from risks.dev:** We changed this guide on December 26, 2026: replaced the install command for theHarvester, because the package of that name on PyPI is a first version from 2019.
+
 ## When to Use
 
 - You have collected raw OSINT data from multiple tools and sources but need to identify connections, contradictions, and patterns across them.
@@ -62,7 +64,7 @@ mitre_attack:
 
 - Python 3.10+ with `requests`, `json`, and `csv` libraries
 - [Sherlock](https://github.com/sherlock-project/sherlock) installed (`pip install sherlock-project`)
-- [theHarvester](https://github.com/laramies/theHarvester) installed (`pip install theHarvester`)
+- [theHarvester](https://github.com/laramies/theHarvester) installed with [its own steps](https://github.com/laramies/theHarvester/wiki/Installation), not from PyPI, which has only a first version from 2019
 - [SpiderFoot](https://github.com/smicallef/spiderfoot) 4.0+ running on localhost:5001
 - Access to an LLM API (OpenAI, Anthropic, or local model via Ollama)
 - Optional: Maltego CE for graph visualization of correlation results

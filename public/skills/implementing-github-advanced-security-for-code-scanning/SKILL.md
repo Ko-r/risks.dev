@@ -27,6 +27,8 @@ mitre_attack:
 
 # Implementing GitHub Advanced Security for Code Scanning
 
+> **Note from risks.dev:** We changed this guide on December 26, 2026: corrected the list of query packs, which CodeQL couldn't read; and updated GitHub actions built for Node 20, which GitHub has removed.
+
 ## Overview
 
 GitHub Advanced Security (GHAS) integrates CodeQL-powered static application security testing directly into the GitHub development workflow. CodeQL treats code as data, enabling semantic analysis that identifies security vulnerabilities such as SQL injection, cross-site scripting, buffer overflows, and authentication flaws with significantly fewer false positives than traditional pattern-matching scanners. GHAS encompasses code scanning, secret scanning, dependency review, and Dependabot alerts to provide a comprehensive security posture for repositories.
@@ -108,20 +110,20 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Initialize CodeQL
-        uses: github/codeql-action/init@v3
+        uses: github/codeql-action/init@v4
         with:
           languages: ${{ matrix.language }}
           queries: +security-extended,security-and-quality
           # For compiled languages, add build commands below
 
       - name: Autobuild
-        uses: github/codeql-action/autobuild@v3
+        uses: github/codeql-action/autobuild@v4
 
       - name: Perform CodeQL Analysis
-        uses: github/codeql-action/analyze@v3
+        uses: github/codeql-action/analyze@v4
         with:
           category: "/language:${{ matrix.language }}"
 ```
@@ -132,12 +134,11 @@ Install organization-specific query packs by referencing them in the workflow:
 
 ```yaml
 - name: Initialize CodeQL
-  uses: github/codeql-action/init@v3
+  uses: github/codeql-action/init@v4
   with:
     languages: java-kotlin
-    packs: |
-      my-org/java-custom-queries@1.0.0
-      codeql/java-queries:cwe/cwe-089
+    # Separate the packs with commas. After the colon comes a folder in the pack
+    packs: my-org/java-custom-queries@1.0.0,codeql/java-queries:Security/CWE/CWE-089
 ```
 
 ### Step 5 --- Configure Branch Protection Rules
@@ -175,7 +176,7 @@ GHAS accepts SARIF (Static Analysis Results Interchange Format) uploads from ext
 
 ```yaml
 - name: Upload SARIF
-  uses: github/codeql-action/upload-sarif@v3
+  uses: github/codeql-action/upload-sarif@v4
   with:
     sarif_file: results.sarif
     category: "semgrep"

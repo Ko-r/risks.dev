@@ -29,6 +29,8 @@ mitre_attack:
 
 # Implementing Code Signing for Artifacts
 
+> **Note from risks.dev:** We changed this guide on December 26, 2026: updated GitHub actions built for Node 20, which GitHub has removed.
+
 ## When to Use
 
 - When establishing artifact integrity verification to prevent supply chain tampering
@@ -87,7 +89,7 @@ jobs:
       contents: write
       id-token: write  # For Sigstore keyless signing
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Build artifacts
         run: |
@@ -118,7 +120,7 @@ jobs:
           done
 
       - name: Create Release with signed artifacts
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: |
             dist/*

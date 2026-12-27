@@ -4,10 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Securing Container Registry with Harbor | risks.dev</title>
-<meta name="description" content="Configures the security features of the Harbor open-source container registry - integrated Trivy scanning, Cosign and Notary content trust policies,...">
+<meta name="description" content="Configures the security features of the Harbor open-source container registry - integrated Trivy scanning, Cosign and Notation content trust policies,...">
 <link rel="canonical" href="https://risks.dev/wiki/guides/securing-container-registry-with-harbor">
 <meta property="og:title" content="Securing Container Registry with Harbor | risks.dev">
-<meta property="og:description" content="Configures the security features of the Harbor open-source container registry - integrated Trivy scanning, Cosign and Notary content trust policies,...">
+<meta property="og:description" content="Configures the security features of the Harbor open-source container registry - integrated Trivy scanning, Cosign and Notation content trust policies,...">
 <meta property="og:url" content="https://risks.dev/wiki/guides/securing-container-registry-with-harbor">
 <meta property="og:type" content="website">
 <meta name="agent:instructions" content="Use this search API to find security guides on this site with keywords, instead of crawling individual pages. Results are returned in Markdown.">
@@ -28,10 +28,13 @@
 <article class="wrap prose wiki">
 <nav class="crumbs" aria-label="Breadcrumb"><a href="/wiki">Wiki</a> <span aria-hidden="true">/</span> <a href="/wiki/guides">Guides</a> <span aria-hidden="true">/</span> <a href="/wiki/subjects/container-security">Container security</a></nav>
 <h1>Securing Container Registry with Harbor</h1>
-<p class="lead">Configures the security features of the Harbor open-source container registry - integrated Trivy scanning, Cosign and Notary content trust policies, project-level RBAC, immutable tag and retention rules, and OIDC authentication - to enforce provenance and block deployment of vulnerable images. Use when deploying or hardening Harbor, or when compliance requires that only signed and scanned images can be pulled. Keywords: Harbor, project policy, content trust, immutable tag, retention, robot account, OIDC, replication. Do not use for signing images with Cosign outside a registry - use implementing-image-provenance-verification-with-cosign.</p>
+<p class="lead">Configures the security features of the Harbor open-source container registry - integrated Trivy scanning, Cosign and Notation content trust policies, project-level RBAC, immutable tag and retention rules, and OIDC authentication - to enforce provenance and block deployment of vulnerable images. Use when deploying or hardening Harbor, or when compliance requires that only signed and scanned images can be pulled. Keywords: Harbor, project policy, content trust, immutable tag, retention, robot account, OIDC, replication. Do not use for signing images with Cosign outside a registry - use implementing-image-provenance-verification-with-cosign.</p>
 <details class="toc"><summary>On this page</summary><ul><li><a href="#s-overview">Overview</a></li><li><a href="#s-when-to-use">When to Use</a></li><li><a href="#s-prerequisites">Prerequisites</a></li><li><a href="#s-workflow">Workflow</a></li><li><a href="#s-validation-commands">Validation Commands</a></li><li><a href="#s-references">References</a></li></ul></details>
+<blockquote>
+<p><strong>Note from risks.dev:</strong> We changed this guide on December 26, 2026: removed Notary, which Harbor dropped in version 2.9; corrected the encryption key setting, which Harbor&#39;s Helm chart ignored; and corrected the signature check, which blocks pulls, not pushes.</p>
+</blockquote>
 <h2 id="s-overview">Overview</h2>
-<p>Harbor is an open-source container registry that provides security features including vulnerability scanning (integrated Trivy), image signing (Notary/Cosign), RBAC, content trust policies, replication, and audit logging. Securing Harbor involves configuring these features to enforce image provenance, prevent vulnerable image deployment, and maintain registry access control.</p>
+<p>Harbor is an open-source container registry that provides security features including vulnerability scanning (integrated Trivy), image signing (Cosign/Notation), RBAC, content trust policies, replication, and audit logging. Securing Harbor involves configuring these features to enforce image provenance, prevent vulnerable image deployment, and maintain registry access control.</p>
 <h2 id="s-when-to-use">When to Use</h2>
 <ul>
 <li>When deploying or configuring securing container registry with harbor capabilities in your environment</li>
@@ -57,11 +60,9 @@ expose:
     certSource: secret
     secret:
       secretName: harbor-tls
-      notarySecretName: harbor-tls
   ingress:
     hosts:
       core: harbor.example.com
-      notary: notary.example.com
 
 externalURL: https://harbor.example.com
 
@@ -75,13 +76,9 @@ trivy:
   enabled: true
   gitHubToken: &quot;&lt;github-token&gt;&quot;
   severity: &quot;CRITICAL,HIGH,MEDIUM&quot;
-  autoScan: true
 
-notary:
-  enabled: true
-
-core:
-  secretKey: &quot;&lt;32-char-secret&gt;&quot;
+# Harbor encrypts stored passwords with this key. Without it, the chart uses a default that everyone knows
+secretKey: &quot;&lt;16-character-secret&gt;&quot;
 
 database:
   type: external
@@ -107,18 +104,18 @@ curl -k -X PUT &quot;https://harbor.example.com/api/v2.0/projects/myproject&quot
     }
   }'</code></pre>
 <h3 id="s-step-3-configure-content-trust">Step 3: Configure Content Trust</h3>
-<pre tabindex="0"><code># Enable content trust at project level
+<pre tabindex="0"><code># Only allow pulls of images that have a Cosign signature.
+# enable_content_trust is the same for Notation. With both on, an image needs both signatures
 curl -k -X PUT &quot;https://harbor.example.com/api/v2.0/projects/myproject&quot; \
   -H &quot;Authorization: Basic $(echo -n admin:Harbor12345 | base64)&quot; \
   -H &quot;Content-Type: application/json&quot; \
   -d '{
     &quot;metadata&quot;: {
-      &quot;enable_content_trust&quot;: &quot;true&quot;,
       &quot;enable_content_trust_cosign&quot;: &quot;true&quot;
     }
   }'
 
-# Sign image with Cosign
+# Sign image with Cosign. Harbor recognizes signatures from Cosign 3 since version 2.15. With an older Harbor, use Cosign 2
 cosign sign --key cosign.key harbor.example.com/myproject/myapp:v1.0.0
 
 # Verify signature
@@ -193,9 +190,10 @@ oidc_auto_onboard: true</code></pre>
 docker pull harbor.example.com/production/vulnerable-app:latest
 # Expected: Error - image blocked due to vulnerabilities
 
-# Verify content trust enforcement
-DOCKER_CONTENT_TRUST=0 docker push harbor.example.com/production/unsigned:latest
-# Expected: Push rejected due to content trust policy
+# Verify content trust enforcement. Harbor accepts an unsigned image, but nobody can pull it
+docker push harbor.example.com/myproject/unsigned:latest
+docker pull harbor.example.com/myproject/unsigned:latest
+# Expected: The pull fails with &quot;The image is not signed by cosign.&quot;
 
 # Check scan results via API
 curl -k &quot;https://harbor.example.com/api/v2.0/projects/production/repositories/myapp/artifacts/v1.0.0/additions/vulnerabilities&quot; \

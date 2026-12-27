@@ -39,6 +39,8 @@ mitre_attack:
 
 # Hunting for LOLBins Execution in Endpoint Logs
 
+> **Note from risks.dev:** We changed this guide on December 26, 2026: corrected the tactic tags of the Sigma rules, which Sigma's own check rejects.
+
 ## When to Use
 
 - When hunting for fileless attack techniques that abuse built-in Windows binaries
@@ -154,7 +156,7 @@ detection:
     condition: 1 of selection_*
 level: high
 tags:
-    - attack.defense_evasion
+    - attack.stealth
     - attack.t1218
 ```
 

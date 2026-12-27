@@ -27,7 +27,7 @@ mitre_attack:
 
 # Implementing Semgrep for Custom SAST Rules
 
-> **Note from risks.dev:** We changed this guide on December 19, 2026: corrected a rule file that Semgrep couldn't read, and the name of the Semgrep image.
+> **Note from risks.dev:** We changed this guide on December 26, 2026: corrected a rule file that Semgrep couldn't read, and the name of the Semgrep image; updated GitHub actions built for Node 20, which GitHub has removed.
 
 ## Overview
 
@@ -274,10 +274,13 @@ on: [pull_request]
 jobs:
   semgrep:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write  # To upload the results
     container:
       image: semgrep/semgrep
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Run Semgrep
         run: |
@@ -288,7 +291,7 @@ jobs:
             .
 
       - name: Upload SARIF
-        uses: github/codeql-action/upload-sarif@v3
+        uses: github/codeql-action/upload-sarif@v4
         with:
           sarif_file: results.sarif
 ```

@@ -35,7 +35,7 @@ mitre_attack:
 
 # Performing Kubernetes CIS Benchmark with kube-bench
 
-> **Note from risks.dev:** We changed this guide on December 19, 2026: installs now use fixed versions and check downloads before running them.
+> **Note from risks.dev:** We changed this guide on December 26, 2026: installs now use fixed versions and check downloads before running them; corrected the GitHub workflow, which had no sign-in to the cluster and would have shown the first week's results every week; and updated GitHub actions built for Node 20, which GitHub has removed.
 
 ## Overview
 
@@ -193,10 +193,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Configure kubectl
-        uses: azure/setup-kubectl@v3
+        uses: azure/setup-kubectl@v5
+
+      # Add your provider's sign-in step here, so that kubectl can reach the cluster
 
       - name: Run kube-bench
         run: |
+          # Remove the last job first, or you see its old results again
+          kubectl delete job kube-bench --ignore-not-found
           kubectl apply -f https://raw.githubusercontent.com/aquasecurity/kube-bench/v0.17.0/job.yaml
           kubectl wait --for=condition=complete job/kube-bench --timeout=120s
           kubectl logs job/kube-bench > kube-bench-report.txt
@@ -210,7 +214,7 @@ jobs:
           fi
 
       - name: Upload report
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: kube-bench-report
           path: kube-bench-report.txt

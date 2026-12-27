@@ -26,7 +26,7 @@ mitre_attack:
 ---
 # Scanning IaC and Images with Trivy
 
-> **Note from risks.dev:** We changed this guide on December 19, 2026: installs now use fixed versions and check downloads before running them.
+> **Note from risks.dev:** We changed this guide on December 26, 2026: installs now use fixed versions and check downloads before running them; corrected the Trivy step, which failed on every severity instead of only the high ones.
 
 ## Overview
 
@@ -227,6 +227,7 @@ Example GitHub Actions step using the official action:
     format: 'sarif'
     output: 'trivy-results.sarif'
     severity: 'HIGH,CRITICAL'
+    limit-severities-for-sarif: true  # Without this, every severity counts
     ignore-unfixed: true
     exit-code: '1'
 ```

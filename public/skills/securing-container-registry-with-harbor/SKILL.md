@@ -2,7 +2,7 @@
 name: securing-container-registry-with-harbor
 description: >-
   Configures the security features of the Harbor open-source container registry - integrated
-  Trivy scanning, Cosign and Notary content trust policies, project-level RBAC, immutable tag
+  Trivy scanning, Cosign and Notation content trust policies, project-level RBAC, immutable tag
   and retention rules, and OIDC authentication - to enforce provenance and block deployment of
   vulnerable images. Use when deploying or hardening Harbor, or when compliance requires that
   only signed and scanned images can be pulled. Keywords: Harbor, project policy, content
@@ -35,9 +35,11 @@ mitre_attack:
 ---
 # Securing Container Registry with Harbor
 
+> **Note from risks.dev:** We changed this guide on December 26, 2026: removed Notary, which Harbor dropped in version 2.9; corrected the encryption key setting, which Harbor's Helm chart ignored; and corrected the signature check, which blocks pulls, not pushes.
+
 ## Overview
 
-Harbor is an open-source container registry that provides security features including vulnerability scanning (integrated Trivy), image signing (Notary/Cosign), RBAC, content trust policies, replication, and audit logging. Securing Harbor involves configuring these features to enforce image provenance, prevent vulnerable image deployment, and maintain registry access control.
+Harbor is an open-source container registry that provides security features including vulnerability scanning (integrated Trivy), image signing (Cosign/Notation), RBAC, content trust policies, replication, and audit logging. Securing Harbor involves configuring these features to enforce image provenance, prevent vulnerable image deployment, and maintain registry access control.
 
 
 ## When to Use
@@ -68,11 +70,9 @@ expose:
     certSource: secret
     secret:
       secretName: harbor-tls
-      notarySecretName: harbor-tls
   ingress:
     hosts:
       core: harbor.example.com
-      notary: notary.example.com
 
 externalURL: https://harbor.example.com
 
@@ -86,13 +86,9 @@ trivy:
   enabled: true
   gitHubToken: "<github-token>"
   severity: "CRITICAL,HIGH,MEDIUM"
-  autoScan: true
 
-notary:
-  enabled: true
-
-core:
-  secretKey: "<32-char-secret>"
+# Harbor encrypts stored passwords with this key. Without it, the chart uses a default that everyone knows
+secretKey: "<16-character-secret>"
 
 database:
   type: external
@@ -129,18 +125,18 @@ curl -k -X PUT "https://harbor.example.com/api/v2.0/projects/myproject" \
 ### Step 3: Configure Content Trust
 
 ```bash
-# Enable content trust at project level
+# Only allow pulls of images that have a Cosign signature.
+# enable_content_trust is the same for Notation. With both on, an image needs both signatures
 curl -k -X PUT "https://harbor.example.com/api/v2.0/projects/myproject" \
   -H "Authorization: Basic $(echo -n admin:Harbor12345 | base64)" \
   -H "Content-Type: application/json" \
   -d '{
     "metadata": {
-      "enable_content_trust": "true",
       "enable_content_trust_cosign": "true"
     }
   }'
 
-# Sign image with Cosign
+# Sign image with Cosign. Harbor recognizes signatures from Cosign 3 since version 2.15. With an older Harbor, use Cosign 2
 cosign sign --key cosign.key harbor.example.com/myproject/myapp:v1.0.0
 
 # Verify signature
@@ -231,9 +227,10 @@ oidc_auto_onboard: true
 docker pull harbor.example.com/production/vulnerable-app:latest
 # Expected: Error - image blocked due to vulnerabilities
 
-# Verify content trust enforcement
-DOCKER_CONTENT_TRUST=0 docker push harbor.example.com/production/unsigned:latest
-# Expected: Push rejected due to content trust policy
+# Verify content trust enforcement. Harbor accepts an unsigned image, but nobody can pull it
+docker push harbor.example.com/myproject/unsigned:latest
+docker pull harbor.example.com/myproject/unsigned:latest
+# Expected: The pull fails with "The image is not signed by cosign."
 
 # Check scan results via API
 curl -k "https://harbor.example.com/api/v2.0/projects/production/repositories/myapp/artifacts/v1.0.0/additions/vulnerabilities" \

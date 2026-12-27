@@ -33,7 +33,7 @@ mitre_attack:
 ---
 # Hardening Docker Containers for Production
 
-> **Note from risks.dev:** We changed this guide on December 26, 2026: corrected the example Dockerfile and health check so the container can start; marked Docker Content Trust as being retired; corrected daemon settings that stop Docker from starting, because they name files that nothing creates; moved the example to a base image that still gets updates; replaced an outdated Docker Bench image; and matched the control numbers to benchmark 1.8.0.
+> **Note from risks.dev:** We changed this guide on December 26, 2026: corrected the example Dockerfile and health check so the container can start; corrected daemon settings that stop Docker from starting, because they name files that nothing creates; moved the example to a base image that still gets updates; replaced an outdated Docker Bench image; and matched the control numbers to benchmark 1.8.0; replaced Docker Content Trust, which has been shut down, with Cosign.
 
 ## Overview
 
@@ -74,7 +74,7 @@ Hardening Docker containers for production involves applying security best pract
 - **Immutability**: Use read-only root filesystem, tmpfs for writable directories
 - **Minimalism**: Use distroless or Alpine base images, multi-stage builds
 - **Isolation**: Apply seccomp profiles, AppArmor/SELinux, namespace restrictions
-- **Auditability**: Enable content trust, log all container activity
+- **Auditability**: Sign images, log all container activity
 
 ## Workflow
 
@@ -171,19 +171,19 @@ docker run -d \
   myapp:latest
 ```
 
-### Step 4: Enable Docker Content Trust
+### Step 4: Sign Images
 
-Docker is retiring Content Trust, and current Docker versions no longer include the `docker trust` command. For new work, sign images with [Cosign](https://docs.sigstore.dev/cosign/signing/overview/) instead.
+Docker has retired Content Trust: its signing service for Docker Hub closed on December 8, 2026, and current Docker versions have no `docker trust` command. They also ignore `DOCKER_CONTENT_TRUST=1`, so that setting no longer protects you. Sign images with [Cosign](https://docs.sigstore.dev/cosign/signing/overview/) instead, and check the signature before you run one:
 
 ```bash
-export DOCKER_CONTENT_TRUST=1
-export DOCKER_CONTENT_TRUST_SERVER=https://notary.example.com
+# Make a key pair once, and keep cosign.key secret
+cosign generate-key-pair
 
-# Sign and push image
-docker trust sign myregistry.com/myapp:v1.0.0
+# Sign an image by its digest
+cosign sign --key cosign.key myregistry.com/myapp@sha256:DIGEST
 
-# Verify image signature before pull
-docker trust inspect --pretty myregistry.com/myapp:v1.0.0
+# Check the signature before you run the image
+cosign verify --key cosign.pub myregistry.com/myapp@sha256:DIGEST
 ```
 
 ### Step 5: Configure Host-Level Auditing
@@ -214,7 +214,6 @@ git clone https://github.com/docker/docker-bench-security.git
 docker build --no-cache -t docker-bench-security docker-bench-security
 docker run --rm --net host --pid host \
   --userns host --cap-add audit_control \
-  -e DOCKER_CONTENT_TRUST=$DOCKER_CONTENT_TRUST \
   -v /etc:/etc:ro \
   -v /usr/bin/containerd:/usr/bin/containerd:ro \
   -v /usr/bin/runc:/usr/bin/runc:ro \
@@ -243,7 +242,7 @@ docker ps -q | xargs docker inspect --format '{{.Id}}: User={{.Config.User}}'
 | Drop capabilities | --cap-drop ALL | 5.4 |
 | Resource limits | --memory, --cpus, --pids-limit | 5.11, 5.12, 5.29 |
 | No new privileges | --security-opt no-new-privileges | 5.26 |
-| Content trust | DOCKER_CONTENT_TRUST=1 | 4.5 |
+| Signed images | Cosign (the benchmark still names Docker Content Trust) | 4.5 |
 | TLS for daemon | daemon.json TLS config | 2.8 |
 | Audit logging | auditd rules | 1.1 |
 

@@ -37,6 +37,8 @@ mitre_attack:
 
 # Detecting Living Off the Land with LOLBAS
 
+> **Note from risks.dev:** We changed this guide on December 26, 2026: removed the old Sigma converter sigmac, which sigma-cli has replaced.
+
 ## Overview
 
 Living Off the Land Binaries, Scripts, and Libraries (LOLBAS) are legitimate system utilities abused by attackers to execute malicious actions while evading detection. This skill covers detecting abuse of certutil.exe, regsvr32.exe, mshta.exe, rundll32.exe, msbuild.exe, and other LOLBins using process telemetry from Sysmon and Windows Event Logs, combined with Sigma rule-based detection.
@@ -52,7 +54,7 @@ Living Off the Land Binaries, Scripts, and Libraries (LOLBAS) are legitimate sys
 ## Prerequisites
 
 - Sysmon or Windows Security Event Log (Event ID 4688) with command-line logging enabled
-- Sigma rule conversion tool (sigmac or sigma-cli)
+- Sigma rule conversion tool (sigma-cli)
 - SIEM platform (Splunk, Elastic, or similar) for log ingestion
 - Python 3.8+ with pySigma library
 - LOLBAS project reference database

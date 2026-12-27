@@ -33,7 +33,7 @@ mitre_attack:
 ---
 # Detecting Lateral Movement in Network
 
-> **Note from risks.dev:** We changed this guide on December 20, 2026: rewrote a Sigma rule that ignored its own threshold, and corrected the commands that convert it; corrected the names of a Zeek script and a Velociraptor artifact.
+> **Note from risks.dev:** We changed this guide on December 26, 2026: rewrote a Sigma rule that ignored its own threshold, and corrected the commands that convert it; corrected the names of a Zeek script and a Velociraptor artifact; corrected the tactic tags of the Sigma rules, which Sigma's own check rejects.
 
 ## When to Use
 
@@ -179,7 +179,7 @@ correlation:
         gte: 3
 level: high
 tags:
-    - attack.lateral_movement
+    - attack.lateral-movement
     - attack.t1550.002
 EOF
 

@@ -33,6 +33,8 @@ mitre_attack:
 
 # Implementing DevSecOps Security Scanning
 
+> **Note from risks.dev:** We changed this guide on December 26, 2026: corrected the ZAP scan, which never stopped the pipeline, and a Trivy version that doesn't exist; and updated GitHub actions built for Node 20, which GitHub has removed.
+
 ## When to Use
 
 - Setting up automated security scanning in a new or existing CI/CD pipeline
@@ -74,14 +76,15 @@ jobs:
     name: Secrets Detection (Gitleaks)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0  # Full history for scanning all commits
 
       - name: Run Gitleaks
-        uses: gitleaks/gitleaks-action@v2
+        uses: gitleaks/gitleaks-action@v3
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_LICENSE: ${{ secrets.GITLEAKS_LICENSE }}  # Only needed when an organization owns the repository
 ```
 
 Configure `.gitleaks.toml` in the repository root for custom rules and allowlists:
@@ -116,7 +119,7 @@ Semgrep performs static code analysis to find security vulnerabilities, bugs, an
     container:
       image: semgrep/semgrep
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Run Semgrep SAST scan
         run: |
@@ -132,7 +135,7 @@ Semgrep performs static code analysis to find security vulnerabilities, bugs, an
 
       - name: Upload SAST results
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: semgrep-results
           path: semgrep-results.json
@@ -176,10 +179,11 @@ Trivy scans dependencies, container images, IaC files, and generates SBOM:
     name: SCA & Container Scan (Trivy)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Run Trivy filesystem scan (dependencies)
-        uses: aquasecurity/trivy-action@0.28.0
+        # Fixed to release v0.36.0, because a tag or branch can be changed later
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
         with:
           scan-type: 'fs'
           scan-ref: '.'
@@ -189,7 +193,8 @@ Trivy scans dependencies, container images, IaC files, and generates SBOM:
           output: 'trivy-fs-results.json'
 
       - name: Run Trivy IaC scan (Terraform, CloudFormation)
-        uses: aquasecurity/trivy-action@0.28.0
+        # Fixed to release v0.36.0, because a tag or branch can be changed later
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
         with:
           scan-type: 'config'
           scan-ref: '.'
@@ -200,7 +205,7 @@ Trivy scans dependencies, container images, IaC files, and generates SBOM:
 
       - name: Upload SCA results
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: trivy-results
           path: trivy-*.json
@@ -210,13 +215,14 @@ Trivy scans dependencies, container images, IaC files, and generates SBOM:
     runs-on: ubuntu-latest
     needs: [sast-scan]  # Build image only after SAST passes
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Build Docker image
         run: docker build -t app:${{ github.sha }} .
 
       - name: Scan container image
-        uses: aquasecurity/trivy-action@0.28.0
+        # Fixed to release v0.36.0, because a tag or branch can be changed later
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
         with:
           image-ref: 'app:${{ github.sha }}'
           severity: 'CRITICAL,HIGH'
@@ -225,14 +231,15 @@ Trivy scans dependencies, container images, IaC files, and generates SBOM:
           output: 'trivy-image-results.json'
 
       - name: Generate SBOM
-        uses: aquasecurity/trivy-action@0.28.0
+        # Fixed to release v0.36.0, because a tag or branch can be changed later
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
         with:
           image-ref: 'app:${{ github.sha }}'
           format: 'cyclonedx'
           output: 'sbom.json'
 
       - name: Upload SBOM
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: sbom
           path: sbom.json
@@ -248,18 +255,19 @@ DAST runs against a deployed staging environment. It is slower than SAST/SCA and
     runs-on: ubuntu-latest
     needs: [deploy-staging]  # Must run after app is deployed to staging
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Run ZAP Baseline Scan (fast, suitable for CI)
-        uses: zaproxy/action-baseline@v0.14.0
+        uses: zaproxy/action-baseline@v0.15.0
         with:
           target: ${{ vars.STAGING_URL }}
           rules_file_name: '.zap/rules.tsv'
-          cmd_options: '-a -j'
+          cmd_options: '-a -j -I'  # -I: only the FAIL rules below stop the pipeline, not every warning
+          fail_action: true
 
       # For nightly full scans, use action-full-scan instead:
       # - name: Run ZAP Full Scan (comprehensive, 30-60 min)
-      #   uses: zaproxy/action-full-scan@v0.12.0
+      #   uses: zaproxy/action-full-scan@v0.13.0
       #   with:
       #     target: ${{ vars.STAGING_URL }}
 ```

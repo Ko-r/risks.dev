@@ -30,7 +30,7 @@ mitre_attack:
 
 # Performing Post-Quantum Cryptography Migration
 
-> **Note from risks.dev:** We changed this guide on December 20, 2026: marked shell commands as shell instead of Python; corrected the oqs-provider settings and group name. It mentions helper files that aren't included here.
+> **Note from risks.dev:** We changed this guide on December 26, 2026: marked shell commands as shell instead of Python; corrected the oqs-provider settings; corrected the group name in the command for OpenSSL 3.0 to 3.4. It mentions helper files that aren't included here.
 
 ## When to Use
 
@@ -200,7 +200,7 @@ module = /usr/lib/oqs-provider/oqsprovider.so
 # Test hybrid TLS
 OPENSSL_CONF=/etc/ssl/openssl-oqs.cnf \
 openssl s_client -connect server.example.com:443 \
-    -groups x25519_mlkem768
+    -groups X25519MLKEM768
 ```
 
 **Web Server Configuration for Hybrid TLS:**

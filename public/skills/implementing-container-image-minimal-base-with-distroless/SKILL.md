@@ -37,6 +37,8 @@ mitre_attack:
 
 # Implementing Container Image Minimal Base with Distroless
 
+> **Note from risks.dev:** We changed this guide on December 26, 2026: moved the examples from Debian 12 images, which no longer get updates, to Debian 13, with build images that match.
+
 ## Overview
 
 Google distroless images contain only your application and its runtime dependencies, without package managers, shells, or other programs found in standard Linux distributions. By eliminating unnecessary OS components, distroless images achieve up to 95% reduction in attack surface compared to traditional base images like ubuntu or debian. Major projects including Kubernetes itself, Knative, and Tekton use distroless images in production. As of 2025, Docker also offers Hardened Images (DHI) as an open-source alternative for minimal container bases.
@@ -58,14 +60,16 @@ Google distroless images contain only your application and its runtime dependenc
 
 ## Available Distroless Images
 
+These are based on Debian 13. The images for Debian 12 no longer get updates, so replace them.
+
 | Image | Use Case | Size |
 |-------|----------|------|
-| `gcr.io/distroless/static-debian12` | Statically compiled binaries (Go, Rust) | ~2MB |
-| `gcr.io/distroless/base-debian12` | Dynamically linked binaries needing glibc | ~20MB |
-| `gcr.io/distroless/cc-debian12` | C/C++ applications needing libstdc++ | ~25MB |
-| `gcr.io/distroless/java21-debian12` | Java 21 applications | ~220MB |
-| `gcr.io/distroless/python3-debian12` | Python 3 applications | ~50MB |
-| `gcr.io/distroless/nodejs22-debian12` | Node.js 22 applications | ~130MB |
+| `gcr.io/distroless/static-debian13` | Statically compiled binaries (Go, Rust) | ~2MB |
+| `gcr.io/distroless/base-debian13` | Dynamically linked binaries needing glibc | ~25MB |
+| `gcr.io/distroless/cc-debian13` | C/C++ applications needing libstdc++ | ~28MB |
+| `gcr.io/distroless/java21-debian13` | Java 21 applications | ~190MB |
+| `gcr.io/distroless/python3-debian13` | Python 3 applications | ~60MB |
+| `gcr.io/distroless/nodejs24-debian13` | Node.js 24 applications | ~155MB |
 
 ## Multi-Stage Build Patterns
 
@@ -73,7 +77,7 @@ Google distroless images contain only your application and its runtime dependenc
 
 ```dockerfile
 # Build stage
-FROM golang:1.22-bookworm AS builder
+FROM golang:1.27-trixie AS builder
 WORKDIR /app
 COPY go.mod go.sum ./
 RUN go mod download
@@ -81,7 +85,7 @@ COPY . .
 RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /server ./cmd/server
 
 # Runtime stage - static distroless
-FROM gcr.io/distroless/static-debian12:nonroot
+FROM gcr.io/distroless/static-debian13:nonroot
 COPY --from=builder /server /server
 USER nonroot:nonroot
 ENTRYPOINT ["/server"]
@@ -99,7 +103,7 @@ COPY src ./src
 RUN mvn package -DskipTests
 
 # Runtime stage - Java distroless
-FROM gcr.io/distroless/java21-debian12:nonroot
+FROM gcr.io/distroless/java21-debian13:nonroot
 COPY --from=builder /app/target/app.jar /app.jar
 USER nonroot:nonroot
 ENTRYPOINT ["java", "-jar", "/app.jar"]
@@ -108,15 +112,15 @@ ENTRYPOINT ["java", "-jar", "/app.jar"]
 ### Python Application
 
 ```dockerfile
-# Build stage
-FROM python:3.12-bookworm AS builder
+# Build stage. Python must match the runtime image: Debian 13 has 3.13
+FROM python:3.13-trixie AS builder
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir --target=/deps -r requirements.txt
 COPY . .
 
 # Runtime stage - Python distroless
-FROM gcr.io/distroless/python3-debian12:nonroot
+FROM gcr.io/distroless/python3-debian13:nonroot
 WORKDIR /app
 COPY --from=builder /deps /deps
 COPY --from=builder /app /app
@@ -129,14 +133,14 @@ ENTRYPOINT ["python3", "/app/main.py"]
 
 ```dockerfile
 # Build stage
-FROM node:22-bookworm AS builder
+FROM node:24-trixie AS builder
 WORKDIR /app
 COPY package*.json ./
-RUN npm ci --production
+RUN npm ci --omit=dev
 COPY . .
 
 # Runtime stage - Node distroless
-FROM gcr.io/distroless/nodejs22-debian12:nonroot
+FROM gcr.io/distroless/nodejs24-debian13:nonroot
 WORKDIR /app
 COPY --from=builder /app .
 USER nonroot:nonroot
@@ -173,7 +177,7 @@ Since distroless has no shell, use these techniques for debugging:
 
 ```dockerfile
 # Use debug variant in non-production environments only
-FROM gcr.io/distroless/base-debian12:debug
+FROM gcr.io/distroless/base-debian13:debug
 # Includes busybox shell at /busybox/sh
 ```
 
@@ -193,10 +197,10 @@ kubectl debug -it pod-name --image=busybox:1.36 --target=app-container
 
 ```bash
 # Inspect image layers without running
-crane export gcr.io/distroless/static-debian12 - | tar -tf - | head -50
+crane export gcr.io/distroless/static-debian13 - | tar -tf - | head -50
 
 # Analyze image layers
-dive gcr.io/distroless/static-debian12
+dive gcr.io/distroless/static-debian13
 ```
 
 ## Image Scanning Results

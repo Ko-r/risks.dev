@@ -35,6 +35,8 @@ mitre_attack:
 
 # Securing Helm Chart Deployments
 
+> **Note from risks.dev:** We changed this guide on December 26, 2026: corrected the Trivy step in the GitHub workflow, which could never fail; and updated GitHub actions built for Node 20, which GitHub has removed.
+
 ## Overview
 
 Helm is the Kubernetes package manager. Securing Helm deployments requires validating chart provenance, scanning templates for security misconfigurations, enforcing pod security contexts, managing secrets securely, and controlling RBAC for Helm operations.
@@ -260,7 +262,7 @@ jobs:
   lint-and-scan:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Helm lint
         run: helm lint ./charts/mychart --strict
@@ -274,13 +276,16 @@ jobs:
           directory: rendered.yaml
 
       - name: Scan with trivy
-        uses: aquasecurity/trivy-action@master
+        # Fixed to release v0.36.0, because a tag or branch can be changed later
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
         with:
           scan-type: config
           scan-ref: rendered.yaml
+          severity: CRITICAL,HIGH
+          exit-code: '1'
 
       - name: Scan with checkov
-        uses: bridgecrewio/checkov-action@master
+        uses: bridgecrewio/checkov-action@v12
         with:
           file: rendered.yaml
           framework: kubernetes

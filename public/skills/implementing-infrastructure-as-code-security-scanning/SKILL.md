@@ -30,6 +30,8 @@ mitre_attack:
 
 # Implementing Infrastructure as Code Security Scanning
 
+> **Note from risks.dev:** We changed this guide on December 26, 2026: corrected the numbers of the Checkov checks, because the example settings turned off the check for public S3 buckets; the tfsec job in the GitHub workflow, which could never fail and saved no results; and updated GitHub actions built for Node 20, which GitHub has removed.
+
 ## When to Use
 
 - When provisioning cloud infrastructure with Terraform, CloudFormation, or Pulumi and needing automated security validation
@@ -67,7 +69,7 @@ checkov -f tfplan.json --framework terraform_plan
 checkov -d ./terraform/ --check CKV_AWS_18,CKV_AWS_19,CKV_AWS_20
 
 # Skip specific checks
-checkov -d ./terraform/ --skip-check CKV_AWS_145,CKV2_AWS_6
+checkov -d ./terraform/ --skip-check CKV_AWS_145,CKV_AWS_18
 ```
 
 ### Step 2: Integrate IaC Scanning into GitHub Actions
@@ -87,8 +89,11 @@ jobs:
   checkov:
     name: Checkov IaC Scan
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write  # To upload the results
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Run Checkov
         uses: bridgecrewio/checkov-action@v12
@@ -102,7 +107,7 @@ jobs:
 
       - name: Upload SARIF
         if: always()
-        uses: github/codeql-action/upload-sarif@v3
+        uses: github/codeql-action/upload-sarif@v4
         with:
           sarif_file: checkov.sarif
           category: checkov-iac
@@ -110,19 +115,23 @@ jobs:
   tfsec:
     name: tfsec Scan
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write  # To upload the results
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Run tfsec
         uses: aquasecurity/tfsec-action@v1.0.3
         with:
           working_directory: terraform/
-          sarif_file: tfsec.sarif
-          soft_fail: false
+          format: sarif
+          additional_args: --out tfsec.sarif
+          # Leave out soft_fail: this action reads any value as yes, even false
 
       - name: Upload SARIF
         if: always()
-        uses: github/codeql-action/upload-sarif@v3
+        uses: github/codeql-action/upload-sarif@v4
         with:
           sarif_file: tfsec.sarif
           category: tfsec
@@ -174,7 +183,7 @@ output:
   - sarif
 skip-check:
   - CKV_AWS_145    # S3 default encryption with CMK (using SSE-S3 is acceptable)
-  - CKV2_AWS_6     # S3 bucket request logging (handled at CloudTrail level)
+  - CKV_AWS_18     # S3 access logging (handled at CloudTrail level)
 soft-fail: false
 ```
 
@@ -201,7 +210,7 @@ docker run -v $(pwd)/k8s:/path checkmarx/kics:latest scan \
 |------|------------|
 | IaC Scanning | Automated analysis of infrastructure code templates to detect security misconfigurations before deployment |
 | Policy as Code | Security policies defined as executable code that can be version-controlled, tested, and enforced automatically |
-| CKV Check ID | Checkov's unique identifier for each security check (e.g., CKV_AWS_18 for S3 public access) |
+| CKV Check ID | Checkov's unique identifier for each security check (e.g., CKV_AWS_20 for S3 buckets that everyone can read) |
 | Terraform Plan Scanning | Scanning the resolved Terraform plan JSON which includes computed values and module expansions |
 | Graph-based Scanning | Checkov's ability to analyze relationships between resources, not just individual resource configs |
 | Drift Detection | Identifying differences between IaC definitions and actual deployed infrastructure state |
@@ -223,9 +232,9 @@ docker run -v $(pwd)/k8s:/path checkmarx/kics:latest scan \
 
 **Approach**:
 1. Enable Checkov in the CI/CD pipeline for all Terraform changes
-2. Enforce CKV_AWS_18 (no public read ACL), CKV_AWS_19 (encryption), CKV_AWS_20 (no public access block disabled)
-3. Create a custom policy requiring the `aws_s3_bucket_public_access_block` resource for every S3 bucket
-4. Set `soft_fail: false` to block PR merges when S3 security checks fail
+2. Enforce CKV_AWS_20 (no public read ACL), CKV_AWS_57 (no public write ACL) and CKV_AWS_19 (encryption)
+3. Keep CKV2_AWS_6 on, which requires the `aws_s3_bucket_public_access_block` resource for every S3 bucket
+4. Set `soft_fail: false` for Checkov, and leave it out for tfsec, to block PR merges when S3 security checks fail
 5. Provide Terraform modules with security defaults that teams can reuse
 
 **Pitfalls**: Scanning only `.tf` files misses dynamically computed values. Use Terraform plan scanning for higher accuracy. Checkov's resource-relationship checks (CKV2 prefix) require graph analysis mode.
@@ -246,11 +255,11 @@ Checkov Results:
   Unknown: 0
 
 FAILED CHECKS:
-  CKV_AWS_18  [HIGH]   S3 Bucket has public read ACL
+  CKV_AWS_20  [HIGH]   S3 Bucket has public read ACL
               Resource: aws_s3_bucket.data_lake
               File:     terraform/storage.tf:15-28
 
-  CKV_AWS_24  [HIGH]   CloudWatch log group not encrypted
+  CKV_AWS_158 [HIGH]   CloudWatch log group not encrypted
               Resource: aws_cloudwatch_log_group.app
               File:     terraform/monitoring.tf:3-8
 

@@ -29,7 +29,7 @@ mitre_attack:
 
 # Implementing Fuzz Testing in CI/CD with AFL++
 
-> **Note from risks.dev:** We changed this guide on December 25, 2026: removed MITRE ATLAS and NIST AI RMF IDs, because this guide isn't about AI.
+> **Note from risks.dev:** We changed this guide on December 26, 2026: removed MITRE ATLAS and NIST AI RMF IDs, because this guide isn't about AI; corrected the name of the package, a fuzzing step that hid a failed start, a nightly run that never ended, and the steps that clean up the corpus; and updated GitHub actions built for Node 20, which GitHub has removed.
 
 ## Overview
 
@@ -47,7 +47,7 @@ AFL++ (American Fuzzy Lop Plus Plus) is a community-maintained fork of AFL that 
 
 - Linux-based CI runners (AFL++ does not support Windows natively)
 - GCC or Clang compiler toolchain
-- AFL++ installed (`apt install aflplusplus` or built from source)
+- AFL++ installed (`apt install afl++` or built from source)
 - Target application with harness functions isolating input processing
 - Seed corpus of valid input samples
 
@@ -173,15 +173,15 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install AFL++
         run: |
           sudo apt-get update
-          sudo apt-get install -y aflplusplus
+          sudo apt-get install -y afl++
 
       - name: Restore corpus cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: corpus/
           key: fuzz-corpus-${{ github.sha }}
@@ -199,13 +199,17 @@ jobs:
           AFL_FAST_CAL: 1
           AFL_NO_STARTUP_CALIBRATION: 1
         run: |
+          # AFL++ doesn't start while crashes are sent to another program, as Ubuntu does
+          echo core | sudo tee /proc/sys/kernel/core_pattern
           mkdir -p findings/
-          timeout 7200 afl-fuzz \
+          # -V ends the run after 90 minutes, before the job's limit of 120
+          afl-fuzz \
+            -V 5400 \
             -S ci_fuzzer \
             -i corpus/ \
             -o findings/ \
             -t 5000 \
-            -- ./fuzz_harness @@ || true
+            -- ./fuzz_harness @@
 
       - name: Check for crashes
         run: |
@@ -222,15 +226,17 @@ jobs:
       - name: Update corpus cache
         if: always()
         run: |
-          afl-cmin -i findings/ci_fuzzer/queue/ -o corpus/ -- ./fuzz_harness @@
+          # afl-cmin needs an empty folder for its results
+          afl-cmin -i findings/ci_fuzzer/queue/ -o corpus-new/ -- ./fuzz_harness @@
+          rm -rf corpus && mv corpus-new corpus
 ```
 
 ### Step 5 --- Parallel Fuzzing for Nightly Runs
 
 ```bash
-# Launch multiple secondary instances for better coverage
+# Launch multiple secondary instances for better coverage. Each one stops after 4 hours (-V)
 for i in $(seq 1 $(nproc)); do
-    afl-fuzz -S fuzzer_$i \
+    afl-fuzz -S fuzzer_$i -V 14400 \
       -i corpus/ \
       -o findings/ \
       -- ./fuzz_harness @@ &
@@ -239,8 +245,14 @@ done
 # Wait for all fuzzers
 wait
 
-# Merge and minimize corpus
-afl-cmin -i findings/*/queue/ -o corpus_merged/ -- ./fuzz_harness @@
+# Merge the corpus. The fuzzers use the same file names, so name each file after its content
+mkdir -p corpus_all
+for q in findings/*/queue; do
+    for f in "$q"/id*; do cp "$f" "corpus_all/$(sha256sum < "$f" | cut -c1-16)"; done
+done
+
+# Minimize it
+afl-cmin -i corpus_all/ -o corpus_merged/ -- ./fuzz_harness @@
 ```
 
 ### Step 6 --- Crash Triage

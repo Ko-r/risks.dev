@@ -33,7 +33,7 @@ mitre_attack:
 
 # Implementing API Security Testing with 42Crunch
 
-> **Note from risks.dev:** We changed this guide on December 26, 2026: replaced or removed a reference link that no longer works.
+> **Note from risks.dev:** We changed this guide on December 26, 2026: replaced or removed a reference link that no longer works; removed a command-line tool from npm that isn't from 42Crunch, and scan and protection settings that 42Crunch doesn't have, and put the documented steps in their place; and updated GitHub actions built for Node 20, which GitHub has removed.
 
 ## Overview
 
@@ -54,7 +54,7 @@ mitre_attack:
 - IDE with 42Crunch extension (VS Code, IntelliJ, or Eclipse)
 - CI/CD pipeline (Jenkins, GitHub Actions, Azure DevOps, or GitLab CI)
 - Running API instance for dynamic scanning (conformance scan)
-- Node.js or Python environment for CLI tooling
+- Docker, for scans on your own computer or build server
 
 ## Core Concepts
 
@@ -164,48 +164,28 @@ components:
 
 The conformance scan dynamically tests a running API against its OpenAPI contract to detect runtime vulnerabilities including OWASP API Security Top 10 issues:
 
-**Scan v2 Configuration:**
+Scan only test systems that you run yourself. The scan sends many wrong and unusual requests, and some can change data.
 
-```yaml
-# 42c-conf.yaml
-version: "2.0"
-scan:
-  target:
-    url: https://api.example.com/v1
-  authentication:
-    - type: bearer
-      token: "${API_TOKEN}"
-      in: header
-      name: Authorization
-  settings:
-    maxScanTime: 3600
-    requestsPerSecond: 10
-    followRedirects: false
-  tests:
-    owasp:
-      - bola
-      - bfla
-      - injection
-      - ssrf
-      - massAssignment
-      - excessiveDataExposure
-```
+**Create a scan configuration:**
 
-**Running Conformance Scan via CLI:**
+1. Open your API in 42Crunch Platform and click **API Scan > Add configuration > Version 2**.
+2. Enter the address of the API and how to sign in to it, and click **Create scan configuration**.
+3. Save the scan token you get. It tells the scan which API to test and how, so treat it like a password.
+4. The **Environment** tab lists the variables for the API's own sign-in details. In the example below that's `SCAN42C_SECURITY_ACCESS_TOKEN`.
+
+**Running the scan with Docker:**
 
 ```bash
-# Install the 42Crunch CLI
-npm install -g @42crunch/cicd-cli
-
-# Run conformance scan
-42crunch-cli scan \
-  --api-definition ./openapi.yaml \
-  --target-url https://api.example.com/v1 \
-  --token $CRUNCH_TOKEN \
-  --min-score 70 \
-  --report-format sarif \
-  --output scan-report.sarif
+docker run --rm \
+  -e SCAN_TOKEN="$SCAN_TOKEN" \
+  -e PLATFORM_SERVICE=services.us.42crunch.cloud:8001 \
+  -e SCAN42C_SECURITY_ACCESS_TOKEN="$API_TOKEN" \
+  42crunch/scand-agent:v2
 ```
+
+The report appears under **API Scan** in 42Crunch Platform. If your company has its own platform address, use that instead of `us.42crunch.cloud`.
+
+An earlier version of this guide installed `@42crunch/cicd-cli` from npm. That package isn't from 42Crunch, so don't install it, and remove it if you have it.
 
 ### CI/CD Pipeline Integration
 
@@ -221,73 +201,49 @@ on:
 jobs:
   api-security:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write  # To upload the results
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: 42Crunch API Audit
-        uses: 42Crunch/api-security-audit-action@v3
+        uses: 42Crunch/api-security-audit-action@v4
         with:
           api-token: ${{ secrets.CRUNCH_API_TOKEN }}
-          collection-name: "my-api-collection"
+          default-collection-name: "my-api-collection"
           min-score: 75
           upload-to-code-scanning: true
 
       - name: 42Crunch Conformance Scan
         if: github.ref == 'refs/heads/main'
-        uses: 42Crunch/api-conformance-scan@v1
-        with:
-          api-token: ${{ secrets.CRUNCH_API_TOKEN }}
-          target-url: ${{ secrets.STAGING_API_URL }}
-          scan-config: ./42c-conf.yaml
+        env:
+          SCAN_TOKEN: ${{ secrets.CRUNCH_SCAN_TOKEN }}
+          API_TOKEN: ${{ secrets.STAGING_API_TOKEN }}
+        run: |
+          docker run --rm \
+            -e SCAN_TOKEN="$SCAN_TOKEN" \
+            -e PLATFORM_SERVICE=services.us.42crunch.cloud:8001 \
+            -e SCAN42C_SECURITY_ACCESS_TOKEN="$API_TOKEN" \
+            42crunch/scand-agent:v2
 ```
 
 **Jenkins Pipeline Integration:**
+
+Install the plugin **REST API Static Security Testing** and save your API token in Jenkins as the kind **42Crunch API Token**. The ID below is the one you give it there.
 
 ```groovy
 pipeline {
     agent any
     stages {
-        stage('API Security Audit') {
+        stage('Audit and scan APIs') {
             steps {
-                script {
-                    def auditResult = sh(
-                        script: '''
-                            42crunch-cli audit \
-                              --api-definition openapi.yaml \
-                              --token ${CRUNCH_TOKEN} \
-                              --min-score 75 \
-                              --report-format json \
-                              --output audit-report.json
-                        ''',
-                        returnStatus: true
-                    )
-                    if (auditResult != 0) {
-                        error("API Security Audit failed - score below threshold")
-                    }
-                }
+                // Uploads the API definitions in the repository and fails below this score
+                audit credentialsId: '42crunch-token-id', minScore: 75
+                // Runs the scan configuration that's set as the reference for each API
+                installCli logLevel: 'INFO'
+                scan credentialsId: '42crunch-token-id'
             }
-        }
-        stage('Conformance Scan') {
-            when { branch 'main' }
-            steps {
-                sh '''
-                    42crunch-cli scan \
-                      --api-definition openapi.yaml \
-                      --target-url ${STAGING_URL} \
-                      --token ${CRUNCH_TOKEN} \
-                      --scan-config 42c-conf.yaml
-                '''
-            }
-        }
-    }
-    post {
-        always {
-            archiveArtifacts artifacts: '*-report.*'
-            publishHTML([
-                reportDir: '.',
-                reportFiles: 'audit-report.html',
-                reportName: 'API Security Report'
-            ])
         }
     }
 }
@@ -295,35 +251,21 @@ pipeline {
 
 ### API Protect (Runtime Protection)
 
-API Protect deploys as a micro-gateway in front of API endpoints to enforce the OpenAPI contract at runtime:
+42Crunch's API Firewall is a container that stands in front of the API. It blocks requests and answers that don't match the OpenAPI definition:
 
-```yaml
-# api-protect-config.yaml
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: api-protect-config
-data:
-  protection-config.json: |
-    {
-      "apiDefinition": "/config/openapi.yaml",
-      "enforcement": {
-        "validateRequests": true,
-        "validateResponses": true,
-        "blockOnFailure": true,
-        "logLevel": "warn"
-      },
-      "rateLimit": {
-        "enabled": true,
-        "requestsPerMinute": 100,
-        "burstSize": 20
-      },
-      "allowlist": {
-        "contentTypes": ["application/json"],
-        "methods": ["GET", "POST", "PUT", "DELETE"]
-      }
-    }
-```
+1. In 42Crunch Platform, click **Protect**, choose the API and click **Configure protection**. The definition should score at least 70 points in the audit first.
+2. Save the protection token you get, for example as a Kubernetes secret. The firewall loads its rules with it.
+3. Start the firewall with one of [42Crunch's guides](https://docs.42crunch.com/latest/content/tasks/protect_apis.htm) for Kubernetes, Azure, Google Cloud or Amazon ECS, and set these variables:
+
+| Variable | Meaning |
+|----------|---------|
+| `PROTECTION_TOKEN` | The token from step 2 |
+| `LISTEN_PORT` | The port where the firewall accepts requests |
+| `SERVER_NAME` | The host name of the API |
+| `LISTEN_SSL_CERT`, `LISTEN_SSL_KEY` | The TLS certificate and key files |
+| `TARGET_URL` | The address of the real API behind the firewall |
+
+4. Make sure that nobody can reach the API except through the firewall.
 
 ## Remediation Workflow
 

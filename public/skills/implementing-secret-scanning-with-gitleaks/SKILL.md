@@ -29,6 +29,8 @@ mitre_attack:
 
 # Implementing Secret Scanning with Gitleaks
 
+> **Note from risks.dev:** We changed this guide on December 26, 2026: corrected the GitHub workflow: who needs a license, missing permissions, and an upload that failed when there was no report; and updated GitHub actions built for Node 20, which GitHub has removed.
+
 ## When to Use
 
 - When developers may accidentally commit API keys, passwords, tokens, or private keys to repositories
@@ -120,18 +122,22 @@ jobs:
   gitleaks:
     name: Gitleaks Secret Scan
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write  # To comment on pull requests
+      security-events: write  # To upload the report
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0  # Full history for comprehensive scanning
 
       - name: Run Gitleaks
-        uses: gitleaks/gitleaks-action@v2
+        uses: gitleaks/gitleaks-action@v3
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GITLEAKS_LICENSE: ${{ secrets.GITLEAKS_LICENSE }}  # Required for gitleaks-action v2
+          GITLEAKS_LICENSE: ${{ secrets.GITLEAKS_LICENSE }}  # Only needed when an organization owns the repository
 
-      # Alternative: Run Gitleaks directly
+      # Alternative: Run Gitleaks directly. Use the step above or the steps below, not both
       - name: Install Gitleaks
         run: |
           wget -q https://github.com/gitleaks/gitleaks/releases/download/v8.21.2/gitleaks_8.21.2_linux_x64.tar.gz
@@ -157,8 +163,8 @@ jobs:
           fi
 
       - name: Upload SARIF
-        if: always()
-        uses: github/codeql-action/upload-sarif@v3
+        if: always() && hashFiles('gitleaks.sarif') != ''
+        uses: github/codeql-action/upload-sarif@v4
         with:
           sarif_file: gitleaks.sarif
           category: gitleaks

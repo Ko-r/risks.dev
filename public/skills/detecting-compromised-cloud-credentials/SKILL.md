@@ -56,7 +56,7 @@ mitre_f3:
 
 # Detecting Compromised Cloud Credentials
 
-> **Note from risks.dev:** We changed this guide on December 18, 2026: added approval warnings to steps that can disrupt real systems or alert people.
+> **Note from risks.dev:** We changed this guide on December 26, 2026: added approval warnings to steps that can disrupt real systems or alert people; corrected the steps that end an intruder's sessions, which left newer sessions, role sessions and old passwords working, and searches for Google Cloud and Microsoft Entra that couldn't find anything.
 
 ## When to Use
 
@@ -71,7 +71,7 @@ mitre_f3:
 ## Prerequisites
 
 - AWS GuardDuty enabled across all accounts and regions
-- Azure Defender for Identity and Entra ID Protection configured
+- Microsoft Entra ID Protection configured, and Microsoft Defender for Identity if you have an on-premises Active Directory
 - GCP Security Command Center with Event Threat Detection enabled
 - CloudTrail, Azure Activity Log, and GCP Audit Log centralized for analysis
 - SIEM integration for cross-cloud correlation of credential abuse indicators
@@ -100,6 +100,7 @@ aws guardduty list-findings \
           "Recon:IAMUser/MaliciousIPCaller.Custom",
           "InitialAccess:IAMUser/AnomalousBehavior",
           "CredentialAccess:IAMUser/AnomalousBehavior",
+          "CredentialAccess:IAMUser/CompromisedCredentials",
           "Persistence:IAMUser/AnomalousBehavior"
         ]
       },
@@ -116,8 +117,8 @@ aws logs start-query \
     fields @timestamp, userIdentity.userName, sourceIPAddress, responseElements.ConsoleLogin
     | filter eventName = "ConsoleLogin"
     | filter responseElements.ConsoleLogin = "Success"
-    | stats count() by userIdentity.userName, sourceIPAddress
-    | sort count desc
+    | stats count(*) as logins by userIdentity.userName, sourceIPAddress
+    | sort logins desc
   '
 
 # Detect impossible travel (same user from geographically distant IPs within short time)
@@ -129,7 +130,7 @@ aws logs start-query \
     fields @timestamp, userIdentity.arn, sourceIPAddress, eventName
     | filter userIdentity.type = "IAMUser"
     | stats earliest(@timestamp) as first_seen, latest(@timestamp) as last_seen,
-            count_distinct(sourceIPAddress) as unique_ips by userIdentity.arn
+            countDistinct(sourceIPAddress) as unique_ips by userIdentity.arn
     | filter unique_ips > 3
   '
 ```
@@ -139,19 +140,23 @@ aws logs start-query \
 Monitor Entra ID sign-in logs and Defender for Identity alerts for compromised credentials.
 
 ```bash
+# The last 7 days. Entra keeps sign-in logs for 30 days, or 7 with the free edition
+SINCE=$(date -u -d "7 days ago" +%Y-%m-%dT%H:%M:%SZ)
+
 # Check for risky sign-ins
 az rest --method GET \
-  --url "https://graph.microsoft.com/v1.0/auditLogs/signIns?\$filter=riskLevelDuringSignIn ne 'none' and createdDateTime ge 2026-02-16T00:00:00Z&\$top=50" \
+  --url "https://graph.microsoft.com/v1.0/auditLogs/signIns?\$filter=(riskLevelDuringSignIn eq 'low' or riskLevelDuringSignIn eq 'medium' or riskLevelDuringSignIn eq 'high') and createdDateTime ge $SINCE&\$top=50" \
   --query "value[*].{User:userPrincipalName,Risk:riskLevelDuringSignIn,IP:ipAddress,Location:location.city,App:appDisplayName,Status:status.errorCode}" \
   -o table
 
 # Check for sign-ins from anonymous or Tor IPs
 az rest --method GET \
-  --url "https://graph.microsoft.com/v1.0/auditLogs/signIns?\$filter=riskEventTypes_v2/any(r:r eq 'anonymizedIPAddress') and createdDateTime ge 2026-02-22T00:00:00Z" \
+  --url "https://graph.microsoft.com/v1.0/auditLogs/signIns?\$filter=riskEventTypes_v2/any(r:r eq 'anonymizedIPAddress') and createdDateTime ge $SINCE" \
   --query "value[*].{User:userPrincipalName,IP:ipAddress,Location:location.city}" \
   -o table
 
-# List users flagged as compromised by Identity Protection
+# List users flagged as compromised by Identity Protection.
+# If this answers 403, use an app or Graph session that has the IdentityRiskyUser.Read.All permission
 az rest --method GET \
   --url "https://graph.microsoft.com/v1.0/identityProtection/riskyUsers?\$filter=riskLevel eq 'high'" \
   --query "value[*].{User:userPrincipalName,RiskLevel:riskLevel,RiskState:riskState,LastDetected:riskLastUpdatedDateTime}" \
@@ -159,7 +164,7 @@ az rest --method GET \
 
 # Check for suspicious application consent grants
 az rest --method GET \
-  --url "https://graph.microsoft.com/v1.0/auditLogs/directoryAudits?\$filter=activityDisplayName eq 'Consent to application' and activityDateTime ge 2026-02-16T00:00:00Z" \
+  --url "https://graph.microsoft.com/v1.0/auditLogs/directoryAudits?\$filter=activityDisplayName eq 'Consent to application' and activityDateTime ge $SINCE" \
   --query "value[*].{Activity:activityDisplayName,User:initiatedBy.user.userPrincipalName,App:targetResources[0].displayName}" \
   -o table
 ```
@@ -171,28 +176,28 @@ Query GCP audit logs and SCC findings for credential compromise indicators.
 ```bash
 # Check SCC Event Threat Detection findings
 gcloud scc findings list ORG_ID \
-  --filter="state=\"ACTIVE\" AND (category=\"ANOMALOUS_CALLER_LOCATION\" OR category=\"SUSPICIOUS_LOGIN\" OR category=\"CREDENTIAL_ACCESS\")" \
+  --filter="state=\"ACTIVE\" AND (category=\"Initial Access: Leaked Service Account Key Used\" OR category=\"Initial Access: Suspicious Login Blocked\" OR category=\"Evasion: Access from Anonymizing Proxy\" OR category=\"Persistence: New Geography\")" \
   --format="table(finding.category, finding.severity, finding.resourceName, finding.eventTime)"
 
 # Query audit logs for service account key usage from unusual IPs
 gcloud logging read '
-  protoPayload.authenticationInfo.principalEmail:*@*.iam.gserviceaccount.com
-  AND protoPayload.requestMetadata.callerIp!=("10." OR "172." OR "192.168.")
-  AND timestamp>="2026-02-22T00:00:00Z"
-' --limit=100 --format="table(timestamp, protoPayload.authenticationInfo.principalEmail, protoPayload.requestMetadata.callerIp, protoPayload.methodName)"
+  protoPayload.authenticationInfo.principalEmail:"gserviceaccount.com"
+  AND protoPayload.requestMetadata.callerIp:*
+  AND NOT protoPayload.requestMetadata.callerIp=("private" OR "gce-internal-ip")
+  AND NOT ip_in_net(protoPayload.requestMetadata.callerIp, "10.0.0.0/8")
+  AND NOT ip_in_net(protoPayload.requestMetadata.callerIp, "172.16.0.0/12")
+  AND NOT ip_in_net(protoPayload.requestMetadata.callerIp, "192.168.0.0/16")
+' --freshness=1d --limit=100 --format="table(timestamp, protoPayload.authenticationInfo.principalEmail, protoPayload.requestMetadata.callerIp, protoPayload.methodName)"
 
-# Detect API calls from Tor exit nodes
+# List everything that one account did, for example after a finding about an anonymizing proxy (Tor)
 gcloud logging read '
-  protoPayload.requestMetadata.callerIp:("185." OR "198." OR "45.")
-  AND protoPayload.authenticationInfo.principalEmail:*@company.com
-  AND timestamp>="2026-02-22T00:00:00Z"
-' --limit=50 --format=json
+  protoPayload.authenticationInfo.principalEmail="USER@company.com"
+' --freshness=7d --limit=50 --format=json
 
 # Check for new service account keys created (persistence indicator)
 gcloud logging read '
   protoPayload.methodName="google.iam.admin.v1.CreateServiceAccountKey"
-  AND timestamp>="2026-02-16T00:00:00Z"
-' --format="table(timestamp, protoPayload.authenticationInfo.principalEmail, protoPayload.request.name)"
+' --freshness=7d --format="table(timestamp, protoPayload.authenticationInfo.principalEmail, protoPayload.request.name)"
 ```
 
 ### Step 4: Build Cross-Cloud Correlation Rules
@@ -205,7 +210,8 @@ import json
 from datetime import datetime, timedelta
 
 def detect_impossible_travel(events):
-    """Detect same identity used from distant locations in short timeframe."""
+    """Detect the same identity used from two addresses within an hour, in any cloud.
+    Look up where both addresses are before you call it impossible travel."""
     user_events = {}
     for event in events:
         user = event.get('principal', '')
@@ -213,7 +219,7 @@ def detect_impossible_travel(events):
         ts = event.get('timestamp', '')
         cloud = event.get('cloud_provider', '')
 
-        key = f"{user}_{cloud}"
+        key = user
         if key not in user_events:
             user_events[key] = []
         user_events[key].append({'ip': ip, 'timestamp': ts, 'cloud': cloud})
@@ -265,31 +271,40 @@ Execute containment actions when credential compromise is confirmed.
 aws iam update-access-key --user-name COMPROMISED_USER \
   --access-key-id AKIA_COMPROMISED --status Inactive
 
-# AWS: Invalidate temporary role credentials by updating role trust policy
+# AWS: Take away the console password, or the intruder can sign in again
+aws iam delete-login-profile --user-name COMPROMISED_USER
+
+# AWS: Stop new sessions of a role by replacing its trust policy. Sessions it already has go on
 aws iam update-assume-role-policy --role-name COMPROMISED_ROLE \
   --policy-document '{"Version":"2012-10-17","Statement":[{"Effect":"Deny","Principal":"*","Action":"sts:AssumeRole"}]}'
 
-# AWS: Revoke all sessions for an IAM user
-aws iam put-user-policy --user-name COMPROMISED_USER \
-  --policy-name RevokeOldSessions \
-  --policy-document '{
+# AWS: End the sessions that the role and the user already have. The date must be the current time,
+# because only sessions from before it are blocked. This doesn't stop access keys: see the first command
+REVOKE='{
     "Version":"2012-10-17",
     "Statement":[{
       "Effect":"Deny",
       "Action":"*",
       "Resource":"*",
-      "Condition":{"DateLessThan":{"aws:TokenIssueTime":"2026-02-23T10:00:00Z"}}
+      "Condition":{"DateLessThan":{"aws:TokenIssueTime":"'"$(date -u +%Y-%m-%dT%H:%M:%SZ)"'"}}
     }]
   }'
+aws iam put-role-policy --role-name COMPROMISED_ROLE \
+  --policy-name RevokeOldSessions --policy-document "$REVOKE"
+aws iam put-user-policy --user-name COMPROMISED_USER \
+  --policy-name RevokeOldSessions --policy-document "$REVOKE"
 
-# Azure: Revoke all sign-in sessions
+# Azure: Block the account, then revoke all sign-in sessions. Some apps can keep access for up to an hour
+az ad user update --id COMPROMISED_USER_ID --account-enabled false
 az rest --method POST \
   --url "https://graph.microsoft.com/v1.0/users/COMPROMISED_USER_ID/revokeSignInSessions"
 
-# Azure: Force password reset
-az ad user update --id COMPROMISED_USER_ID --force-change-password-next-sign-in true
+# Azure: Force password reset. Set a new password too, or the stolen one still works for the next sign-in
+az ad user update --id COMPROMISED_USER_ID \
+  --password "NEW_RANDOM_PASSWORD" --force-change-password-next-sign-in true
 
-# GCP: Disable service account
+# GCP: Disable service account. This also blocks access tokens that it already gave out.
+# Leave it off for at least an hour, until those tokens have expired
 gcloud iam service-accounts disable COMPROMISED_SA_EMAIL
 
 # GCP: Delete service account keys
@@ -331,7 +346,7 @@ gcloud iam service-accounts keys delete KEY_ID --iam-account=COMPROMISED_SA_EMAI
 7. Check for persistence: new IAM users, roles, Lambda functions, or EC2 instances created
 8. Remove any persistence artifacts and document the incident timeline
 
-**Pitfalls**: Simply changing the password does not invalidate existing access keys or active sessions. All access keys must be rotated and temporary credentials revoked by adding a deny-all policy for tokens issued before the compromise was detected. Attackers may create new IAM users or roles for persistence before the initial credential is revoked.
+**Pitfalls**: Simply changing the password does not invalidate existing access keys or active sessions. All access keys must be rotated and temporary credentials revoked by adding a deny-all policy for tokens issued before the moment you add it, not before the compromise was detected: a session that started in between would go on. Attackers may create new IAM users or roles for persistence before the initial credential is revoked.
 
 ## Output Format
 

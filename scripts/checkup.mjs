@@ -174,10 +174,11 @@ const CHECKS = {
     listBad(
       installs(/\bnpm[ \t]+(?:install|i)[ \t]+([^`|;&#)\n]*)/g, (w) => { const n = w.replace(/(?<=.)@.*$/, ""); return /^(@[a-z0-9-]+\/)?[a-z0-9][\w.-]*$/.test(n) && !/\.(tgz|js)$/.test(n) && n; }),
       async (name) => {
-        const res = await get(`https://registry.npmjs.org/${name.replace("/", "%2f")}`, { headers: { accept: "application/vnd.npm.install-v1+json" } });
+        const res = await get(`https://registry.npmjs.org/${name.replace("/", "%2f")}/latest`);
         if (res.status === 404) return "isn't on npm";
         if (!res.ok) throw new Error(`npm returned ${res.status}`);
-        return null;
+        const { description = "", keywords = [] } = await res.json();
+        return /\bplaceholder\b|\bsecurity holding package\b/i.test(`${description} ${keywords}`) ? "is only a placeholder on npm, so the real tool has another name" : null;
       }),
   "Ruby packages in guides are real": () =>
     listBad(

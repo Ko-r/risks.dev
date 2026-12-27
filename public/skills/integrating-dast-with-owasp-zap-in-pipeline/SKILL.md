@@ -26,6 +26,8 @@ mitre_attack:
 
 # Integrating DAST with OWASP ZAP in Pipeline
 
+> **Note from risks.dev:** We changed this guide on December 26, 2026: corrected the ZAP scans in the GitHub workflow, which never stopped the pipeline, the address of the test application, and a version that doesn't exist; and updated GitHub actions built for Node 20, which GitHub has removed.
+
 ## When to Use
 
 - When testing running web applications for vulnerabilities like XSS, SQLi, CSRF, and misconfigurations
@@ -71,19 +73,20 @@ jobs:
         options: --health-cmd="curl -f http://localhost:8080/health" --health-interval=10s --health-timeout=5s --health-retries=5
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: ZAP Baseline Scan
-        uses: zaproxy/action-baseline@v0.12.0
+        uses: zaproxy/action-baseline@v0.15.0
         with:
-          target: 'http://webapp:8080'
+          target: 'http://localhost:8080'
           rules_file_name: '.zap/rules.tsv'
-          cmd_options: '-a -j'
+          cmd_options: '-a -j -I'  # -I: only the FAIL rules stop the pipeline, not every warning
+          fail_action: true
           allow_issue_writing: false
 
       - name: Upload ZAP Report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: zap-baseline-report
           path: report_html.html
@@ -96,18 +99,19 @@ jobs:
     name: ZAP Full Scan
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: ZAP Full Scan
-        uses: zaproxy/action-full-scan@v0.12.0
+        uses: zaproxy/action-full-scan@v0.13.0
         with:
           target: ${{ github.event.inputs.target_url || 'https://staging.example.com' }}
           rules_file_name: '.zap/rules.tsv'
-          cmd_options: '-a -j -T 60'
+          cmd_options: '-a -j -I -T 60'
+          fail_action: true
 
       - name: Upload Reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: zap-full-report
           path: |
@@ -122,15 +126,16 @@ jobs:
     name: ZAP API Scan
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: ZAP API Scan
-        uses: zaproxy/action-api-scan@v0.12.0
+        uses: zaproxy/action-api-scan@v0.10.0
         with:
           target: 'https://staging.example.com/api/openapi.json'
           format: openapi
           rules_file_name: '.zap/api-rules.tsv'
-          cmd_options: '-a -j'
+          cmd_options: '-a -I'
+          fail_action: true
 ```
 
 ### Step 4: Configure ZAP Scan Rules

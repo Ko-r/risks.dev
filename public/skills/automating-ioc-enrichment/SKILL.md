@@ -31,6 +31,8 @@ mitre_attack:
 ---
 # Automating IOC Enrichment
 
+> **Note from risks.dev:** We changed this guide on December 26, 2026: said that TheHive is no longer open source.
+
 ## When to Use
 
 Use this skill when:
@@ -201,7 +203,7 @@ Track pipeline performance weekly:
 - **Cortex XSOAR (Palo Alto)**: Enterprise SOAR with 700+ marketplace integrations including VT, MISP, Shodan, and AbuseIPDB
 - **Splunk SOAR (Phantom)**: SOAR platform with Python-based playbooks; native Splunk SIEM integration
 - **Tines**: No-code SOAR platform with webhook-driven automation; cost-effective for smaller teams
-- **TheHive + Cortex**: Open-source IR/enrichment platform with observable enrichment via Cortex analyzers
+- **TheHive + Cortex**: Incident response platform with observable enrichment via Cortex analyzers. Cortex is open source, but TheHive no longer is: it has paid plans, and a free Community edition for non-commercial use
 
 ## Common Pitfalls
 

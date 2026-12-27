@@ -34,7 +34,7 @@ mitre_attack:
 
 # Scanning Container Images with Grype
 
-> **Note from risks.dev:** We changed this guide on December 19, 2026: installs now use fixed versions and check downloads before running them; corrected tool options that don't exist in current versions.
+> **Note from risks.dev:** We changed this guide on December 26, 2026: installs now use fixed versions and check downloads before running them; corrected tool options that don't exist in current versions; corrected the GitHub steps, which didn't upload the results when Grype found something; and updated GitHub actions built for Node 20, which GitHub has removed.
 
 ## Overview
 
@@ -179,7 +179,7 @@ match:
 ```yaml
 # GitHub Actions
 - name: Scan image with Grype
-  uses: anchore/scan-action@v4
+  uses: anchore/scan-action@v7
   with:
     image: "myregistry/myapp:${{ github.sha }}"
     fail-build: true
@@ -187,8 +187,10 @@ match:
     output-format: sarif
   id: scan
 
+# The job needs the permission security-events: write for this step
 - name: Upload SARIF
-  uses: github/codeql-action/upload-sarif@v3
+  if: always()
+  uses: github/codeql-action/upload-sarif@v4
   with:
     sarif_file: ${{ steps.scan.outputs.sarif }}
 ```

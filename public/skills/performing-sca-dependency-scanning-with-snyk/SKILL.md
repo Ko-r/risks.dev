@@ -27,6 +27,8 @@ mitre_attack:
 
 # Performing SCA Dependency Scanning with Snyk
 
+> **Note from risks.dev:** We changed this guide on December 26, 2026: corrected the last step of the GitHub workflow, which was called "Upload SARIF" but uploaded nothing; and updated GitHub actions built for Node 20, which GitHub has removed, and Node.js 20 itself, which no longer gets updates.
+
 ## When to Use
 
 - When applications use open-source packages that may contain known vulnerabilities
@@ -77,12 +79,12 @@ jobs:
   snyk-scan:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
-          node-version: '20'
+          node-version: '24'
 
       - name: Install dependencies
         run: npm ci
@@ -106,10 +108,17 @@ jobs:
           command: monitor
           args: --project-name=${{ github.repository }}
 
-      - name: Upload SARIF
+      - name: Make a readable report
         if: always()
         run: |
           npx snyk-to-html -i snyk-results.json -o snyk-report.html
+
+      - name: Save the report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: snyk-report
+          path: snyk-report.html
 ```
 
 ### Step 3: Configure Snyk for Multiple Languages

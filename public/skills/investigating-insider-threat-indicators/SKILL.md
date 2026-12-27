@@ -29,6 +29,8 @@ mitre_attack:
 ---
 # Investigating Insider Threat Indicators
 
+> **Note from risks.dev:** We changed this guide on December 26, 2026: corrected the Splunk searches for downloads and for email, which used event names, a source type and fields that don't exist.
+
 ## When to Use
 
 Use this skill when:
@@ -94,12 +96,12 @@ earliest="2024-03-01" latest=now
 **Bulk File Downloads (SharePoint/OneDrive):**
 
 ```spl
-index=o365 sourcetype="o365:management:activity" Operation IN ("FileDownloaded", "FileSynced")
+index=o365 sourcetype="o365:management:activity" Operation IN ("FileDownloaded", "FileSyncDownloadedFull", "FileSyncDownloadedPartial")
 UserId="jsmith@company.com" earliest=-30d
+| bin _time span=1d
 | stats count AS downloads, sum(eval(if(isnotnull(FileSize), FileSize, 0))) AS total_bytes,
         dc(SourceFileName) AS unique_files
   by UserId, SiteUrl, _time
-| bin _time span=1d
 | eval total_gb = round(total_bytes / 1073741824, 2)
 | where downloads > 50 OR total_gb > 1
 | sort - total_gb
@@ -122,19 +124,20 @@ index=sysmon EventCode=1 Computer="WORKSTATION-JSMITH"
 
 **Email-Based Exfiltration:**
 
+This uses the fields of the Splunk Add-on for Microsoft Office 365. Its message trace doesn't show attachments, so look at how much went outside the company:
+
 ```spl
-index=email sourcetype="o365:messageTrace"
-SenderAddress="jsmith@company.com"
-| eval is_external = if(match(RecipientAddress, "@company\.com$"), 0, 1)
-| eval has_attachment = if(isnotnull(AttachmentName), 1, 0)
+index=email sourcetype IN ("o365:graph:messagetrace", "o365:reporting:messagetrace")
+src_user="jsmith@company.com"
+| eval is_external = if(match(recipient, "(?i)@company\.com$"), 0, 1)
 | stats count AS total_emails,
         sum(is_external) AS external_emails,
-        sum(has_attachment) AS with_attachments,
-        sum(eval(if(is_external=1 AND has_attachment=1, 1, 0))) AS external_with_attach,
-        sum(Size) AS total_size_bytes
-  by SenderAddress
-| eval external_attach_pct = round(external_with_attach / total_emails * 100, 1)
+        sum(size) AS total_size_bytes,
+        sum(eval(if(is_external=1, size, 0))) AS external_size_bytes
+  by src_user
+| eval external_pct = round(external_emails / total_emails * 100, 1)
 | eval total_size_mb = round(total_size_bytes / 1048576, 1)
+| eval external_size_mb = round(external_size_bytes / 1048576, 1)
 ```
 
 **Cloud Storage Upload Detection:**

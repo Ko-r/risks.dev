@@ -105,8 +105,6 @@ rule Emotet_Loader_2026 {
         $uri2 = "/wp-admin/css/" ascii
         $uri3 = "/wp-includes/" ascii
 
-        // PE characteristics
-
     condition:
         uint16(0) == 0x5A4D and
         filesize < 2MB and

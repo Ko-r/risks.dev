@@ -36,7 +36,7 @@ mitre_attack:
 
 # Implementing Image Provenance Verification with Cosign
 
-> **Note from risks.dev:** We changed this guide on December 26, 2026: installs now use fixed versions and check downloads before running them; replaced Kyverno policies of a type that Kyverno 1.20 no longer runs.
+> **Note from risks.dev:** We changed this guide on December 26, 2026: installs now use fixed versions and check downloads before running them; replaced Kyverno policies of a type that Kyverno 1.20 no longer runs; added the missing installation of syft to the GitHub workflow; and updated GitHub actions built for Node 20, which GitHub has removed.
 
 ## Overview
 
@@ -226,12 +226,14 @@ jobs:
   build-sign:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: sigstore/cosign-installer@v3
 
+      - uses: anchore/sbom-action/download-syft@v0  # Installs syft for the SBOM step
+
       - name: Login to GHCR
-        uses: docker/login-action@v3
+        uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -239,7 +241,7 @@ jobs:
 
       - name: Build and push
         id: build
-        uses: docker/build-push-action@v5
+        uses: docker/build-push-action@v7
         with:
           push: true
           tags: ghcr.io/${{ github.repository }}:${{ github.ref_name }}

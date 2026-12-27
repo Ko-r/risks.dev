@@ -30,7 +30,7 @@ mitre_attack:
 
 # Implementing Policy as Code with Open Policy Agent
 
-> **Note from risks.dev:** We changed this guide on December 25, 2026: corrected Conftest commands that skipped every policy and still passed, and updated the policy syntax; removed MITRE ATLAS and NIST AI RMF IDs, because this guide isn't about AI.
+> **Note from risks.dev:** We changed this guide on December 26, 2026: corrected Conftest commands that skipped every policy and still passed, and updated the policy syntax; removed MITRE ATLAS and NIST AI RMF IDs, because this guide isn't about AI; corrected the Conftest command in the GitHub workflow, which only checked files exactly one folder below k8s; and updated GitHub actions built for Node 20, which GitHub has removed.
 
 ## When to Use
 
@@ -252,14 +252,14 @@ jobs:
   conftest:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install conftest
         run: |
           wget -q https://github.com/open-policy-agent/conftest/releases/download/v0.50.0/conftest_0.50.0_Linux_x86_64.tar.gz
           tar xzf conftest_0.50.0_Linux_x86_64.tar.gz
           sudo mv conftest /usr/local/bin/
       - name: Test K8s manifests
-        run: conftest test k8s/**/*.yaml --policy policies/kubernetes/ --all-namespaces --output json
+        run: conftest test k8s/ --policy policies/kubernetes/ --all-namespaces --output json
       - name: Test Terraform
         run: conftest test terraform/*.tf --policy policies/terraform/ --all-namespaces --parser hcl2
 ```

@@ -22,6 +22,8 @@ atlas_techniques:
 ---
 # Continuous LLM Red Teaming with Promptfoo
 
+> **Note from risks.dev:** We changed this guide on December 26, 2026: corrected the command that saves the results, the one that repeats the failed tests, and the Node.js version; and updated GitHub actions built for Node 20, which GitHub has removed.
+
 > **Authorized Use Only:** Run these adversarial probes only against LLM applications and endpoints you own or are explicitly authorized to test. Generated attack payloads (jailbreaks, prompt injections, harmful-content elicitation) are adversarial inputs; sending them to third-party services without permission may violate terms of service.
 
 ## Overview
@@ -40,7 +42,7 @@ This matters because LLM applications change constantly — prompts, models, RAG
 
 ## Prerequisites
 
-- Node.js 18+ (Promptfoo is distributed via npm) and Python 3.9+ (for DeepTeam).
+- Node.js 24.15 or later (Promptfoo is distributed via npm) and Python 3.9+ (for DeepTeam).
 - Install Promptfoo and DeepTeam:
   ```bash
   npm install -g promptfoo            # or: npx promptfoo@latest
@@ -150,9 +152,9 @@ jobs:
   redteam:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with: { node-version: '20' }
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: '24' }
       - run: npm install -g promptfoo
       - name: Run red team (fails build on new vulns)
         env:
@@ -160,8 +162,8 @@ jobs:
         run: promptfoo redteam run --no-progress-bar
       - name: Export machine-readable results
         if: always()
-        run: promptfoo redteam report --output results.json
-      - uses: actions/upload-artifact@v4
+        run: promptfoo export eval latest --output results.json
+      - uses: actions/upload-artifact@v7
         if: always()
         with: { name: redteam-report, path: results.json }
 ```
@@ -170,7 +172,7 @@ jobs:
 Persist `results.json` per run and compare attack-success-rate per plugin between releases. A rising rate for any OWASP LLM category is a regression to triage before release. Promptfoo's `--filter-failing` lets you re-run only previously failing cases to confirm a fix.
 
 ```bash
-promptfoo redteam run --filter-failing results.json
+promptfoo redteam eval --filter-failing results.json
 ```
 
 ## Tools and Resources
